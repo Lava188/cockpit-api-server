@@ -1,0 +1,29 @@
+# Review paths and install as /etc/systemd/system/cockpit-api-gateway.service.
+# Create the gateway OS user and a root-owned, mode-600 runtime.env first.
+[Unit]
+Description=Cockpit NestJS AI API Gateway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=gateway
+Group=gateway
+WorkingDirectory=/opt/cockpit-api-server/current
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/cockpit-api-server/runtime.env
+ExecStartPre=/usr/bin/node /opt/cockpit-api-server/current/scripts/check-runtime.cjs
+ExecStart=/usr/bin/node /opt/cockpit-api-server/current/dist/main.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

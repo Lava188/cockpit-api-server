@@ -1,0 +1,18 @@
+// Merge after review; do not overwrite unrelated tailnet rules.
+// Grants are additive: REMOVE overlapping default allow-all grants for these devices.
+{
+  "groups": {"group:gateway-operators": ["OPERATOR@example.com"]},
+  "tagOwners": {
+    "tag:ai-gateway-staging": ["group:gateway-operators"],
+    "tag:cockpit-dev": ["group:gateway-operators"]
+  },
+  "grants": [
+    {"src": ["group:gateway-operators"], "dst": ["tag:ai-gateway-staging"], "ip": ["tcp:22", "tcp:443"]},
+    {"src": ["tag:ai-gateway-staging"], "dst": ["tag:cockpit-dev"], "ip": ["tcp:443"]}
+  ],
+  "tests": [
+    {"src": "OPERATOR@example.com", "accept": ["tag:ai-gateway-staging:443"], "deny": ["tag:ai-gateway-staging:3000", "tag:cockpit-dev:62509"]},
+    {"src": "tag:ai-gateway-staging", "accept": ["tag:cockpit-dev:443"], "deny": ["tag:cockpit-dev:62509"]},
+    {"src": "tag:cockpit-dev", "deny": ["tag:ai-gateway-staging:443", "tag:ai-gateway-staging:3000"]}
+  ]
+}

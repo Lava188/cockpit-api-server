@@ -1,0 +1,38 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {readFile}=require('node:fs/promises');
+const {randomBytes,randomUUID}=require('node:crypto');
+const {join}=require('node:path');
+const {execFile}=require('node:child_process');
+const {promisify}=require('node:util');
+const {database}=require('./helpers.cjs');
+test('restricted runtime supports repositories while administrative CLI uses the direct owner',async()=>{
+  const db=await database(),password=randomBytes(32).toString('hex');
+  const {Pool}=require('pg');
+  let runtime;
+  try{
+    await db.pool.query(`CREATE ROLE gateway_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+    await db.pool.query(await readFile(join(__dirname,'../deploy/least-privilege.sql'),'utf8'));
+    const url=new URL(db.url);url.username='gateway_runtime';url.password=password;
+    runtime=new Pool({connectionString:url.href});
+    const env={...process.env,DATABASE_URL:url.href,DATABASE_DIRECT_URL:db.url,UPSTREAM_BASE_URL:'http://127.0.0.1:1/v1',UPSTREAM_API_KEY:'synthetic-upstream',API_KEY_HASH_SECRET:'synthetic-hash-secret-at-least-32-characters',ALLOWED_MODELS:'test-model'};
+    const options={cwd:join(__dirname,'..'),env,windowsHide:true};
+    const provisioned=await promisify(execFile)(process.execPath,['dist/cli.js','bootstrap','Restricted runtime test'],options);
+    const key=JSON.parse(provisioned.stdout.trim());
+    const {ApiKeysRepository}=await import('../dist/api-keys/api-keys.module.js');
+    const {UsageRepository}=await import('../dist/usage/usage.module.js');
+    const keys=new ApiKeysRepository({pool:runtime},{getOrThrow:()=>env.API_KEY_HASH_SECRET});
+    const identity=await keys.authenticate(key.apiKey);assert.ok(identity);
+    await runtime.query('SELECT 1 FROM schema_migrations LIMIT 1');
+    const usage=new UsageRepository({pool:runtime}),id=randomUUID();
+    await usage.start(id,identity,'/v1/responses','test-model');
+    await usage.finish(id,'completed',200,1,{input_tokens:2,output_tokens:1,total_tokens:3});
+    assert.equal((await usage.list(identity.clientId,10,0)).data[0].total_tokens,'3');
+    for(const sql of ['CREATE SCHEMA forbidden','CREATE TABLE public.forbidden(id int)','CREATE TEMP TABLE forbidden(id int)','UPDATE clients SET active=active WHERE false','UPDATE api_keys SET active=active WHERE false','DELETE FROM api_requests WHERE false','ALTER TABLE clients ADD COLUMN forbidden int','DROP TABLE api_requests']){
+      await assert.rejects(runtime.query(sql),e=>e.code==='42501');
+    }
+    await promisify(execFile)(process.execPath,['dist/cli.js','revoke',key.apiKeyId],options);
+    assert.equal(await keys.authenticate(key.apiKey),null);
+    assert.equal((await db.pool.query('SELECT count(*) FROM api_requests WHERE id=$1',[id])).rows[0].count,'1');
+  }finally{if(runtime)await runtime.end();await db.close();}
+});

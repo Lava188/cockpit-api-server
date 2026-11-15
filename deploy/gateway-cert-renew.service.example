@@ -1,0 +1,12 @@
+[Unit]
+Description=Renew private gateway tailnet certificate
+After=tailscaled.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+ExecStart=/usr/bin/tailscale cert --cert-file=/etc/cockpit-api-server/tls/fullchain.pem --key-file=/etc/cockpit-api-server/tls/privkey.pem gateway-staging.TAILNET.ts.net
+ExecStartPost=/usr/sbin/nginx -t
+ExecStartPost=/usr/bin/systemctl reload nginx

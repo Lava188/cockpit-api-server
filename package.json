@@ -1,0 +1,49 @@
+{
+  "name": "cockpit-api-server",
+  "version": "1.0.0",
+  "description": "Authenticated NestJS Responses API gateway with PostgreSQL usage and incremental SSE",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/main.js",
+    "start:dev": "npm run build && npm start",
+    "test": "npm run build && node --test --test-concurrency=1 test/*.test.cjs",
+    "test:integration": "npm run build && node --test --test-concurrency=1 test/integration.test.cjs",
+    "test:neon": "npm run build && node test/neon-smoke.cjs",
+    "test:e2e:real": "npm run build && node test/neon-real-e2e.cjs",
+    "migrate": "npm run build && node --env-file-if-exists=.env.admin dist/cli.js migrate",
+    "bootstrap": "npm run build && node --env-file-if-exists=.env.admin dist/cli.js bootstrap",
+    "revoke": "npm run build && node --env-file-if-exists=.env.admin dist/cli.js revoke",
+    "configure:runtime": "npm run build && node scripts/configure-runtime.cjs",
+    "verify:privileges": "npm run build && node scripts/verify-runtime.cjs",
+    "check:secrets": "node scripts/secret-check.cjs",
+    "release:pack": "npm run build && node scripts/package-release.cjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@nestjs/common": "^12.5.0",
+    "@nestjs/config": "^12.1.1",
+    "@nestjs/core": "^12.5.0",
+    "@nestjs/platform-express": "^12.5.0",
+    "@nestjs/throttler": "^6.7.1",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "pg": "^8.23.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
+    "embedded-postgres": "^18.6.0-beta.19",
+    "typescript": "^7.0.2"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=24 <25"
+  }
+}

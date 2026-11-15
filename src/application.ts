@@ -1,0 +1,23 @@
+import 'reflect-metadata';
+import { NestFactory } from '@nestjs/core';
+import { ConfigService } from '@nestjs/config';
+import { json } from 'express';
+import { AppModule } from './app.module.js';
+import { SafeErrorFilter } from './security/error.filter.js';
+export async function createApp() {
+  const app = await NestFactory.create(AppModule, { bodyParser: false, logger: ['error', 'warn'] });
+  app.use(json({ limit: app.get(ConfigService).getOrThrow<number>('BODY_LIMIT_BYTES') }));
+  app.getHttpAdapter().getInstance().disable('x-powered-by');
+  app.useGlobalFilters(new SafeErrorFilter());
+  app.use((_req: unknown, res: import('express').Response, next: () => void) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+  app.enableShutdownHooks();
+  const server = app.getHttpServer();
+  server.requestTimeout = 60000;
+  server.headersTimeout = 15000;
+  server.keepAliveTimeout = 5000;
+  return app;
+}

@@ -1,0 +1,27 @@
+import { ConfigService } from '@nestjs/config';
+import { databaseOptions } from './database/connection.js';
+
+export function validateConfig(env: Record<string, unknown>) {
+  const value = { ...env };
+  for (const name of ['UPSTREAM_BASE_URL', 'UPSTREAM_API_KEY', 'DATABASE_URL', 'API_KEY_HASH_SECRET', 'ALLOWED_MODELS']) {
+    if (typeof env[name] !== 'string' || !(env[name] as string).trim() || /CHANGE_ME|replace-me/.test(env[name] as string)) throw new Error(`Configure ${name}`);
+  }
+  if ((env.API_KEY_HASH_SECRET as string).length < 32) throw new Error('API_KEY_HASH_SECRET must be at least 32 characters');
+  const parseUrl = (raw: string) => { try { return new URL(raw); } catch { throw new Error('Invalid URL configuration'); } };
+  const upstream = parseUrl(env.UPSTREAM_BASE_URL as string);
+  if (!['http:', 'https:'].includes(upstream.protocol) || upstream.username || upstream.password || upstream.search || upstream.hash) throw new Error('Invalid UPSTREAM_BASE_URL');
+  if (upstream.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(upstream.hostname)) throw new Error('Remote upstream requires HTTPS');
+  databaseOptions(env.DATABASE_URL as string);
+  if (env.DATABASE_DIRECT_URL) databaseOptions(env.DATABASE_DIRECT_URL as string, 'DATABASE_DIRECT_URL');
+  if (!(env.ALLOWED_MODELS as string).split(',').every(m => /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(m.trim()))) throw new Error('Invalid ALLOWED_MODELS');
+  for (const [key, fallback, min, max] of [ ['PORT', 3000, 0, 65535], ['REQUEST_TIMEOUT_MS', 120000, 10, 3600000], ['RATE_LIMIT_RPM', 60, 1, 100000], ['BODY_LIMIT_BYTES', 1048576, 1024, 10485760] ] as const) {
+    const n = Number(env[key] ?? fallback);
+    if (!Number.isInteger(n) || n < min || n > max) throw new Error(`Invalid ${key}`);
+    value[key] = n;
+  }
+  value.HOST = env.HOST ?? '127.0.0.1';
+  return value;
+}
+export function models(config: ConfigService): Set<string> {
+  return new Set(config.getOrThrow<string>('ALLOWED_MODELS').split(',').map(s => s.trim()).filter(Boolean));
+}

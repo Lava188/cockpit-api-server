@@ -1,0 +1,20 @@
+# Root-owned mode 600. Replace placeholders locally, never commit a filled copy.
+# Direct endpoints only; do not use -pooler for dump/restore.
+[gateway_admin]
+host=ep-example.REGION.aws.neon.tech
+port=5432
+dbname=neondb
+user=OWNER
+password=CHANGE_ME_owner_password
+sslmode=verify-full
+channel_binding=require
+
+[gateway_restore]
+# MUST point at a disposable empty branch/database, NEVER the live target.
+host=ep-restore-branch.REGION.aws.neon.tech
+port=5432
+dbname=restore_validation
+user=OWNER
+password=CHANGE_ME_restore_password
+sslmode=verify-full
+channel_binding=require

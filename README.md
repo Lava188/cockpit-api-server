@@ -166,3 +166,41 @@ npm run mock:staging
 ```
 
 The standalone mock needs no real provider credential and makes no outbound requests. `scripts/staging-smoke.cjs` uses only a client key, never database/admin credentials; its `after` phase verifies retained usage after an operator restart. Do not run cloud load/failure tests against Cockpit.
+
+
+## Task 1.1 manual source inventory
+
+Customer inference now requires an eligible assigned source. Global UPSTREAM_API_KEY is a legacy configuration value and is never a routing fallback. A syntactically valid model with no eligible assignment returns 503. GET /v1/models returns a deduplicated, sorted local catalog from eligible assigned sources, without contacting providers or creating inference usage. GET /api/usage retains its customer-scoped response fields.
+
+Apply additive 002_sources.sql using the existing migration runner and a schema owner on the intended isolated database. Migration 001 is unchanged. Run deploy/least-privilege.sql for gateway_runtime. Create a separate restricted source_admin login and apply deploy/source-admin-privileges.sql with the owner. SOURCE_ADMIN_DATABASE_URL is used only by source-* CLI commands. Provisioning existing customers and TNS keys still uses the existing bootstrap/revoke CLI. Do not provide administrative connection strings to the Gateway process.
+
+Credential settings must be provisioned through protected environment configuration or a secret manager. SOURCE_ENCRYPTION_KEYS is a JSON object mapping versions to independent random 32-byte keys encoded as 64 hexadecimal characters. SOURCE_ENCRYPTION_VERSION selects the current write version. SOURCE_FINGERPRINT_KEY is a separate random 32-byte hexadecimal key, distinct from every encryption key and the customer key hash secret. Never commit actual values. Missing or invalid configuration causes source import/decryption to fail safely. AES-256-GCM uses a fresh 12-byte nonce and binds the source UUID and version as authenticated data.
+
+For encryption rotation, retain old versions for reading, select a new version for writes, then re-encrypt existing records through a controlled maintenance operation before removing old keys. That maintenance command is outside this milestone. Keep the fingerprint key stable for duplicate detection. Changing it requires an atomic inventory-wide fingerprint recomputation and duplicate validation. Backups need the corresponding keys stored separately.
+
+Connection policies are deployment-controlled environment settings. SOURCE_PUBLIC_BASE_URLS is a JSON array of exact normalized HTTPS base URLs, for example ["https://provider.example/v1"]. Other paths on that origin are rejected. SOURCE_PUBLIC_ORIGINS is retired and its presence fails configuration validation. Public destinations must resolve exclusively to permitted public IPs. SOURCE_INTERNAL_ENDPOINTS is a JSON array such as [{"baseUrl":"http://127.0.0.1:62510/v1","addresses":["127.0.0.1"]}]. Each internal base URL and every resolved IP must match this explicit entry. Use narrow approved Cockpit/private endpoint entries in deployment configuration. CLI metadata cannot enable a policy. Requests use the verified IP with the original hostname for HTTP Host and TLS verification. Redirects fail and upstream paths are fixed to /responses appended to the approved base path.
+
+Build before invoking the CLI. Source metadata is a JSON argument containing name, provider, baseUrl, models and optional expiresAt. Credential input is stdin only. The placeholder example below assumes the protected environment is already configured. Replace the UUID placeholders with IDs returned by the commands.
+
+```powershell
+npm run build
+# Supply the credential from a protected input mechanism, never as an argument.
+Get-Content -Raw -LiteralPath '<PROTECTED_CREDENTIAL_FILE>' | node dist/cli.js source-import '{"name":"Source A","provider":"cockpit","baseUrl":"https://provider.example/v1","models":["model-a"]}'
+node dist/cli.js source-list
+node dist/cli.js source-assign '<CUSTOMER_UUID>' '<SOURCE_UUID>' 100
+node dist/cli.js source-assignments '<CUSTOMER_UUID>'
+node dist/cli.js source-end '<ASSIGNMENT_UUID>'
+node dist/cli.js source-replace '<ASSIGNMENT_UUID>' '<NEW_SOURCE_UUID>' 50
+node dist/cli.js source-disable '<SOURCE_UUID>'
+```
+
+One customer may hold several active assignments. Each source has at most one active assignment, enforced by a partial unique index. Lower numeric priority wins within a source type. MANUAL precedes EXTERNAL_PURCHASED regardless of priority, then priority, assignment creation timestamp and assignment UUID break ties. No automatic allocation, provider validation, quota detection or POST retries occur. Import creates MANUAL sources. The schema supports EXTERNAL_PURCHASED for future procurement.
+
+Ending or replacing targets an assignment UUID and retains history. Replacement rolls back fully if the new source cannot be assigned. Existing in-flight requests keep their recorded source and assignment. Eligibility is evaluated when selecting a source. Disable/end affects subsequent selections and does not forcibly terminate existing streams. Listing availability derives from ACTIVE status, expiry and absence of an active assignment. Key validity/quota must be managed operationally during this milestone.
+
+CLI actors are recorded as developer-cli. This is a trusted operator label, not authenticated Admin identity or full Admin RBAC. SourceAdminService contains reusable business operations for a later protected Admin API. There are no Admin HTTP routes. Operational statuses other than DISABLED currently require controlled administrative DB maintenance. Source credentials are never returned by list, usage or CLI operations. Customer usage remains metadata-only and contains no prompts.
+
+
+Final patch admission uses migration 003_request_admission.sql. Source selection is provisional. UsageRepository.start calls public.admit_request to revalidate the Customer/key, active assignment, source status, expiry and exact model while holding SHARE row locks. The function inserts started usage in the same autocommitted statement. Admission commits before upstream DNS/network I/O. Assignment end/replace and source disable conflict with those locks. Already admitted streams retain attribution and may finish. A failed insert rolls back admission and prevents forwarding. The SECURITY DEFINER function uses qualified public tables and search_path=pg_catalog,pg_temp. PUBLIC execution is revoked; deploy/least-privilege.sql grants EXECUTE to gateway_runtime without inventory UPDATE rights. Apply migrations with the trusted schema owner, never runtime or source_admin.
+
+ProviderService initializes encryption and connection policy once at application startup. Changing keys or allowlists requires application restart. Decrypted credentials remain request-local. DNS results are validated once and the connection lookup returns only that pinned address, with explicit family and autoSelectFamily disabled. Cancellation ends the wait for DNS and prevents a later connection, although an operating-system DNS lookup already in progress may finish in the background.

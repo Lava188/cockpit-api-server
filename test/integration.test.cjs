@@ -111,7 +111,7 @@ test('gateway integration with real PostgreSQL', async t => {
     });
     await t.test('invalid models, oversized bodies, malformed JSON and arbitrary routes are rejected',async()=>{
       const before=calls;
-      assert.equal((await post({model:'not-allowed',input:'Hi'})).status,400);
+      assert.equal((await post({model:'not-allowed',input:'Hi'})).status,503);
       assert.equal((await post({model:'test-model',stream:'true'})).status,400);
       assert.equal((await post({model:'test-model',input:'x'.repeat(1048576)})).status,413);
       assert.equal((await fetch(`${url}/v1/responses`,{method:'POST',headers:a.headers,body:'{bad json'})).status,400);

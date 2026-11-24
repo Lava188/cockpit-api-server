@@ -1,0 +1,94 @@
+import { lookup } from 'node:dns/promises';
+import { isIP, BlockList } from 'node:net';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import type { LookupFunction } from 'node:net';
+import { Readable } from 'node:stream';
+
+interface InternalEndpoint { baseUrl: string; addresses: string[]; }
+const blocked = new BlockList();
+for (const [address, prefix] of [['0.0.0.0',8],['10.0.0.0',8],['100.64.0.0',10],['127.0.0.0',8],['169.254.0.0',16],['172.16.0.0',12],['192.0.0.0',24],['192.0.2.0',24],['192.168.0.0',16],['198.18.0.0',15],['198.51.100.0',24],['203.0.113.0',24],['224.0.0.0',4],['240.0.0.0',4]] as const) blocked.addSubnet(address,prefix,'ipv4');
+// Only global unicast IPv6 is accepted, with special-use ranges excluded.
+const globalV6 = new BlockList(); globalV6.addSubnet('2000::',3,'ipv6');
+for (const [address,prefix] of [['2001::',23],['2001:db8::',32],['2002::',16]] as const) blocked.addSubnet(address,prefix,'ipv6');
+export function publicAddress(address: string): boolean {
+  const family = isIP(address);
+  return family === 4 ? !blocked.check(address,'ipv4') : family === 6 && globalV6.check(address,'ipv6') && !blocked.check(address,'ipv6');
+}
+
+export class UpstreamPolicy {
+  private readonly publicBases: string[];
+  private readonly internal: InternalEndpoint[];
+  constructor(env: NodeJS.ProcessEnv = process.env) {
+    try {
+      if (env.SOURCE_PUBLIC_ORIGINS !== undefined) throw new Error();
+      if (env.SOURCE_PUBLIC_BASE_URLS === undefined && env.SOURCE_INTERNAL_ENDPOINTS === undefined) throw new Error();
+      this.publicBases = JSON.parse(env.SOURCE_PUBLIC_BASE_URLS ?? '[]');
+      this.internal = JSON.parse(env.SOURCE_INTERNAL_ENDPOINTS ?? '[]');
+      if (!Array.isArray(this.publicBases) || !Array.isArray(this.internal)) throw new Error();
+      for (const base of this.publicBases) {
+        const url = new URL(base);
+        if (url.protocol !== 'https:' || this.normalize(base) !== base) throw new Error();
+      }
+      for (const entry of this.internal) {
+        if (this.normalize(entry.baseUrl) !== entry.baseUrl || !Array.isArray(entry.addresses) || !entry.addresses.length || !entry.addresses.every(a=>typeof a==='string' && isIP(a))) throw new Error();
+      }
+    } catch { throw new Error('Invalid upstream connection policy'); }
+  }
+  normalize(raw: string): string {
+    try {
+      const url = new URL(raw);
+      if (!['https:','http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || /%|\\/.test(url.pathname)) throw new Error();
+      return url.href.replace(/\/+$/,'');
+    } catch { throw new Error('Unsafe source URL'); }
+  }
+  approve(raw: string): string {
+    const base = this.normalize(raw);
+    const url = new URL(base);
+    if (this.internal.some(e=>e.baseUrl === base)) return base;
+    if (url.protocol !== 'https:' || !this.publicBases.includes(base)) throw new Error('Source origin is not approved');
+    const host = url.hostname.replace(/^\[|\]$/g,'');
+    if (isIP(host) && !publicAddress(host)) throw new Error('Unsafe upstream destination');
+    return base;
+  }
+  async destination(base: string, signal?: AbortSignal): Promise<{address: string; family: number}> {
+    this.approve(base);
+    const host = new URL(base).hostname.replace(/^\[|\]$/g,'');
+    signal?.throwIfAborted();
+    const resolution = isIP(host) ? Promise.resolve([{address:host,family:isIP(host)}]) : lookup(host,{all:true});
+    const addresses = await new Promise<{address:string; family:number}[]>((resolve,reject) => {
+      const aborted = () => reject(new Error('Upstream resolution cancelled'));
+      signal?.addEventListener('abort', aborted, {once:true});
+      resolution.then(resolve,reject).finally(() => signal?.removeEventListener('abort',aborted));
+      if (signal?.aborted) aborted();
+    });
+    signal?.throwIfAborted();
+    const internal = this.internal.find(e=>e.baseUrl === base);
+    if (!addresses.length || !addresses.every(a=>internal ? internal.addresses.includes(a.address) : publicAddress(a.address))) throw new Error('Unsafe upstream destination');
+    return addresses[0];
+  }
+  async request(base: string, credential: string, signal: AbortSignal, body: object): Promise<Response> {
+    const destination = await this.destination(base, signal);
+    signal.throwIfAborted();
+    const url = new URL(`${base}/responses`);
+    return new Promise((resolve,reject)=>{
+      const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, {
+        method:'POST', signal, agent:false, rejectUnauthorized:true,
+        family:destination.family, ...{autoSelectFamily:false},
+        lookup: ((_host, options, callback) => {
+          if (options.all) callback(null,[destination]);
+          else callback(null,destination.address,destination.family);
+        }) as LookupFunction,
+        headers:{Authorization:`Bearer ${credential}`,'Content-Type':'application/json',Accept:'application/json, text/event-stream'},
+      }, response=>{
+        const status = response.statusCode ?? 502;
+        if (status >= 300 && status < 400) { response.destroy(); reject(new Error('Upstream redirect rejected')); return; }
+        const headers = new Headers();
+        if (response.headers['content-type']) headers.set('content-type',response.headers['content-type']);
+        resolve(new Response([204,205,304].includes(status) ? null : Readable.toWeb(response) as ReadableStream<Uint8Array>,{status,headers}));
+      });
+      request.on('error',reject);
+      request.end(JSON.stringify(body));
+    });
+  }
+}

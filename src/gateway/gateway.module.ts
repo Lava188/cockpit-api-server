@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { ProviderModule, ProviderService } from '../provider/provider.module.js';
-import { models } from '../config.js';
+import { SourcesModule, SourceSelectionService } from '../sources/sources.module.js';
 import { SseObserver } from './sse.js';
 import { ApiKeysModule, ApiKeyGuard, type AuthRequest } from '../api-keys/api-keys.module.js';
 import { UsageModule, UsageRepository, type RequestStatus } from '../usage/usage.module.js';
@@ -12,12 +12,15 @@ import { readJson, sanitizeJson } from '../provider/sanitize.js';
 
 @Injectable()
 export class GatewayService {
-  constructor(private readonly provider: ProviderService, private readonly config: ConfigService, private readonly usage: UsageRepository) {}
+  constructor(private readonly provider: ProviderService, private readonly config: ConfigService, private readonly usage: UsageRepository, private readonly sources: SourceSelectionService) {}
   async forward(path: 'models' | 'responses', req: AuthRequest, res: Response, body?: Record<string, unknown>) {
+    if (path === 'models') { res.json(await this.sources.catalog(req.identity.clientId)); return; }
+    const source = await this.sources.select(req.identity.clientId, body?.model as string);
+    const credential = this.provider.credential(source);
     const id = randomUUID();
     res.setHeader('X-Request-Id', id);
     const started = performance.now();
-    await this.usage.start(id, req.identity, `/v1/${path}`, body?.model);
+    await this.usage.start(id, req.identity, `/v1/${path}`, body?.model, source);
     let status: RequestStatus = 'failed';
     let httpStatus = 502;
     let usage: unknown;
@@ -29,7 +32,7 @@ export class GatewayService {
     if (res.destroyed) abort.abort();
     try {
       abort.signal.throwIfAborted();
-      const upstream = await this.provider.request(path, abort.signal, body);
+      const upstream = await this.provider.request(source, credential, abort.signal, body!);
       if (!upstream.ok) {
         await upstream.body?.cancel();
         const status = upstream.status === 429 ? 429 : upstream.status >= 400 && upstream.status < 500 && ![401, 403].includes(upstream.status) ? upstream.status : 502;
@@ -43,7 +46,7 @@ export class GatewayService {
         res.status(200).set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' });
         res.flushHeaders();
         httpStatus = 200;
-        const observer = new SseObserver(this.config.getOrThrow<string>('UPSTREAM_API_KEY'));
+        const observer = new SseObserver(credential);
         for await (const chunk of upstream.body) {
           for (const frame of observer.push(chunk)) {
             if (!res.write(frame)) await new Promise<void>((resolve, reject) => {
@@ -61,7 +64,7 @@ export class GatewayService {
         await this.usage.finish(id, status, httpStatus, Math.round(performance.now() - started), usage);
         if (!res.destroyed) res.end();
       } else {
-        const json = sanitizeJson(await readJson(upstream, abort.signal), this.config.getOrThrow<string>('UPSTREAM_API_KEY'));
+        const json = sanitizeJson(await readJson(upstream, abort.signal), credential);
         const data = json as { usage?: unknown; status?: string };
         status = data.status === 'failed' ? 'failed' : data.status === 'incomplete' ? 'incomplete' : 'completed';
         httpStatus = upstream.status;
@@ -86,15 +89,15 @@ export class GatewayService {
 @Controller('v1')
 @UseGuards(ApiKeyGuard, ClientRateGuard)
 export class GatewayController {
-  constructor(private readonly gateway: GatewayService, private readonly config: ConfigService) {}
+  constructor(private readonly gateway: GatewayService) {}
   @Get('models') catalog(@Req() req: AuthRequest, @Res() res: Response) { return this.gateway.forward('models', req, res); }
   @Post('responses') respond(@Req() req: AuthRequest, @Res() res: Response, @Body() body: Record<string, unknown>) {
-    if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.model !== 'string' || !models(this.config).has(body.model)) throw new BadRequestException('Model is not allowed');
+    if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(body.model)) throw new BadRequestException('Model is not allowed');
     if (body.stream !== undefined && typeof body.stream !== 'boolean') throw new BadRequestException('stream must be boolean');
     return this.gateway.forward('responses', req, res, body);
   }
 }
 @Controller()
 class HealthController { @Get('health') health() { return { status: 'ok' }; } }
-@Module({ imports: [ProviderModule, ApiKeysModule, UsageModule, SecurityModule], controllers: [GatewayController, HealthController], providers: [GatewayService] })
+@Module({ imports: [ProviderModule, ApiKeysModule, UsageModule, SecurityModule, SourcesModule], controllers: [GatewayController, HealthController], providers: [GatewayService] })
 export class GatewayModule {}

@@ -1,17 +1,21 @@
 import { Injectable, Module } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-
+import { SourceCredentials } from '../sources/credentials.js';
+import { UpstreamPolicy } from '../sources/upstream-policy.js';
+import type { SelectedSource } from '../sources/sources.module.js';
 @Injectable()
 export class ProviderService {
-  constructor(private readonly config: ConfigService) {}
-  request(path: 'models' | 'responses', signal: AbortSignal, body?: object): Promise<Response> {
-    const base = this.config.getOrThrow<string>('UPSTREAM_BASE_URL').replace(/\/+$/, '');
-    return fetch(`${base}/${path}`, {
-      method: body ? 'POST' : 'GET', signal, redirect: 'error',
-      headers: { Authorization: `Bearer ${this.config.getOrThrow<string>('UPSTREAM_API_KEY')}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    });
+  constructor(private readonly credentials: SourceCredentials, private readonly policy: UpstreamPolicy) {}
+  credential(source: SelectedSource): string { return this.credentials.decrypt(source); }
+  request(source: SelectedSource, credential: string, signal: AbortSignal, body: object): Promise<Response> {
+    return this.policy.request(source.base_url, credential, signal, body);
   }
 }
-@Module({ providers: [ProviderService], exports: [ProviderService] })
+@Module({
+  providers: [
+    { provide: SourceCredentials, useFactory: () => new SourceCredentials() },
+    { provide: UpstreamPolicy, useFactory: () => new UpstreamPolicy() },
+    ProviderService,
+  ],
+  exports: [ProviderService],
+})
 export class ProviderModule {}

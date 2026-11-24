@@ -7,14 +7,45 @@ import { migrate } from './database/migrate.js';
 import { ClientsRepository } from './clients/clients.module.js';
 import { ApiKeysRepository } from './api-keys/api-keys.module.js';
 import { DatabaseService } from './database/database.module.js';
+import { SourceAdminService } from './sources/sources.module.js';
+import { SourceCredentials } from './sources/credentials.js';
+import { UpstreamPolicy } from './sources/upstream-policy.js';
+import { databaseOptions } from './database/connection.js';
 import { migrationOptions } from './database/connection.js';
 async function main() {
   const config = new ConfigService(validateConfig(process.env));
   const [command, argument, expiration] = process.argv.slice(2);
   // Provisioning and revocation are administrative operations as well as DDL.
   // Never fall back to Neon runtime credentials for these commands.
-  const pool = new Pool(migrationOptions(process.env));
+  const administrativeUrl = process.env.SOURCE_ADMIN_DATABASE_URL;
+  if (command.startsWith('source-') && !administrativeUrl) throw new Error('Configure source administrative database');
+  const pool = new Pool(command.startsWith('source-') ? databaseOptions(administrativeUrl!, 'SOURCE_ADMIN_DATABASE_URL') : migrationOptions(process.env));
   try {
+    if (command.startsWith('source-')) {
+      const admin = new SourceAdminService(pool, new SourceCredentials(), new UpstreamPolicy());
+      const args = process.argv.slice(3);
+      let result: unknown;
+      switch (command) {
+        case 'source-import': {
+          if (process.stdin.isTTY) throw new Error('Supply credential through stdin');
+          let raw = '';
+          for await (const chunk of process.stdin) {
+            raw += chunk;
+            if (raw.length > 8194) throw new Error('Credential input too large');
+          }
+          result = await admin.importSource(JSON.parse(args[0]), raw.replace(/\r?\n$/, ''));
+          break;
+        }
+        case 'source-list': result = await admin.list(); break;
+        case 'source-assign': result = await admin.assign(args[0],args[1],Number(args[2] ?? 100)); break;
+        case 'source-end': result = await admin.end(args[0]); break;
+        case 'source-replace': result = await admin.replace(args[0],args[1],Number(args[2] ?? 100)); break;
+        case 'source-disable': result = await admin.disable(args[0]); break;
+        case 'source-assignments': result = await admin.assignments(args[0]); break;
+        default: throw new Error('Unsupported command');
+      }
+      console.log(JSON.stringify(result)); return;
+    }
     if (command === 'migrate') { await migrate(pool); console.log('Migrations applied'); return; }
     if (command === 'bootstrap') {
       if (!argument) throw new Error('Client name required');

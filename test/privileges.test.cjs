@@ -24,11 +24,21 @@ test('restricted runtime supports repositories while administrative CLI uses the
     const keys=new ApiKeysRepository({pool:runtime},{getOrThrow:()=>env.API_KEY_HASH_SECRET});
     const identity=await keys.authenticate(key.apiKey);assert.ok(identity);
     await runtime.query('SELECT 1 FROM schema_migrations LIMIT 1');
+    await runtime.query('SELECT credential,nonce,auth_tag,key_version FROM sources LIMIT 1');
+    await runtime.query('SELECT id,client_id,source_id FROM source_assignments LIMIT 1');
     const usage=new UsageRepository({pool:runtime}),id=randomUUID();
-    await usage.start(id,identity,'/v1/responses','test-model');
+    const {SourceAdminService}=await import('../dist/sources/sources.module.js');
+    const {SourceCredentials}=await import('../dist/sources/credentials.js');
+    const {UpstreamPolicy}=await import('../dist/sources/upstream-policy.js');
+    const admin=new SourceAdminService(db.pool,new SourceCredentials(),new UpstreamPolicy({SOURCE_INTERNAL_ENDPOINTS:JSON.stringify([{baseUrl:'http://127.0.0.1:1/v1',addresses:['127.0.0.1']}])}));
+    const source=await admin.importSource({name:'Runtime admission',provider:'mock',baseUrl:'http://127.0.0.1:1/v1',models:['test-model']},'synthetic-admission-secret');
+    const assignment=await admin.assign(identity.clientId,source.id);
+    await usage.start(id,identity,'/v1/responses','test-model',{id:source.id,assignment_id:assignment.id});
+    await db.pool.query('CREATE ROLE admission_untrusted NOLOGIN');
+    assert.equal((await db.pool.query("SELECT has_function_privilege('admission_untrusted','public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid)','EXECUTE') AS allowed")).rows[0].allowed,false);
     await usage.finish(id,'completed',200,1,{input_tokens:2,output_tokens:1,total_tokens:3});
     assert.equal((await usage.list(identity.clientId,10,0)).data[0].total_tokens,'3');
-    for(const sql of ['CREATE SCHEMA forbidden','CREATE TABLE public.forbidden(id int)','CREATE TEMP TABLE forbidden(id int)','UPDATE clients SET active=active WHERE false','UPDATE api_keys SET active=active WHERE false','DELETE FROM api_requests WHERE false','ALTER TABLE clients ADD COLUMN forbidden int','DROP TABLE api_requests']){
+    for(const sql of ['CREATE SCHEMA forbidden','CREATE TABLE public.forbidden(id int)','CREATE TEMP TABLE forbidden(id int)','UPDATE clients SET active=active WHERE false','UPDATE api_keys SET active=active WHERE false','DELETE FROM api_requests WHERE false','ALTER TABLE clients ADD COLUMN forbidden int','DROP TABLE api_requests','UPDATE sources SET status=status WHERE false','DELETE FROM sources WHERE false','INSERT INTO sources(id) VALUES(NULL)','UPDATE source_assignments SET ended_at=now() WHERE false','DELETE FROM source_assignments WHERE false']){
       await assert.rejects(runtime.query(sql),e=>e.code==='42501');
     }
     await promisify(execFile)(process.execPath,['dist/cli.js','revoke',key.apiKeyId],options);

@@ -23,6 +23,10 @@ async function database() {
   const stop = process.platform==='win32' ? ()=>run(ctl,['stop','-D',join(directory,'data'),'-m','fast','-w'],{windowsHide:true}) : ()=>pg.stop();
   try { await pg.initialise(); await start(); } catch(error) { await rm(directory,{recursive:true,force:true}); throw error; }
   const url = `postgresql://gateway_test:${password}@127.0.0.1:${port}/postgres`;
+  process.env.SOURCE_ENCRYPTION_KEYS = JSON.stringify({v1:'11'.repeat(32)});
+  process.env.SOURCE_ENCRYPTION_VERSION = 'v1';
+  process.env.SOURCE_FINGERPRINT_KEY = '22'.repeat(32);
+  process.env.SOURCE_INTERNAL_ENDPOINTS = JSON.stringify([{baseUrl:process.env.UPSTREAM_BASE_URL,addresses:['127.0.0.1']}]);
   process.env.DATABASE_URL = url;
   // Never let the developer's .env direct URL route CLI tests to a cloud DB.
   process.env.DATABASE_DIRECT_URL = url;
@@ -41,6 +45,14 @@ async function provision(app,name='Test client',expiresAt=null) {
   try {
     const clientId = await new ClientsRepository().create(connection,name);
     const key = await app.get(ApiKeysRepository).create(connection,clientId,expiresAt);
+    const { SourceAdminService } = await import('../dist/sources/sources.module.js');
+    const { SourceCredentials } = await import('../dist/sources/credentials.js');
+    const { UpstreamPolicy } = await import('../dist/sources/upstream-policy.js');
+    const admin = new SourceAdminService(app.get(DatabaseService).pool,new SourceCredentials(),new UpstreamPolicy());
+    const existing = await connection.query('SELECT id FROM sources WHERE fingerprint=$1',[require('node:crypto').createHmac('sha256',Buffer.from(process.env.SOURCE_FINGERPRINT_KEY,'hex')).update(process.env.UPSTREAM_API_KEY).digest('hex')]);
+    const rawSource = process.env.UPSTREAM_API_KEY + (existing.rowCount ? '-' + clientId : '');
+    const source = await admin.importSource({name:'Fixture',provider:'mock',baseUrl:process.env.UPSTREAM_BASE_URL,models:process.env.ALLOWED_MODELS.split(',')},rawSource);
+    await admin.assign(clientId,source.id);
     return {clientId,...key,headers:{Authorization:`Bearer ${key.raw}`,'Content-Type':'application/json'}};
   } finally { connection.release(); }
 }

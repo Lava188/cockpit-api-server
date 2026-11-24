@@ -41,3 +41,8 @@ GRANT UPDATE (status,http_status,duration_ms,input_tokens,output_tokens,total_to
 ALTER ROLE gateway_runtime SET search_path = public;
 -- Future migrations must explicitly add only newly required grants. Do not use
 -- GRANT ALL, blanket default privileges, role memberships, or ownership transfers.
+
+REVOKE ALL ON public.sources, public.source_assignments FROM gateway_runtime;
+GRANT SELECT ON public.sources, public.source_assignments TO gateway_runtime;
+
+GRANT EXECUTE ON FUNCTION public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid) TO gateway_runtime;

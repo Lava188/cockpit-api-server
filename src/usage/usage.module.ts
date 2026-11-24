@@ -7,7 +7,13 @@ function tokens(value: unknown): number | null { return typeof value === 'number
 @Injectable()
 export class UsageRepository {
   constructor(private readonly db: DatabaseService) {}
-  async start(id: string, identity: Identity, endpoint: string, model: unknown) {
+  async start(id: string, identity: Identity, endpoint: string, model: unknown, source?: {id:string; assignment_id:string}) {
+    if (source) {
+      // One autocommitted statement holds admission locks only through usage insertion.
+      await this.db.pool.query('SELECT public.admit_request($1,$2,$3,$4,$5,$6,$7)',
+        [id, identity.clientId, identity.apiKeyId, endpoint, model, source.id, source.assignment_id]);
+      return;
+    }
     await this.db.pool.query(`INSERT INTO api_requests(id,client_id,api_key_id,endpoint,requested_model,status) VALUES($1,$2,$3,$4,$5,'started')`, [id, identity.clientId, identity.apiKeyId, endpoint, model ?? null]);
   }
   async finish(id: string, status: RequestStatus, httpStatus: number, duration: number, usage?: unknown) {

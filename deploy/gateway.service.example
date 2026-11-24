@@ -12,8 +12,9 @@ Group=gateway
 WorkingDirectory=/opt/cockpit-api-server/current
 Environment=NODE_ENV=production
 EnvironmentFile=/etc/cockpit-api-server/runtime.env
-ExecStartPre=/usr/bin/node /opt/cockpit-api-server/current/scripts/check-runtime.cjs
-ExecStart=/usr/bin/node /opt/cockpit-api-server/current/dist/main.js
+ExecStartPre=/opt/cockpit-api-server-node/bin/node /opt/cockpit-api-server/current/deploy/check-staging.cjs
+ExecStartPre=/opt/cockpit-api-server-node/bin/node /opt/cockpit-api-server/current/scripts/check-runtime.cjs
+ExecStart=/opt/cockpit-api-server-node/bin/node /opt/cockpit-api-server/current/dist/main.js
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30

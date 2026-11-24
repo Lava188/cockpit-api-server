@@ -1,0 +1,24 @@
+[Unit]
+Description=Cockpit private staging synthetic upstream
+After=network.target
+
+[Service]
+Type=simple
+User=gateway-mock
+Group=gateway-mock
+ExecStart=/opt/cockpit-api-server-node/bin/node /opt/cockpit-api-server/current/deploy/mock-upstream.cjs
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

@@ -1,210 +1,460 @@
-# Task 0.2.6 private staging operator runbook
+# Task 0.2.6.4 — Oracle ARM64 private staging
 
-Files only: no VPS or tailnet access was supplied. No remote deployment, certificate issuance, firewall change or backup restoration has been performed. Keep all Gateway traffic private until every verification gate below passes. Do not use these instructions on production without separate approval.
+This kit is prepared locally. No agent command in this checkpoint installs software,
+transfers files, starts services, changes policies, or changes infrastructure remotely.
+Every mutating command below is for a later, explicitly operator-approved installation.
+Keep Serve off until the network-policy gate passes. Never enable Funnel.
 
-## Database access already implemented in development
+## Checkpoint A: operator-reported inspection
 
-`gateway_runtime` is a SQL-created LOGIN with NOINHERIT, NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOREPLICATION and NOBYPASSRLS. It has no role memberships, including `neon_superuser`, and owns no objects. Create restricted roles with SQL, not the Neon Console's default administrative role workflow ([Neon roles](https://neon.com/docs/manage/roles)).
+VPS `api-gateway-staging`, SSH user `ubuntu`, Tailscale `100.83.31.109`;
+Windows `lava`, `100.111.123.83`. Ubuntu 24.04.5, aarch64, glibc 2.39,
+5.8 GiB RAM, Tailscale 1.104.7. Node/npm and UFW are absent. Serve/Funnel are
+unconfigured, both application users are absent, `/opt/cockpit-api-server` is unused,
+and 3000/62510 have no listeners. These are supplied observations, not remote tests
+performed by this kit. SSH and rpcbind have wildcard IPv4/IPv6 listeners.
+Oracle rules, effective tailnet policy and kernel firewall rules still require review.
 
-| Operation | Required privileges |
-| --- | --- |
-| Authenticate | SELECT clients(id,active); api_keys(id,client_id,key_hash,active,expires_at,revoked_at) |
-| Startup | SELECT schema_migrations(version), sufficient for SELECT 1 FROM schema_migrations |
-| Usage | SELECT api_requests; INSERT(id,client_id,api_key_id,endpoint,requested_model,status); UPDATE(status,http_status,duration_ms,input_tokens,output_tokens,total_tokens,completed_at) |
-| Sequences | None; application UUIDs are used |
-| Migrations | Owner of gateway schema/tables, schema CREATE, advisory lock access; privileged direct URL |
-| Bootstrap | INSERT clients(id,name), api_keys(id,client_id,key_hash,expires_at); privileged direct URL |
-| Revoke | UPDATE api_keys(active,revoked_at); privileged direct URL |
+Expected DNS names (retrieve again before deployment):
+`api-gateway-staging.tail35086c.ts.net` and `lava.tail35086c.ts.net`.
+Use IPs for SSH; trusted HTTPS must use the DNS name, without insecure TLS flags.
 
-The existing owner remains the migration/provisioning administrator. Runtime has no DELETE, TRUNCATE, REFERENCES, TRIGGER, schema CREATE, database CREATE/TEMP, role administration or ownership. `least-privilege.sql` removes database-wide PUBLIC TEMP because PostgreSQL has no per-role deny. It preserves TEMP explicitly for pre-existing login roles; future roles must request it explicitly. Existing schema objects and data are retained. No blanket default grants are installed; review required grants after future migrations.
+## Security gate: read-only inspection
 
-Locally, `.env` now contains only the restricted pooled URL, and `.env.admin` holds the privileged direct URL. Both are ignored and have restricted Windows ACLs. `npm run migrate`, `bootstrap` and `revoke` load `.env.admin` only in their CLI process. `npm start` never loads it. Local PostgreSQL still supports its development direct-URL fallback. `npm run configure:runtime` is a one-time development setup and refuses to overwrite an unrelated existing runtime role. If interrupted after role creation, recover/rotate its password through the trusted administrator; never print it while diagnosing.
+Windows PowerShell; the identity file is used by SSH only. Never print, inspect,
+copy, upload or commit it. Verify the host fingerprint through the existing trusted
+connection/provider console; never use `StrictHostKeyChecking=no`.
 
 ```powershell
-cd D:\cockpit-api-server
-npm run verify:privileges
-node scripts/check-runtime.cjs
-npm test
-npm run test:neon
-# Two small real calls; captures bootstrap output in memory and revokes its key.
-npm run test:e2e:real
-npm run check:secrets
+ssh -i "$env:USERPROFILE\.ssh\oci-gateway.key" ubuntu@100.83.31.109
 ```
 
-Only fixture objects created by privilege verification are dropped afterward; no existing tables or rows are deleted. The service preflight is read-only and needs no administrator credential.
+On Ubuntu, run available commands individually. A missing tool does not prove that
+its firewall backend is unused. Do not install or enable UFW automatically.
 
-## Version control and reproducible release
+```bash
+sudo ss -lntup
+systemctl is-active nftables firewalld netfilter-persistent ufw || true
+if command -v nft >/dev/null; then sudo nft list ruleset; fi
+if command -v iptables-save >/dev/null; then sudo iptables-save; fi
+if command -v ip6tables-save >/dev/null; then sudo ip6tables-save; fi
+if command -v iptables >/dev/null; then sudo iptables -S; sudo iptables -t nat -S; fi
+if command -v ip6tables >/dev/null; then sudo ip6tables -S; fi
+if command -v firewall-cmd >/dev/null; then sudo firewall-cmd --list-all-zones; fi
+if command -v ufw >/dev/null; then sudo ufw status verbose; fi
+if command -v update-alternatives >/dev/null; then update-alternatives --display iptables; fi
+tailscale serve status
+tailscale funnel status
+tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))'
+```
 
-Local Git has been initialized with no commit or remote. `.env`, `.env.admin`, filled `*.env` files, credentials, private keys, logs, backups, release archives, node_modules, dist and `.test-data` are ignored. Only placeholder examples are candidates. Applied `migrations/*.sql` files have `-text` attributes: do not normalize line endings or change historical checksums.
+Also review provider agents/custom firewall services and IPv6. Do not flush rules,
+change Tailscale netfilter mode, disable SSH, or treat `systemctl is-active nftables`
+as proof no nftables rules exist. Tailscale installs its own netfilter rules; a UFW
+rule alone does not establish effective overlay denial ([Tailscale netfilter](https://tailscale.com/docs/reference/netfilter-modes)).
+
+### rpcbind / port 111
+
+rpcbind maps ONC RPC program numbers to listening addresses, often for NFS/RPC
+services; NestJS, pg and Tailscale do not need it. A wildcard listener is potential
+exposure, not proof of public reachability. Socket activation can reopen port 111
+after stopping only the service ([Ubuntu rpcbind manual](https://manpages.ubuntu.com/manpages/noble/man8/rpcbind.8.html)).
+
+Inspect dependencies before considering removal:
+
+```bash
+systemctl status rpcbind.service rpcbind.socket --no-pager
+systemctl cat rpcbind.service rpcbind.socket
+systemctl list-dependencies --reverse --all rpcbind.service
+systemctl list-dependencies --reverse --all rpcbind.socket
+systemctl list-units --type=service --all 'nfs*' 'rpc*'
+if command -v rpcinfo >/dev/null; then rpcinfo -p 127.0.0.1; fi
+findmnt -t nfs,nfs4
+findmnt --fstab -t nfs,nfs4
+apt-cache rdepends --installed rpcbind
+```
+
+RPC inventory and reverse systemd dependencies are useful but not exhaustive. Confirm
+with the operator that no mounts, exports, automation, backup agents or RPC applications
+depend on it. Review configuration locally; do not share files containing mount secrets.
+Do not purge packages or edit vendor unit files. Only after an independent operator
+approval that it is unnecessary, the proposed change is:
+
+```bash
+# NOT part of installation; separate approved hardening action only.
+sudo systemctl disable --now rpcbind.socket rpcbind.service
+sudo systemctl mask rpcbind.socket rpcbind.service
+sudo ss -lntup
+# Recovery, only if needed and approved:
+# sudo systemctl unmask rpcbind.socket rpcbind.service
+# sudo systemctl start rpcbind.socket rpcbind.service
+```
+
+### Oracle Security Lists / NSGs
+
+Inspect the instance VNIC's attached NSGs AND every subnet security list, IPv4 and
+IPv6, plus load balancers, forwarding and ZPR policies if present. Allow rules in
+applicable NSGs/security lists combine; a restrictive NSG does not cancel a broad
+security-list allow ([Oracle security rules](https://docs.oracle.com/en-us/iaas/Content/Network/Concepts/securityrules.htm)).
+
+Required private-staging ingress posture, to be reviewed manually, not applied by this kit:
+
+| Traffic on public VNIC | Required posture |
+| --- | --- |
+| TCP 80/443/3000/62509/62510/5432 | No public allow, including broad all-TCP/all-protocol rules |
+| TCP/UDP 111 | No public allow; investigate rpcbind dependencies |
+| TCP 22 | Preserve current recovery until console and a second Tailscale SSH session work; any approved public recovery rule must use a trusted operator public CIDR, never 100.x as an Internet source |
+| UDP 41641 | Optional reviewed Tailscale direct-transport allowance; not an application/API port. Tailscale can use relay transport; test SSH before any transport change |
+| ICMP/ICMPv6 | Preserve reviewed path-MTU/IPv6 essentials; do not blindly block all ICMP |
+
+Retain necessary egress: DNS, HTTPS for Tailscale/Node/npm, Tailscale transport,
+and outbound Neon PostgreSQL TLS (5432). Outbound DB access is not an inbound DB
+listener. Confirm all Gateways/mock services have no public-IP listener.
+Do not modify OCI rules until separately approved. Probe the public IPv4 AND IPv6
+from an authorized off-tailnet machine later; tailnet-IP tests do not prove this gate.
+
+### Effective Tailscale policy
+
+Before Serve, review the complete policy in the admin console, including legacy ACLs,
+grants, groups, tags, posture rules, IPv6 selectors and overlapping allow-all rules.
+Merge a reviewed rule for Windows `100.111.123.83` -> VPS `100.83.31.109` TCP 22/443.
+Do not replace unrelated policy. A proposed grants fragment:
+
+```json
+{"src":["100.111.123.83"],"dst":["100.83.31.109"],"ip":["tcp:22","tcp:443"]}
+```
+
+Adding it does not revoke existing broad permissions. Use policy tests to assert
+this source can reach 22/443, cannot reach 3000/62510/62509/5432, and a real
+unauthorized device cannot reach 443. Preserve a second working SSH connection
+and console recovery. Verify no Funnel configuration or node-specific public Funnel
+authorization applies. No policy changes are automated here.
+
+## Local build, tests and immutable release
+
+Node engine is `>=24 <25`. Production dependencies install natively on Linux;
+Windows node_modules and embedded-PostgreSQL development binaries must not transfer.
+The Node installer pins official Linux ARM64 Node 24.22.3 and checks its archive
+against official SHASUMS256.txt downloaded over HTTPS. This is SHA-256/TLS verification,
+not an independently verified release signature. Official sources:
+[Node releases](https://nodejs.org/download/release/v24.22.3/),
+[platform support](https://github.com/nodejs/node/blob/v24.22.3/BUILDING.md).
+Ubuntu glibc 2.39 meets Node's Linux ARM64 requirement. Actual ARM64 execution remains
+a remote verification gate. The local Node version is recorded in each manifest.
 
 ```powershell
-git check-ignore .env .env.admin .test-data/real-e2e-latest.json dist/main.js
-git ls-files -- .env .env.admin
-npm run check:secrets
-git status --short
-# After manual review, stage only the intended source/configuration files.
-git add .gitignore .gitattributes .dockerignore .env.example .env.admin.example package.json package-lock.json tsconfig.json Dockerfile docker-compose.yml README.md IMPLEMENTATION.md src migrations test scripts deploy
-npm run check:secrets
-git diff --cached --stat
-# Review the staged diff locally; then make the initial commit using your identity.
-git commit -m "Prepare private AI gateway staging and restricted Neon runtime"
-npm ci
+Set-Location D:\cockpit-api-server
+npm run build
 npm test
+# Explicit cloud test: reviewed additive migrations and only newly created fixture cleanup.
+# Requires local restricted .env + privileged .env.admin for the same existing Neon DB.
+npm run test:neon
+node scripts/check-runtime.cjs
+npm run check:secrets
+npm audit --omit=dev
 npm run release:pack
 ```
 
-The secret check compares against known local credentials and checks private-key, raw gateway-key, age-identity and JWT patterns. Short legacy credentials are checked as assignments to avoid confusing common database identifiers with secrets. It is a review aid, not proof that every possible secret is absent. The old supporting Docker PostgreSQL password is short; it is not the Neon password, remains ignored and was not changed on that unrelated database. Rotate it before reusing that service for anything beyond local development.
+Packaging performs the secret scan again, creates a content-addressed archive and
+SHA-256 sidecar with exclusive creation, and refuses to overwrite either. Keep old
+archives/checksums unchanged. The allowlist includes deployment mock/tools and
+placeholder templates, not filled env files, node_modules, logs, backups or evidence.
+Review/commit intended source separately before installation; no auto-commit occurs.
+Preserve historical migration bytes and do not run an unreviewed working tree.
 
-`release/gateway-ID.tar.gz` and its SHA-256 file contain allowlisted compiled code, original migrations, deployment templates, the runtime preflight, one reviewed real-smoke operator script, package/lock files and a release manifest. They exclude environment files, node_modules, logs, snapshots and raw payloads. The manifest hashes source inputs and shipped content, records Node's version, and specifies `npm ci --omit=dev --ignore-scripts`. Container tar metadata can vary across platforms; content hashes and the dependency lock establish repeatable contents. Use the same tested Node version, record the reviewed Git commit and artifact digest, and never deploy an unreviewed working tree. Preserve migration bytes. Verify checksums from a separate trusted channel.
+## Approved operator installation: transfer only the reviewed artifact
 
-## Windows: private development upstream
-
-Install Tailscale from its official distribution and join the intended tailnet interactively. Do not put enrollment tokens or OAuth credentials in commands, files in this repository, or reports. Give this machine the reviewed `tag:cockpit-dev` tag. Keep Cockpit bound to `127.0.0.1:62509`; do not alter the PoC project.
+All following mutation commands are PREPARED ONLY. Do not execute until installation
+is explicitly approved and security gates have been reviewed. Keep the original
+private key on Windows. In PowerShell, enter the filename and digest from the release
+review (not just the adjacent sidecar):
 
 ```powershell
-Get-NetTCPConnection -LocalPort 62509 -State Listen
-tailscale status
+Set-Location D:\cockpit-api-server
+$ReleaseName = Read-Host 'Reviewed gateway-ID.tar.gz filename'
+$Expected = Read-Host 'Reviewed SHA256 from release report'
+if ($ReleaseName -notmatch '^gateway-[a-f0-9]{16}\.tar\.gz$' -or $Expected -notmatch '^[a-fA-F0-9]{64}$') { throw 'Invalid release identity' }
+$Artifact = Join-Path 'release' $ReleaseName
+if ((Get-FileHash $Artifact -Algorithm SHA256).Hash -ne $Expected) { throw 'Checksum mismatch' }
+ssh -i "$env:USERPROFILE\.ssh\oci-gateway.key" ubuntu@100.83.31.109 'umask 077; mkdir -p ~/gateway-incoming'
+if ($LASTEXITCODE -ne 0) { throw 'SSH failed' }
+scp -i "$env:USERPROFILE\.ssh\oci-gateway.key" $Artifact "${Artifact}.sha256" ubuntu@100.83.31.109:gateway-incoming/
+if ($LASTEXITCODE -ne 0) { throw 'Transfer failed' }
+ssh -i "$env:USERPROFILE\.ssh\oci-gateway.key" ubuntu@100.83.31.109
+```
+
+No environment, owner credential or node_modules is transferred. On Ubuntu, run
+blocks in the same shell, stopping on any failure. Enter the SAME reviewed identity:
+
+```bash
+set -euo pipefail
+read -r -p 'Reviewed archive filename: ' RELEASE_NAME
+read -r -p 'Reviewed SHA256: ' EXPECTED
+[[ $RELEASE_NAME =~ ^gateway-[a-f0-9]{16}\.tar\.gz$ && $EXPECTED =~ ^[a-fA-F0-9]{64}$ ]]
+cd ~/gateway-incoming
+printf '%s  %s\n' "$EXPECTED" "$RELEASE_NAME" | sha256sum --check -
+sha256sum --check "$RELEASE_NAME.sha256"
+tar -tzf "$RELEASE_NAME" | awk '/(^\/|(^|\/)\.\.($|\/))/ {bad=1} END {exit bad}'
+KIT="$HOME/gateway-incoming/${RELEASE_NAME%.tar.gz}-kit"
+mkdir -m 700 "$KIT"
+tar -xzf "$RELEASE_NAME" -C "$KIT" --no-same-owner --no-same-permissions
+```
+
+Install only reviewed prerequisites, with approval; this does not install UFW:
+
+```bash
+test "$(uname -m)" = aarch64
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl xz-utils
+sudo bash "$KIT/deploy/install-node-arm64.sh"
+/opt/cockpit-api-server-node/bin/node --version
+/opt/cockpit-api-server-node/bin/npm --version
+/opt/cockpit-api-server-node/bin/node "$KIT/scripts/verify-release.cjs" "$KIT"
+```
+
+Node installs under /opt with a dedicated application symlink; existing global Node
+is not replaced. The installer refuses an existing destination. Inspect before retrying.
+
+```bash
+sudo useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin gateway
+sudo useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin gateway-mock
+sudo install -d -m 700 /etc/cockpit-api-server
+sudo install -m 600 "$KIT/deploy/mock-runtime.env.example" /etc/cockpit-api-server/runtime.env
+sudoedit /etc/cockpit-api-server/runtime.env
+```
+
+Privately enter the existing RESTRICTED pooled Neon URL and preserve the existing
+API_KEY_HASH_SECRET. Keep HOST=127.0.0.1, PORT=3000, UPSTREAM_BASE_URL=http://127.0.0.1:62510/v1,
+ALLOWED_MODELS=staging-mock and the synthetic UPSTREAM_API_KEY placeholder. No real
+provider key is required. Never copy the development .env wholesale. No DATABASE_DIRECT_URL,
+.env.admin or admin.env belongs on this VPS. Do not print runtime.env, dump process
+environments, or put passwords in shell arguments. Its root-only parent directory and
+mode-600 file prevent either service account from reading it directly; systemd injects
+it only into Gateway/preflight processes. The mock service has no EnvironmentFile.
+
+```bash
+sudo install -d -m 700 /var/lib/cockpit-api-server/inbox
+sudo install -m 444 "$HOME/gateway-incoming/$RELEASE_NAME" /var/lib/cockpit-api-server/inbox/
+sudo install -m 444 "$HOME/gateway-incoming/$RELEASE_NAME.sha256" /var/lib/cockpit-api-server/inbox/
+sudo CONFIRM_RUNTIME_ONLY_RELEASE=yes bash "$KIT/deploy/release.sh" \
+  "/var/lib/cockpit-api-server/inbox/$RELEASE_NAME"
+```
+
+The installer verifies SHA/content, installs prod dependencies with lifecycle scripts
+disabled using an explicit npm cache, restores root ownership even on npm failure,
+checks loopback/runtime-only settings and live Neon grants/TLS, installs the units,
+switches current, starts the mock first and checks health. It NEVER runs migrations,
+bootstrap/revoke, networking or Serve. Migrations/provisioning stay on trusted Windows
+using .env.admin; future migrations require reviewed SQL/backup/backward compatibility.
+No DDL is necessary for this release on the already-migrated database.
+
+```bash
+sudo systemctl is-active cockpit-api-mock cockpit-api-gateway
+curl -fsS http://127.0.0.1:62510/health
+curl -fsS http://127.0.0.1:3000/health
+sudo ss -lntp
+# Only after initial authenticated smoke passes:
+sudo systemctl enable cockpit-api-mock cockpit-api-gateway
+```
+
+Required application listeners are 127.0.0.1:3000 and 127.0.0.1:62510 only. No
+runtime user owns release files. Mock is an independent gateway-mock service with
+loopback-only systemd IP restrictions, bounded input/connections, fixed synthetic
+usage 2/3/5, JSON and spaced SSE events. It does not reflect requests or log credentials.
+It is a smoke provider, not a load/failure-test harness or a real provider.
+
+## First smoke: SSH tunnel, before enabling Serve
+
+In a SECOND Windows terminal, keep this foreground tunnel running; Ctrl+C closes it:
+
+```powershell
+ssh -i "$env:USERPROFILE\.ssh\oci-gateway.key" -N -L 127.0.0.1:33000:127.0.0.1:3000 ubuntu@100.83.31.109
+```
+
+In the main Windows PowerShell, provision only a fresh expiring fixture key using the
+existing CLI. This is an explicit administrative write on trusted Windows; no owner
+credential goes to the VPS. Do not display the captured object or use Tee-Object:
+
+```powershell
+Set-Location D:\cockpit-api-server
+$PrivateDir = Join-Path $PWD '.test-data\staging-operator'
+New-Item -ItemType Directory -Force $PrivateDir | Out-Null
+$ClientEnv = Join-Path $PrivateDir 'client.env'
+if ((Test-Path $ClientEnv) -or (Test-Path (Join-Path $PrivateDir 'key-id.txt'))) { throw 'Previous operator key files exist; inspect/revoke that fixture before creating another' }
+$Sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+icacls $PrivateDir /inheritance:r /grant:r "*${Sid}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Private directory ACL failed' }
+$Expires = [DateTime]::UtcNow.AddHours(4).ToString('o')
+$Captured = & node --env-file=.env.admin dist/cli.js bootstrap 'Task 0.2.6.4 mock staging' $Expires
+if ($LASTEXITCODE -ne 0) { throw 'Bootstrap failed' }
+$Issued = $Captured | ConvertFrom-Json
+$Captured = $null
+[IO.File]::WriteAllText($ClientEnv, "GATEWAY_CLIENT_KEY=$($Issued.apiKey)`n", [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText((Join-Path $PrivateDir 'key-id.txt'), $Issued.apiKeyId, [Text.UTF8Encoding]::new($false))
+$State = Join-Path $PrivateDir ('tunnel-' + [guid]::NewGuid().ToString() + '.json')
+node "--env-file=$ClientEnv" scripts/staging-smoke.cjs http://127.0.0.1:33000 before $State
+if ($LASTEXITCODE -ne 0) { throw 'Initial smoke failed' }
+ssh -i "$env:USERPROFILE\.ssh\oci-gateway.key" ubuntu@100.83.31.109 'sudo systemctl restart cockpit-api-gateway'
+if ($LASTEXITCODE -ne 0) { throw 'Restart failed' }
+Start-Sleep -Seconds 3
+node "--env-file=$ClientEnv" scripts/staging-smoke.cjs http://127.0.0.1:33000 after $State
+if ($LASTEXITCODE -ne 0) { throw 'Restart persistence failed' }
+```
+
+Smoke checks health, missing/invalid keys, JSON, incremental SSE and exact 2/3/5
+usage via the authenticated database-backed usage endpoint, then validates the same
+IDs after an OPERATOR restart. It never migrates, deletes records or uses an admin
+URL. State files contain only origin/request IDs. A pre-existing state file is refused.
+Raw keys remain only in the ignored protected client env and process memory.
+
+## Private HTTPS gate: Tailscale Serve
+
+Only AFTER policy/Oracle/kernel-firewall review and initial smoke, recheck hostname,
+existing Serve/Funnel state, and then enable private Serve explicitly:
+
+```bash
+tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))'
 tailscale serve status
-# Review existing Serve configuration first; use a dedicated staging device.
-tailscale serve --bg --https=443 http://127.0.0.1:62509
+tailscale funnel status
+# Stop if hostname is unexpected or configuration already exists.
+sudo tailscale serve --bg --https=443 http://127.0.0.1:3000
 tailscale serve status
+tailscale funnel status
 ```
 
-Serve exposes HTTPS inside the tailnet, subject to access controls; it is different from public Funnel ([Serve reference](https://tailscale.com/docs/reference/tailscale-cli/serve)). Do not enable Funnel. Remove any pre-existing Funnel configuration for this staging service. HTTPS issuance may require tailnet administrator approval and publishes the device DNS name in certificate transparency, without making the service public. Do not use an insecure TLS target override.
+HTTPS enablement may need tailnet-admin approval. Tailscale manages HTTPS
+certificates; certificate transparency discloses the device DNS name, not public
+reachability. Do not use Funnel, `https+insecure`, or bypass certificate verification
+([Serve reference](https://tailscale.com/docs/reference/tailscale-cli/serve)).
 
-Review and merge `tailnet-policy.hujson.example` with the tailnet administrator. Replace the operator identity and verify its policy tests before applying it. Remove default/overlapping allow-all rules for these devices: grants are additive. Allow operators to staging TCP 443/22 and the staging VPS to Cockpit TCP 443 only. No grant should permit raw ports 3000 or 62509. Check the effective policy, not just this snippet ([Tailscale grants](https://tailscale.com/docs/features/access-control/grants)).
+In the same Windows shell with ClientEnv still set:
 
-## Linux VPS: first installation, private only
-
-Target a dedicated Ubuntu/Debian staging host, with provider console recovery. Node 24, npm, Nginx, Tailscale, UFW, age, tar and a compatible PostgreSQL client must be installed from reviewed distributions. Use a pg_dump major version at least as new as the Neon server. Do not install into or modify an existing production service.
-
-```bash
-node --version
-npm --version
-sudo tailscale up --hostname=gateway-staging --advertise-tags=tag:ai-gateway-staging
-tailscale status
-tailscale ip -4
-# From an authorized operator device, verify ordinary key-based SSH over Tailscale.
-ssh staging-admin@GATEWAY_TAILSCALE_IP
+```powershell
+$Gateway = 'https://api-gateway-staging.tail35086c.ts.net'
+Invoke-RestMethod "$Gateway/health"
+$HttpsState = Join-Path $PrivateDir ('https-' + [guid]::NewGuid().ToString() + '.json')
+node "--env-file=$ClientEnv" scripts/staging-smoke.cjs $Gateway before $HttpsState
+if ($LASTEXITCODE -ne 0) { throw 'Private HTTPS smoke failed' }
+foreach ($Port in 3000,62510,62509,5432) {
+    if (Test-NetConnection 100.83.31.109 -Port $Port -InformationLevel Quiet) { throw "Unexpected raw port access: $Port" }
+}
 ```
 
-Join interactively; do not pass an auth key in shell history. Enable MagicDNS and HTTPS for this tailnet with its administrator. Record the assigned VPS Tailscale IP and full `gateway-staging.TAILNET.ts.net` name. Replace all uppercase placeholders in **copies** of templates outside the source tree. Do not enable Funnel or public port forwarding. Ensure the provider firewall has no public Gateway ingress rules; keep a trusted SSH recovery path until tailnet SSH is verified.
+From a separate unauthorized tailnet identity, HTTPS must fail at the network policy,
+including /health; HTTP 401 proves it reached Gateway and is NOT an ACL-denial PASS.
+From an authorized off-tailnet test host probe the VPS public IPv4/IPv6 for
+80/443/3000/62510/62509/5432 and TCP/UDP 111. TCP failures alone do not prove UDP
+denial; review OCI/kernel rules and authorized UDP scanning. Keep all results
+unverified until observed. Never test public exposure by enabling an API listener.
 
-```bash
-sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin gateway
-sudo install -d -m 755 /opt/cockpit-api-server/releases
-sudo install -d -m 700 /etc/cockpit-api-server /etc/cockpit-api-server/tls
-sudo install -m 600 deploy/runtime.env.example /etc/cockpit-api-server/runtime.env
-sudo install -m 600 deploy/admin.env.example /etc/cockpit-api-server/admin.env
-sudoedit /etc/cockpit-api-server/runtime.env /etc/cockpit-api-server/admin.env
+Revoke only the fixture key after all smoke tests (or promptly on failure):
+
+```powershell
+$KeyId = [IO.File]::ReadAllText((Join-Path $PrivateDir 'key-id.txt')).Trim()
+node --env-file=.env.admin dist/cli.js revoke $KeyId
+if ($LASTEXITCODE -ne 0) { throw 'Fixture key revocation failed' }
+$Issued = $null
 ```
 
-Enter credentials only through the protected editor. Runtime uses `gateway_runtime` on the pooled endpoint and `UPSTREAM_BASE_URL=https://cockpit-dev.TAILNET.ts.net/v1`. Preserve the hash secret. Admin uses the owner role on the direct endpoint. On another Neon staging branch, migrate as owner, create a fresh restricted SQL login, apply `least-privilege.sql`, and verify it before starting the service. Do not create a console-admin role for runtime. Never load admin.env into systemd's application service.
+Leave usage evidence in Neon; never delete unrelated records. The key also expires
+after four hours. Remove only this expired/revoked protected client file when no
+longer needed; never commit it or send it to the VPS.
 
-For a new empty Neon branch, use a separate reviewed source checkout for provisioning: populate its ignored `.env` temporarily with the branch owner's pooled URL and other required settings, put the owner's direct URL in `.env.admin`, then run `npm ci`, `npm run migrate`, `npm run configure:runtime` and `npm run verify:privileges`. The setup rewrites that checkout's runtime URL to the restricted login and preserves owner access only in `.env.admin`. Transfer the resulting credentials through the protected editor/secret manager, not console output. Never start the application with the temporary owner runtime URL. If the branch already contains a `gateway_runtime` login, inspect its attributes/grants and supply its existing password securely; do not blindly recreate or rotate it. SQL grant updates can be applied atomically using `psql --dbname=service=gateway_admin -X -v ON_ERROR_STOP=1 --single-transaction --file=deploy/least-privilege.sql` with the protected service file.
-
-Make an encrypted backup and verify a restore before the first release. Deliver the reviewed tarball and checksum through an authenticated channel, compare the digest independently, and place them in a root-controlled release inbox. The following installer changes only the selected application layout and service; it never opens the firewall or starts Nginx:
+## Operations, rollback and recovery
 
 ```bash
-sudo install -m 644 deploy/gateway.service.example /etc/systemd/system/cockpit-api-gateway.service
-# Verify /usr/bin/node is the tested Node 24 executable.
-sudo systemd-analyze verify /etc/systemd/system/cockpit-api-gateway.service
+sudo systemctl start cockpit-api-mock cockpit-api-gateway
+sudo systemctl restart cockpit-api-gateway
+sudo systemctl stop cockpit-api-gateway cockpit-api-mock
+sudo systemctl is-active cockpit-api-gateway cockpit-api-mock
+sudo systemctl reset-failed cockpit-api-gateway cockpit-api-mock
+sudo journalctl -u cockpit-api-gateway --since '10 minutes ago' --no-pager
+sudo journalctl -u cockpit-api-mock --since '10 minutes ago' --no-pager
+```
+
+Inspect logs locally; do not share raw unreviewed output, environments, request
+bodies, Authorization headers or runtime.env. Health is liveness, not the release gate.
+Database preflight/grants and authenticated persistence are separate checks.
+The first artifact has no previous VPS version. On failure, keep Serve off and stop
+both services; retain the failed release for diagnosis without deleting the database.
+If this installation enabled its dedicated Serve mapping, remove only that mapping:
+
+```bash
+sudo tailscale serve --https=443 off
+sudo systemctl stop cockpit-api-gateway cockpit-api-mock
+```
+
+For subsequent releases, rollback only to an existing REVIEWED runtime-kit release
+with compatible schema, units, Node version and runtime.env. No schema or secret
+rollback is automatic. The installer attempts prior-code/unit recovery on startup
+failure, but does not undo unit-install, npm, schema or infrastructure changes.
+Manual rollback after approval:
+
+```bash
+read -r -p 'Reviewed previous gateway-ID: ' PREVIOUS_ID
+[[ $PREVIOUS_ID =~ ^gateway-[a-f0-9]{16}$ ]]
+PREVIOUS="/opt/cockpit-api-server/releases/$PREVIOUS_ID"
+test -d "$PREVIOUS"
+test -f "$PREVIOUS/deploy/mock.service.example"
+test ! -e /opt/cockpit-api-server/current.rollback
+test ! -L /opt/cockpit-api-server/current.rollback
+sudo systemctl stop cockpit-api-gateway cockpit-api-mock
+sudo ln -s "$PREVIOUS" /opt/cockpit-api-server/current.rollback
+sudo mv -Tf /opt/cockpit-api-server/current.rollback /opt/cockpit-api-server/current
+sudo install -m 644 "$PREVIOUS/deploy/gateway.service.example" /etc/systemd/system/cockpit-api-gateway.service
+sudo install -m 644 "$PREVIOUS/deploy/mock.service.example" /etc/systemd/system/cockpit-api-mock.service
 sudo systemctl daemon-reload
-sudo systemctl enable cockpit-api-gateway
-# Run from the reviewed source's deploy/ directory; substitute the artifact ID.
-sudo bash deploy/release.sh /secure/release-inbox/gateway-ID.tar.gz
-sudo systemctl is-active cockpit-api-gateway
+sudo systemctl start cockpit-api-mock cockpit-api-gateway
 curl -fsS http://127.0.0.1:3000/health
 ```
 
-The service runs as `gateway`, reads the root-protected runtime environment, checks the live database policy before startup, uses a read-only application filesystem and restarts on failure. Releases are root-owned; dependency installation runs unprivileged with lifecycle scripts disabled. `release.sh` rejects a pre-existing release target, verifies content hashes, performs owner migrations separately, switches a managed `current` symlink and reverts the application artifact if startup/liveness fails. It does not undo schema changes. Review backward compatibility and backup state before executing it. Liveness alone is not the full release gate.
+Repeat authenticated usage/SSE and persistence checks after rollback. Do not blindly
+reuse historical pre-runtime-only artifacts or mutate/delete release directories.
 
-## Private HTTPS and firewall
+## Backup and restoration: trusted administrative machine only
 
-```bash
-sudo tailscale cert --cert-file=/etc/cockpit-api-server/tls/fullchain.pem --key-file=/etc/cockpit-api-server/tls/privkey.pem gateway-staging.TAILNET.ts.net
-sudo install -m 644 deploy/nginx.conf.example /etc/nginx/sites-available/cockpit-api-gateway
-sudoedit /etc/nginx/sites-available/cockpit-api-gateway
-# Replace TAILSCALE_VPS_IP and TAILNET. Listen only on the assigned tailnet IP.
-sudo ln -s /etc/nginx/sites-available/cockpit-api-gateway /etc/nginx/sites-enabled/cockpit-api-gateway
-sudo nginx -t
-sudo systemctl reload nginx
-ss -ltnp
+No privileged backup URL or pg_service file belongs in either VPS service. Existing
+backup.sh/restore-check.sh are separate administrative tools, NOT installation steps.
+Before migration/real-data changes, use a trusted admin workstation/isolated admin
+host: pg_dump client major >= Neon server, protected direct endpoint, encrypted
+backup (age public recipient), and off-host artifact plus checksum. Preserve the
+hash secret separately in an approved secret store. Never put passwords in arguments.
+
+Verify backup restoration into a separate EMPTY disposable Neon branch/database.
+The supplied restore-check.sh refuses a populated target, uses no --clean/drop,
+and restores transactionally without owners/ACLs. Reapply restricted role grants
+there; compare row counts/migration checksums and test auth/usage/restart. Record
+RPO/RTO. Never restore over the existing populated database. Backup creation and
+restoration have NOT been performed in this checkpoint; production readiness is blocked.
+
+## Real Windows upstream: separate later authorization
+
+Keep mock settings for the first release. Later review VPS -> lava TCP 443 access;
+keep Cockpit bound to 127.0.0.1:62509, never raw 62509 on the LAN/public interface.
+Review Windows Serve configuration before enabling a dedicated mapping:
+
+```powershell
+$Tailscale = 'C:\Program Files\Tailscale\tailscale.exe'
+Get-NetTCPConnection -LocalPort 62509 -State Listen
+& $Tailscale serve status
+# Only after separate policy review/approval:
+& $Tailscale serve --bg --https=443 http://127.0.0.1:62509
 ```
 
-Remove the distribution's default site and any public 80/443 listeners **on this dedicated staging host** before reload. Do not touch unrelated sites on a shared server. Nginx proxies to loopback Node, limits edge requests and simultaneous connections, disables access logs/body/auth logging, buffers/cache/retries, and keeps proxy idle timeouts above the 120-second application deadline. Its allowlist admits tailnet IPs; the tailnet policy further limits identities. Never substitute a wildcard/public listener. Confirm Nginx recovery after reboot once Tailscale has its address; if it cannot bind yet, bring up Tailscale and restart Nginx. No automatic fallback to a public address is allowed.
+Change the protected VPS runtime env through sudoedit to
+UPSTREAM_BASE_URL=https://lava.tail35086c.ts.net/v1, the real provider credential,
+and approved models. Preserve TLS and loopback Gateway binding. Restart, then do
+limited authorized real JSON/SSE calls and exact Neon persistence/restart checks.
+Never stress the real Cockpit provider. Stop/disable mock only after switching away.
 
-Edit/install the certificate renewal service and timer, replace its hostname, verify with `systemd-analyze verify`, then `systemctl daemon-reload` and `systemctl enable --now gateway-cert-renew.timer`. Check `systemctl list-timers gateway-cert-renew.timer` and perform a manual service run. Renewal checks daily and reloads Nginx only after a valid config check. Tailscale-issued files require renewal by the operator's automation ([CLI certificate reference](https://tailscale.com/docs/reference/tailscale-cli)).
+## Readiness evidence
 
-```bash
-sudo ufw status numbered
-# Review/remove existing public Gateway allow rules; retain SSH/console recovery.
-sudo CONFIRM_PRIVATE_STAGING=yes bash deploy/firewall-staging.sh
-sudo ufw status verbose
-```
-
-Tailscale manages netfilter and may bypass ordinary UFW paths. UFW is not an alternative to tested tailnet policy and loopback/Tailscale-only listeners. Verify the provider firewall too. From a machine outside the tailnet, connection attempts to the VPS public ports 443, 3000, 62509 and 5432 must fail. From an unauthorized tailnet identity, Gateway HTTPS and Cockpit HTTPS must be denied. No public Gateway endpoint is authorized.
-
-## Migration, provisioning and recovery commands
-
-Execute owner operations in a trusted root shell without tracing/transcripts. No passwords appear in arguments:
-
-```bash
-cd /opt/cockpit-api-server/current
-sudo node --env-file=/etc/cockpit-api-server/runtime.env --env-file=/etc/cockpit-api-server/admin.env dist/cli.js migrate
-# Bootstrap intentionally returns the new key ONCE: capture in trusted tooling,
-# deliver securely, and never pipe its raw output into logs or a report.
-# Administrative bootstrap/revoke use the same two protected env files.
-sudo systemctl restart cockpit-api-gateway
-sudo systemctl status cockpit-api-gateway --no-pager
-sudo journalctl -u cockpit-api-gateway --since '10 minutes ago' --no-pager
-sudo journalctl -u nginx --since '10 minutes ago' --no-pager
-sudo systemctl reset-failed cockpit-api-gateway
-```
-
-Do not dump service environments, enable debug logs, log Authorization/body content, or share unreviewed logs. On upstream failure, first check Tailscale reachability, Windows sleep/service state and certificate expiry; do not bypass TLS verification or move Cockpit to a public port. On database failure, check restricted grants/TLS and database availability; do not replace runtime with the owner credential.
-
-For application rollback, first confirm the prior artifact is compatible with the current schema, then replace `current` with a symlink to a reviewed prior directory under `/opt/cockpit-api-server/releases`, restart the service, and rerun health/authenticated usage. Use a temporary symlink plus `mv -Tf` as in `release.sh`; never recursively move/delete a calculated release target. No automatic down migration or table reset is provided. For incompatible schema changes, keep traffic disabled and use a reviewed forward fix or restore to a separate Neon branch, then explicitly switch endpoints after validation. Never restore over a populated live database.
-
-## Encrypted backup and disposable restore
-
-Install `pg_service.conf.example` outside the repository as `/etc/cockpit-api-server/pg_service.conf`, mode 600, and fill direct endpoints locally. `gateway_restore` must point at a separate empty disposable branch/database. Keep the age private identity offline or root-readable separately from backups. Use a public recipient in the command, not an encryption password:
-
-```bash
-sudo install -m 600 deploy/pg_service.conf.example /etc/cockpit-api-server/pg_service.conf
-sudoedit /etc/cockpit-api-server/pg_service.conf
-sudo AGE_RECIPIENT=age1_REPLACE_WITH_PUBLIC_RECIPIENT bash deploy/backup.sh
-# Copy encrypted artifact AND checksum off-host. Then, on the restore operator host:
-sudo CONFIRM_DISPOSABLE_RESTORE=yes AGE_IDENTITY=/secure/offline-age-identity.txt bash deploy/restore-check.sh /var/backups/cockpit-api-server/gateway-TIMESTAMP.dump.age
-```
-
-The backup stream is encrypted without a plaintext dump on disk. Restore refuses a nonempty target and uses `--exit-on-error --single-transaction --no-owner --no-acl`, with no `--clean` or database drop ([pg_restore](https://www.postgresql.org/docs/current/app-pgrestore.html)). Compare restored row counts and migration checksums with the source, reapply restricted role grants on the disposable target, validate hashes/authentication with the preserved hash secret, then test usage/restart against that target. Record RPO/RTO and only then sign off restoration. Backup existence alone is not a restore test.
-
-## Staging verification gates (all remote gates currently unverified)
-
-Run limited real calls only over the private tailnet. The packaged real-smoke operator script supports private HTTPS DNS names resolving exclusively to Tailscale addresses. It rejects public addresses and requires explicit service-restart authorization. It captures bootstrap credentials in memory, makes two small real requests, checks exact Neon usage, restarts systemd and checks usage again, then revokes only its new key. Run from the VPS with root-protected environments:
-
-```bash
-cd /opt/cockpit-api-server/current
-sudo env STAGING_GATEWAY_URL=https://gateway-staging.TAILNET.ts.net ALLOW_STAGING_RESTART=yes /usr/bin/node --env-file=/etc/cockpit-api-server/runtime.env --env-file=/etc/cockpit-api-server/admin.env test/neon-real-e2e.cjs
-```
-
-| Gate | Required evidence |
-| --- | --- |
-| HTTPS | Trusted hostname/certificate, tailnet-only DNS route and listener; no insecure client flags |
-| Health | Private HTTPS health 200; database preflight PASS separately |
-| API keys | Valid key succeeds; missing, invalid, expired and revoked keys rejected |
-| JSON / SSE | Real completed JSON and multiple SSE chunks/events through private Nginx |
-| Persistence | Exact request IDs/token counts match Neon; unrelated records unchanged |
-| Rate / size | 429 and 413; rejected requests never reach mock upstream |
-| Disconnect / deadline | Mock upstream aborted; persisted cancelled/timeout states |
-| Restart | systemd restart/reboot, authenticated usage retained, Nginx waits for tailnet address |
-| Firewall / DB | External and unauthorized-tailnet probes denied; runtime DDL/role escalation denied |
-| Restore | Disposable restored branch matches source and supports restricted authenticated usage |
-| Secrets | Known credentials absent from logs, headers and error responses; no owner URL in runtime service |
-
-Use isolated disposable PostgreSQL and a mock upstream for failure/load tests (`npm test` from a reviewed source checkout as a non-root user). Do not stress the real Cockpit endpoint. Repeat edge-limit, disconnect and deadline tests through private Nginx on a separate staging mock instance before sign-off; local automated tests do not prove proxy/firewall behavior. The real smoke covers JSON/SSE/persistence/restart, not every gate in the table.
-
-Local verification on 2026-11-16 (Asia/Saigon): restricted Neon login/denials, real JSON/SSE/persistence/restart, Neon mock smoke and 29 automated tests passed. Bash syntax and rendered private Nginx syntax were checked in disposable local containers without host ports or network. VPS systemd, tailnet policy, HTTPS issuance, firewall behavior and backup restore remain unverified. Public deployment is not approved; request/token/concurrency budgets and shared rate limits still need review before broad or multi-instance use.
-
-The older Windows port-3000 development process predates the credential split. Automatic execution review blocked the attempted restart with `blocked by policy`; no process was stopped. The operator must use Ctrl+C in its terminal and run `npm start` from this project before treating that existing instance as restricted. Newly launched verification processes already passed with the restricted login.
+Local build/tests/Neon mock smoke, secret scan, production audit and release validation
+are reported separately in the checkpoint report. They cannot certify ARM64 service
+execution or remote policy behavior. All remote HTTPS, systemd/reboot, unauthorized
+access, firewall, backup restoration and real-private-upstream gates remain unverified.
+Rate/size limits, disconnect, deadlines, failures and log redaction must be exercised
+through Serve with a bounded mock failure/load harness before security sign-off.
+The simple synthetic provider is not such a harness. Shared rate limits, concurrency
+and spend budgets still require review before public/multi-instance deployment.
+Public deployment is neither performed nor approved.

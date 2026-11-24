@@ -126,7 +126,7 @@ Sanitized results are written to `.test-data/real-e2e-latest.json` (Git/Docker i
 
 Verified on 2026-11-15 (Asia/Saigon): two real Cockpit E2E runs completed (four provider calls total), including a rerun after the redaction fix. JSON and SSE each used 11 input / 5 output / 16 total tokens matching Neon. The latest SSE arrived in 3 chunks / 9 parsed events. Both records survived a process restart in each run. Both newly issued test keys were revoked. Between runs, a migration rerun preserved the first client's key and both usage rows, including their row fingerprints. The isolated automated suite passed 28 tests, and the production dependency audit reported zero known vulnerabilities at verification time. The security review reproduced and fixed credential redaction in JSON property names, with JSON and SSE regressions. The forwarding and streaming implementation is unchanged.
 
-Task 0.2.6 update, 2026-11-16 (Asia/Saigon): the development runtime now uses a separate restricted Neon login with no memberships, `neon_superuser`, object ownership, schema/database CREATE or TEMP rights. Live permission-denial checks, real JSON/SSE/persistence/restart, Neon mock smoke and 29 automated tests passed. Migrations/provisioning retain a separate privileged direct credential. The exact column grants, setup/verification commands, Tailscale-only VPS kit, release/rollback procedure and encrypted backup/restore gates are in [deploy/STAGING.md](deploy/STAGING.md). Remote HTTPS, systemd, tailnet policy, firewall and restoration remain unverified because no VPS access is available. No public deployment is approved.
+Task 0.2.6 baseline, 2026-11-16 (Asia/Saigon): the development runtime uses a separate restricted Neon login with no memberships, `neon_superuser`, object ownership, schema/database CREATE or TEMP rights. Baseline live permission-denial checks, real JSON/SSE/persistence/restart, Neon mock smoke and 29 automated tests passed. Migrations/provisioning retain a separate privileged direct credential. The current runtime-only ARM64 installation, policy checks and verification gates are in [deploy/STAGING.md](deploy/STAGING.md). The operator has completed read-only VPS inspection; remote installation, HTTPS/systemd tests, effective firewall/tailnet policy and restoration remain unverified. No public deployment is approved.
 
 ## Deployment
 
@@ -136,18 +136,18 @@ Compose starts only PostgreSQL, bound to localhost with a named volume. Avoid `d
 docker build -t ai-api-gateway:local .
 ```
 
-The image runs Node 24 as a non-root user, includes compiled code and migrations, and excludes `.env` and tests. Run `node dist/cli.js migrate` in a trusted release container before starting a release. Use `node dist/cli.js bootstrap "Client"` for provisioning inside the runtime image; npm wrappers require dev dependencies to compile. Supply secrets through the deployment secret store. Image build validation requires a running Docker engine.
+The image runs Node 24 as a non-root user, includes compiled code and migrations, and excludes `.env` and tests. Administrative migration/bootstrap/revoke operations stay on trusted Windows with `.env.admin`; never add privileged credentials to the running Gateway service. Supply runtime secrets through the deployment secret store. Image build validation requires a running Docker engine. The current Oracle ARM64 staging path uses native systemd rather than Docker.
 
 Inside a gateway container, set `HOST=0.0.0.0`, publish only `127.0.0.1:3000:3000`, and use the database service DNS name. Container loopback differs from host loopback. The local development provider is simplest with the gateway running natively; for a container deployment, configure a provider reachable over HTTPS. Plain HTTP is intentionally allowed only to loopback. Never publish port 62509 or bind the local provider publicly.
 
-Use `deploy/nginx.conf.example` on the gateway host for HTTPS. Replace certificate/domain paths, run `nginx -t`, and open only HTTPS externally. Keep Node/PostgreSQL private, disable SSE buffering/retries, and set proxy timeouts longer than the gateway deadline. Identity does not trust forwarded IP headers. Avoid unrestricted CORS and body/authorization logging. Pin image digests and scan release images.
+For Oracle private staging use Tailscale Serve only after reviewing the complete effective tailnet policy. Do not open public HTTPS or Gateway ports. The older Nginx/certificate/UFW templates are not part of this deployment path. Identity does not trust forwarded IP headers. Avoid unrestricted CORS and body/authorization logging. Pin image digests and scan images if using the alternative container workflow.
 
 No VPS deployment is performed. Real deployment requires access details and explicit approval.
 
 ### Windows development checklist
 
 1. Work only in `D:\cockpit-api-server`; do not overwrite or copy secrets from `D:\cockpit-api-poc`. Use Node.js 24 and `npm ci` with the checked-in lockfile.
-2. Confirm `.env` has pooled Neon runtime and unpooled migration URLs for the same branch/database, verified TLS, the existing hash secret, and Cockpit's local `/v1` base URL. Keep Cockpit and NestJS bound to loopback. Keep `.env` out of Git, Docker contexts, transcripts and backups unless encrypted. Inspect `.env` ACLs with `icacls .env` and restrict access to the developer/service account and required administrators.
+2. Confirm `.env` has the restricted pooled Neon runtime URL, verified TLS, the existing hash secret, and Cockpit's local `/v1` base URL. Put the unpooled privileged URL for the same branch/database only in `.env.admin` on trusted Windows. Keep Cockpit and NestJS bound to loopback. Keep both files out of Git, Docker contexts, transcripts and backups unless encrypted. Inspect their ACLs locally and restrict access to the developer/service account and required administrators.
 3. Before a migration, create a Neon branch/backup and review all pending SQL. Run `npm run migrate`, `npm test`, `npm run test:neon`, and then `npm run test:e2e:real`. The first two cloud test commands have different upstreams: `test:neon` uses a mock, while `test:e2e:real` uses Cockpit and incurs provider usage.
 4. Start Cockpit with its existing development workflow; do not expose port 62509. Start NestJS with `npm run start:dev` and check `Invoke-RestMethod http://127.0.0.1:3000/health`. This endpoint proves process liveness only. Use authenticated usage and database monitoring to check dependencies.
 5. For `EADDRINUSE`, inspect `Get-NetTCPConnection -LocalPort 3000 -State Listen` and its owning process. Stop a known previous gateway from its terminal with Ctrl+C, or use `$env:PORT='3001'` for a separate development instance. Do not terminate an unidentified process.
@@ -155,4 +155,14 @@ No VPS deployment is performed. Real deployment requires access details and expl
 
 ### Private Linux VPS staging
 
-Follow [deploy/STAGING.md](deploy/STAGING.md) for the exact operator commands and current verification gates. The kit uses Tailscale for the Windows development upstream, private-IP-only Nginx HTTPS, a dedicated non-root systemd service, restricted Neon credentials, artifact manifests, rollback, and encrypted backup/restore procedures. No VPS has been accessed or deployed. Do not expose Gateway or Cockpit ports publicly.
+Follow [deploy/STAGING.md](deploy/STAGING.md) for the exact PowerShell/Ubuntu commands and security gates. Checkpoint A was completed by the operator on Ubuntu ARM64; this kit makes no remote changes. The runtime-only installer never migrates and needs no admin URL. It verifies immutable release contents, installs production dependencies natively, seals files as root, and runs Neon preflight before systemd startup. A separate loopback-only mock service provides JSON/incremental SSE with deterministic usage. First smoke uses an SSH tunnel, then private Tailscale Serve after policy review. No public ports or Funnel are authorized. Backup restoration and remote security checks remain open gates.
+
+Local preparation results, including the intermittent pre-existing disconnect test and remaining remote gates, are recorded in [deploy/READINESS.md](deploy/READINESS.md).
+
+```powershell
+npm run mock:staging
+# Separate terminal, with a protected client-only env file and an unused state filename:
+# node --env-file=PROTECTED_CLIENT_ENV scripts/staging-smoke.cjs http://127.0.0.1:3000 before .test-data/mock-state.json
+```
+
+The standalone mock needs no real provider credential and makes no outbound requests. `scripts/staging-smoke.cjs` uses only a client key, never database/admin credentials; its `after` phase verifies retained usage after an operator restart. Do not run cloud load/failure tests against Cockpit.

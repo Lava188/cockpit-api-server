@@ -7,6 +7,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/main.js",
     "start:dev": "npm run build && npm start",
+    "mock:staging": "node deploy/mock-upstream.cjs",
     "test": "npm run build && node --test --test-concurrency=1 test/*.test.cjs",
     "test:integration": "npm run build && node --test --test-concurrency=1 test/integration.test.cjs",
     "test:neon": "npm run build && node test/neon-smoke.cjs",

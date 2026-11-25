@@ -1,7 +1,8 @@
+import { lockCoverage } from '../catalog/coverage.js';
 import { inventoryAvailability, inventoryState } from '../sources/inventory.js';
 import { Injectable, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import { randomUUID } from 'node:crypto';
+import { auditedMutation } from './mutation.js';
 import { AdminDatabase } from './database.js';
 import { ApiKeysRepository } from '../api-keys/api-keys.module.js';
 import { ClientsRepository } from '../clients/clients.module.js';
@@ -10,7 +11,7 @@ import { SourceCredentials } from '../sources/credentials.js';
 import { UpstreamPolicy } from '../sources/upstream-policy.js';
 import * as v from './validation.js';
 const customerColumns='id,name,active,created_at,updated_at';
-const keyColumns='id,client_id,label,active,expires_at,revoked_at,created_at';
+const keyColumns='id,client_id,label,active,expires_at,revoked_at,created_at,policy_type,preferred_entitlement_id,auto_switch,false AS live_gateway_policy_enforced';
 const sourceColumns=`s.id,s.name,s.provider,s.base_url,s.source_type,s.assignment_mode,s.supported_models,s.status,s.expires_at,s.created_at,s.updated_at,
   a.id AS assignment_id,a.client_id AS customer_id,c.name AS customer_name,
   ${inventoryState()}`;
@@ -28,7 +29,7 @@ export class AdminManagement {
     private readonly credentials:SourceCredentials,private readonly policy:UpstreamPolicy) {}
   private sourceAdmin() { return new SourceAdminService(this.db.pool,this.credentials,this.policy); }
   private async customer(c:PoolClient,id:string,active=false) {
-    const row=(await c.query(`SELECT ${customerColumns} FROM public.clients WHERE id=$1 FOR UPDATE`,[v.uuid(id)])).rows[0];
+    const row=(await c.query(`SELECT ${customerColumns} FROM public.clients WHERE id=$1 FOR NO KEY UPDATE`,[v.uuid(id)])).rows[0];
     if (!row) throw new NotFoundException();
     if (active && !row.active) throw new ConflictException('Customer disabled');
     return row;
@@ -40,16 +41,8 @@ export class AdminManagement {
   }
   private async mutate<T>(adminId:string,action:string,targetType:string,run:(c:PoolClient)=>Promise<{id:string;result:T;metadata?:v.Input}>) {
     try {
-      return await this.db.transaction(async c=>{
-        const operation=await run(c);
-        await c.query('INSERT INTO public.admin_audit_logs(id,admin_id,action,target_type,target_id,metadata) VALUES($1,$2,$3,$4,$5,$6)',
-          [randomUUID(),adminId,action,targetType,operation.id,JSON.stringify(operation.metadata ?? {})]);
-        return operation.result;
-      });
+      return await auditedMutation(this.db,adminId,action,targetType,run);
     } catch(error) {
-      const code=(error as {code?:string}).code;
-      if (code==='23505' || code==='40P01' || code==='40001') throw new ConflictException('Operation conflict');
-      if (code==='23503') throw new NotFoundException();
       if (error instanceof Error && /^(Source unavailable|Active assignment unavailable|Customer unavailable)$/.test(error.message)) throw new ConflictException('Resource unavailable');
       if (error instanceof Error && /^(Invalid source metadata|Invalid source expiration|Unsafe source URL|Source origin is not approved|Unsafe upstream destination|Invalid source credential)$/.test(error.message)) throw new BadRequestException();
       throw error;
@@ -87,7 +80,7 @@ export class AdminManagement {
     return this.mutate(admin,'api_key.issue','api_key',async c=>{
       await this.customer(c,id,true);const key=await this.keys.create(c,id,expires);
       await c.query('UPDATE public.api_keys SET label=$2 WHERE id=$1',[key.id,label]);
-      return {id:key.id,result:{id:key.id,customerId:id,apiKey:key.raw,label,expiresAt:expires},metadata:{customerId:id}};
+      return {id:key.id,result:{id:key.id,customerId:id,apiKey:key.raw,label,expiresAt:expires,policy_type:'UNIVERSAL',preferred_entitlement_id:null,auto_switch:true,live_gateway_policy_enforced:false},metadata:{customerId:id}};
     });
   }
   async listKeys(id:string,query:unknown) {
@@ -112,6 +105,7 @@ export class AdminManagement {
   private approve(base:string) { try { this.policy.approve(base); } catch { throw new BadRequestException(); } }
   async listSources(query:unknown) {
     const q=v.object(query,['name','provider','sourceType','model','status','assigned','available','limit','offset']);const f=new Filters();
+    f.values.push(this.policy.approvedBaseUrls());
     if(q.name!==undefined)f.add('s.name',`%${v.text(q.name)}%`,'ILIKE');
     if(q.provider!==undefined)f.add('s.provider',v.text(q.provider));
     if(q.sourceType!==undefined)f.add('s.source_type',v.enumeration(q.sourceType,['MANUAL','EXTERNAL_PURCHASED']));
@@ -122,7 +116,7 @@ export class AdminManagement {
     return this.list(`SELECT ${sourceColumns} ${sourceJoin}`,f,q,'s');
   }
   async getSource(id:string) {
-    const row=(await this.db.pool.query(`SELECT ${sourceColumns} ${sourceJoin} WHERE s.id=$1`,[v.uuid(id)])).rows[0];
+    const row=(await this.db.pool.query(`SELECT ${sourceColumns} ${sourceJoin} WHERE s.id=$2`,[this.policy.approvedBaseUrls(),v.uuid(id)])).rows[0];
     if(!row)throw new NotFoundException();return row;
   }
   disableSource(admin:string,id:string,body:unknown) {
@@ -156,7 +150,7 @@ export class AdminManagement {
   replace(admin:string,id:string,assignmentId:string,body:unknown) {
     v.uuid(id);v.uuid(assignmentId);const b=v.object(body,['sourceId','priority']);const sourceId=v.uuid(b.sourceId),priority=v.priority(b.priority);
     return this.mutate(admin,'source.replace','assignment',async c=>{
-      await this.customer(c,id,true);await this.assignment(c,id,assignmentId);
+      await lockCoverage(c);await this.customer(c,id,true);await this.assignment(c,id,assignmentId);
       const result=await this.sourceAdmin().replace(assignmentId,sourceId,priority,`admin:${admin}`,c);
       return {id:result.id,result,metadata:{customerId:id,sourceId,previousAssignmentId:assignmentId}};
     });
@@ -164,7 +158,7 @@ export class AdminManagement {
   end(admin:string,id:string,assignmentId:string,body:unknown) {
     v.uuid(id);v.uuid(assignmentId);v.object(body ?? {},[]);
     return this.mutate(admin,'source.end','assignment',async c=>{
-      await this.assignment(c,id,assignmentId);const result=await this.sourceAdmin().end(assignmentId,`admin:${admin}`,c);
+      await lockCoverage(c);await this.assignment(c,id,assignmentId);const result=await this.sourceAdmin().end(assignmentId,`admin:${admin}`,c);
       return {id:assignmentId,result,metadata:{customerId:id}};
     });
   }

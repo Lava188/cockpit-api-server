@@ -1,3 +1,4 @@
+import { assertCoveragePreserved, coveredModels, lockCoverage } from '../catalog/coverage.js';
 import { inventoryState } from './inventory.js';
 import { ConflictException, Injectable, Module, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
@@ -24,7 +25,7 @@ export class SourceAdminService {
     return {id};
   }
   async list() {
-    return (await this.pool.query(`SELECT s.id,s.name,s.provider,s.base_url,s.source_type,s.assignment_mode,s.supported_models,s.status,s.expires_at,s.created_at,s.updated_at, ${inventoryState()} FROM sources s ORDER BY s.created_at,s.id`)).rows;
+    return (await this.pool.query(`SELECT s.id,s.name,s.provider,s.base_url,s.source_type,s.assignment_mode,s.supported_models,s.status,s.expires_at,s.created_at,s.updated_at, ${inventoryState()} FROM sources s ORDER BY s.created_at,s.id`,[this.policy.approvedBaseUrls()])).rows;
   }
   async assignments(clientId: string) {
     return (await this.pool.query('SELECT id,client_id,source_id,priority,created_at,created_by,ended_at,ended_by FROM source_assignments WHERE client_id=$1 ORDER BY created_at,id',[clientId])).rows;
@@ -36,40 +37,82 @@ export class SourceAdminService {
     catch(error) { await connection.query('ROLLBACK'); throw error; }
     finally { connection.release(); }
   }
-  private async insert(connection: PoolClient, clientId:string, sourceId:string, priority:number, actor:string) {
-    if (!Number.isInteger(priority) || priority < -2147483648 || priority>2147483647 || !actor || actor.length>200) throw new Error('Invalid assignment');
-    const source = await connection.query("SELECT id FROM sources WHERE id=$1 AND status='ACTIVE' AND (expires_at IS NULL OR expires_at>now()) FOR UPDATE",[sourceId]);
+  private async lockCustomer(connection: PoolClient, clientId: string) {
+    const result=await connection.query('SELECT id FROM clients WHERE id=$1 AND active FOR SHARE',[clientId]);
+    if (!result.rowCount) throw new Error('Customer unavailable');
+  }
+  private async lockTarget(connection: PoolClient, clientId: string, sourceId: string, approvedBases: string[]) {
+    const source=await connection.query('SELECT id FROM sources WHERE id=$1 FOR UPDATE',[sourceId]);
     if (!source.rowCount) throw new Error('Source unavailable');
-    // Separate statement after the Source lock: waiters must see committed history.
-    const history = await connection.query('SELECT 1 FROM public.source_assignments WHERE source_id=$1 AND client_id<>$2 LIMIT 1',[sourceId,clientId]);
+
+    // A separate statement sees committed assignment history after any Source lock wait.
+    const history=await connection.query('SELECT 1 FROM public.source_assignments WHERE source_id=$1 AND client_id<>$2 LIMIT 1',[sourceId,clientId]);
     if (history.rowCount) throw new ConflictException('Source reuse conflict');
-    const client = await connection.query('SELECT id FROM clients WHERE id=$1 AND active',[clientId]);
-    if (!client.rowCount) throw new Error('Customer unavailable');
-    const id = randomUUID();
-    await connection.query('INSERT INTO source_assignments(id,client_id,source_id,priority,created_by) VALUES($1,$2,$3,$4,$5)',[id,clientId,sourceId,priority,actor]);
+
+    const eligible=await connection.query<{checked_at:string}>(`
+      SELECT checked_at::text FROM public.sources
+      CROSS JOIN (SELECT clock_timestamp() AS checked_at) t
+      WHERE id=$1 AND status='ACTIVE' AND base_url=ANY($2::text[])
+        AND (expires_at IS NULL OR expires_at>checked_at)
+    `,[sourceId,approvedBases]);
+    if (!eligible.rowCount) throw new Error('Source unavailable');
+    return eligible.rows[0].checked_at;
+  }
+  private async insert(connection: PoolClient, clientId: string, sourceId: string, priority: number, actor: string, checkedAt: string) {
+    if (!Number.isInteger(priority) || priority < -2147483648 || priority>2147483647 || !actor || actor.length>200) throw new Error('Invalid assignment');
+    const id=randomUUID();
+    const result=await connection.query<{unexpired:boolean}>(`INSERT INTO source_assignments(id,client_id,source_id,priority,created_by,created_at)
+      VALUES($1,$2,$3,$4,$5,$6)
+      RETURNING (SELECT expires_at IS NULL OR expires_at>clock_timestamp() FROM public.sources WHERE id=$3) AS unexpired`,
+    [id,clientId,sourceId,priority,actor,checkedAt]);
+    // A concurrent end can also make the partial-unique insert wait.
+    if (!result.rows[0].unexpired) throw new Error('Source unavailable');
     return {id};
   }
   assign(clientId:string, sourceId:string, priority=100, actor='developer-cli', connection?: PoolClient) {
-    return this.transaction(c=>this.insert(c,clientId,sourceId,priority,actor), connection);
+    return this.transaction(async c=>{
+      await this.lockCustomer(c,clientId);
+      const checkedAt=await this.lockTarget(c,clientId,sourceId,this.policy.approvedBaseUrls());
+      return this.insert(c,clientId,sourceId,priority,actor,checkedAt);
+    },connection);
   }
   async end(id:string, actor='developer-cli', connection?: PoolClient) {
     return this.transaction(async c=>{
-      const result = await c.query('UPDATE source_assignments SET ended_at=now(),ended_by=$2 WHERE id=$1 AND ended_at IS NULL RETURNING id',[id,actor]);
-      if (!result.rowCount) throw new Error('Active assignment unavailable');
+      await lockCoverage(c);
+      const current=await c.query('SELECT id FROM source_assignments WHERE id=$1 AND ended_at IS NULL FOR UPDATE',[id]);
+      if (!current.rowCount) throw new Error('Active assignment unavailable');
+      const result=await c.query(`UPDATE source_assignments SET ended_at=greatest(clock_timestamp(),created_at),ended_by=$2
+        WHERE id=$1 RETURNING id`,[id,actor]);
       return result.rows[0];
     }, connection);
   }
   replace(id:string, sourceId:string, priority=100, actor='developer-cli', connection?: PoolClient) {
     return this.transaction(async c=>{
-      const old = await c.query('UPDATE source_assignments SET ended_at=now(),ended_by=$2 WHERE id=$1 AND ended_at IS NULL RETURNING client_id',[id,actor]);
+      await lockCoverage(c);
+      const owner=await c.query<{client_id:string}>('SELECT client_id FROM source_assignments WHERE id=$1 AND ended_at IS NULL',[id]);
+      if (!owner.rowCount) throw new Error('Active assignment unavailable');
+      const customer=owner.rows[0].client_id;
+      await this.lockCustomer(c,customer);
+      const old=await c.query('SELECT id FROM source_assignments WHERE id=$1 AND client_id=$2 AND ended_at IS NULL FOR UPDATE',[id,customer]);
       if (!old.rowCount) throw new Error('Active assignment unavailable');
-      return this.insert(c,old.rows[0].client_id,sourceId,priority,actor);
+
+      // Take the target lock before ending the old assignment, including same-Source replacements.
+      const approvedBases=this.policy.approvedBaseUrls();
+      const checkedAt=await this.lockTarget(c,customer,sourceId,approvedBases);
+      const before=await coveredModels(c,customer,checkedAt,approvedBases);
+      await c.query('UPDATE source_assignments SET ended_at=greatest($3,created_at),ended_by=$2 WHERE id=$1',[id,actor,checkedAt]);
+      const replacement=await this.insert(c,customer,sourceId,priority,actor,checkedAt);
+      await assertCoveragePreserved(c,customer,checkedAt,approvedBases,before);
+      return replacement;
     }, connection);
   }
   async disable(id:string, connection?: PoolClient) {
-    const result = await (connection ?? this.pool).query("UPDATE sources SET status='DISABLED',updated_at=now() WHERE id=$1 RETURNING id",[id]);
-    if (!result.rowCount) throw new Error('Source unavailable');
-    return result.rows[0];
+    return this.transaction(async c=>{
+      await lockCoverage(c);
+      const result=await c.query("UPDATE sources SET status='DISABLED',updated_at=clock_timestamp() WHERE id=$1 RETURNING id",[id]);
+      if (!result.rowCount) throw new Error('Source unavailable');
+      return result.rows[0];
+    },connection);
   }
 }
 @Injectable()

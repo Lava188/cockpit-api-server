@@ -15,7 +15,7 @@ async function until(check,message) {
 test('Task 1.2 Final Patch: historical ownership, durable session revocation and effective ACLs',async t=>{
   Object.assign(process.env,{UPSTREAM_BASE_URL:'http://127.0.0.1:1/v1',UPSTREAM_API_KEY:'synthetic-unused',ALLOWED_MODELS:'model-a',API_KEY_HASH_SECRET:'synthetic-finalpatch-hash-secret-at-least-32-characters',RATE_LIMIT_RPM:'1000',ADMIN_LOGIN_LIMIT:'100',NODE_ENV:'test'});
   delete process.env.ADMIN_TRUST_PROXY;
-  const db=await database();let app,adminPool,runtimePool;const password='Synthetic-finalpatch-password';
+  const db=await database({provisionRuntime:false});let app,adminPool,runtimePool;const password='Synthetic-finalpatch-password';
   const login='finalpatch@example.test';const rolePassword=randomBytes(24).toString('hex');
   const urlFor=role=>{const u=new URL(db.url);u.username=role;u.password=rolePassword;return u.href;};
   const scripts=await Promise.all(['deploy/least-privilege.sql','deploy/source-admin-privileges.sql'].map(p=>readFile(p,'utf8')));

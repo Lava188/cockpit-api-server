@@ -32,7 +32,7 @@ test('gateway integration with real PostgreSQL', async t => {
   const db=await database();
   const {createApp}=await import('../dist/application.js');
   let app=await createApp();await app.listen(0,'127.0.0.1');let url=await app.getUrl();
-  const a=await provision(app,'Alice'),b=await provision(app,'Bob');
+  const a=await provision(app, db.pool,'Alice'),b=await provision(app, db.pool,'Bob');
   const post=(body={model:'test-model',input:'private prompt'},headers=a.headers)=>fetch(`${url}/v1/responses`,{method:'POST',headers,body:JSON.stringify(body)});
   try {
     await t.test('missing and invalid API keys return 401',async()=>{
@@ -47,8 +47,8 @@ test('gateway integration with real PostgreSQL', async t => {
       const stored=(await db.pool.query('SELECT key_hash FROM api_keys WHERE id=$1',[a.id])).rows[0];assert.match(stored.key_hash,/^[a-f0-9]{64}$/);assert.notEqual(stored.key_hash,a.raw);
     });
     await t.test('revoked, expired, inactive keys and inactive clients are denied',async()=>{
-      const revoked=await provision(app,'revoked');await db.pool.query('UPDATE api_keys SET revoked_at=now() WHERE id=$1',[revoked.id]);assert.equal((await post(undefined,revoked.headers)).status,401);
-      const expired=await provision(app,'expired',new Date(Date.now()-1000));assert.equal((await post(undefined,expired.headers)).status,401);
+      const revoked=await provision(app, db.pool,'revoked');await db.pool.query('UPDATE api_keys SET revoked_at=now() WHERE id=$1',[revoked.id]);assert.equal((await post(undefined,revoked.headers)).status,401);
+      const expired=await provision(app, db.pool,'expired',new Date(Date.now()-1000));assert.equal((await post(undefined,expired.headers)).status,401);
       await db.pool.query('UPDATE api_keys SET active=false WHERE id=$1',[b.id]);assert.equal((await post(undefined,b.headers)).status,401);await db.pool.query('UPDATE api_keys SET active=true WHERE id=$1',[b.id]);
       await db.pool.query('UPDATE clients SET active=false WHERE id=$1',[b.clientId]);assert.equal((await post(undefined,b.headers)).status,401);await db.pool.query('UPDATE clients SET active=true WHERE id=$1',[b.clientId]);
     });

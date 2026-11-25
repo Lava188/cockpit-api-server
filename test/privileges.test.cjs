@@ -7,7 +7,7 @@ const {execFile}=require('node:child_process');
 const {promisify}=require('node:util');
 const {database}=require('./helpers.cjs');
 test('restricted runtime supports repositories while administrative CLI uses the direct owner',async()=>{
-  const db=await database(),password=randomBytes(32).toString('hex');
+  const db=await database({provisionRuntime:false}),password=randomBytes(32).toString('hex');
   const {Pool}=require('pg');
   let runtime;
   try{

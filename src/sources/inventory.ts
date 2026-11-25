@@ -1,6 +1,7 @@
 // Derived from immutable assignment history; availability is for a fresh Customer.
 export function inventoryAvailability(alias='s') {
-  return `(${alias}.status='ACTIVE' AND (${alias}.expires_at IS NULL OR ${alias}.expires_at>now())
+  return `(${alias}.status='ACTIVE' AND (${alias}.expires_at IS NULL OR ${alias}.expires_at>statement_timestamp())
+    AND ${alias}.base_url=ANY($1::text[])
     AND NOT EXISTS(SELECT 1 FROM public.source_assignments h WHERE h.source_id=${alias}.id))`;
 }
 export function inventoryState(alias='s') {

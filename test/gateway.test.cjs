@@ -25,7 +25,7 @@ test('milestone 1: JSON and incremental ordered SSE', async () => {
   const { createApp } = await import('../dist/application.js');
   const app = await createApp(); await app.listen(0, '127.0.0.1');
   const url = await app.getUrl();
-  const {headers} = await provision(app);
+  const {headers} = await provision(app, db.pool);
   try {
     const catalog = await fetch(`${url}/v1/models`,{headers}); assert.equal(catalog.status,200); assert.equal((await catalog.json()).data[0].id,'test-model');
     const json = await fetch(`${url}/v1/responses`, {method:'POST', headers,body:JSON.stringify({model:'test-model', input:'Hi'})});

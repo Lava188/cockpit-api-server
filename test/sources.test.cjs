@@ -32,7 +32,7 @@ test('source inventory, dedicated assignment, routing and security',async t=>{
   const admin=new SourceAdminService(db.pool,credentials,policy);
   const selection=new SourceSelectionService({pool:db.pool});
   const app=await createApp();await app.listen(0,'127.0.0.1');const url=await app.getUrl();
-  const a=await provision(app,'A'),b=await provision(app,'B');
+  const a=await provision(app, db.pool,'A'),b=await provision(app, db.pool,'B');
   await db.pool.query("UPDATE source_assignments SET ended_at=now(),ended_by='test'");
   const add=(name,models=['model-a'])=>admin.importSource({name,provider:'mock',baseUrl:base,models},'secret-'+name);
   const one=await add('one'),two=await add('two',['model-b']),three=await add('three');

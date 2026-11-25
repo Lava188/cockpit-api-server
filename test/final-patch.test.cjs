@@ -108,7 +108,7 @@ test('atomic admission synchronizes revocation, disabling and failed insert',asy
   const {SourceCredentials}=await import('../dist/sources/credentials.js');
   const {UpstreamPolicy}=await import('../dist/sources/upstream-policy.js');
   const app=await createApp();await app.listen(0,'127.0.0.1');
-  const customer=await provision(app),url=await app.getUrl();
+  const customer=await provision(app, db.pool),url=await app.getUrl();
   const selection=app.get(SourceSelectionService),usage=app.get(UsageRepository);
   const admin=new SourceAdminService(db.pool,new SourceCredentials(),new UpstreamPolicy());
   const post=()=>fetch(url+'/v1/responses',{method:'POST',headers:customer.headers,body:JSON.stringify({model:'test-model'})});

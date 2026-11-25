@@ -1,33 +1,124 @@
 import type { Pool } from 'pg';
-const metadata=['id','name','provider','base_url','source_type','assignment_mode','supported_models','status','expires_at','created_at','updated_at'];
-const policy:Record<string,Record<string,string[]|'*'>>={
-  clients:{SELECT:['id','name','active','created_at','updated_at'],INSERT:'*',UPDATE:['name','active','updated_at']},
-  api_keys:{SELECT:['id','client_id','label','active','expires_at','revoked_at','created_at'],INSERT:'*',UPDATE:['label','active','revoked_at']},
-  sources:{SELECT:metadata,INSERT:'*',UPDATE:['status','updated_at']},
-  source_assignments:{SELECT:'*',INSERT:'*',UPDATE:['ended_at','ended_by']},
-  api_requests:{SELECT:'*'},schema_migrations:{},
-  admin_users:{SELECT:['id','login','password_hash','display_name','role','active','created_at','updated_at','session_version']},
-  admin_sessions:{SELECT:'*',UPDATE:['revoked_at']},admin_audit_logs:{SELECT:'*',INSERT:'*'},
+
+type TablePolicy=Record<string,Record<string,string[]|'*'>>;
+const adminPolicy: TablePolicy = {
+  clients: {'SELECT':['id','name','active','created_at','updated_at'],'INSERT':'*','UPDATE':['name','active','updated_at']},
+  api_keys: {'SELECT':['id','client_id','label','active','expires_at','revoked_at','created_at','policy_type','preferred_entitlement_id','auto_switch'],'INSERT':['id','client_id','key_hash','expires_at'],'UPDATE':['label','active','revoked_at','policy_type','preferred_entitlement_id','auto_switch']},
+  sources: {'SELECT':['id','name','provider','base_url','source_type','assignment_mode','supported_models','status','expires_at','created_at','updated_at'],'INSERT':'*','UPDATE':['status','updated_at']},
+  source_assignments: {'SELECT':'*','INSERT':'*','UPDATE':['ended_at','ended_by']},
+  api_requests: {'SELECT':'*'},
+  schema_migrations: {},
+  admin_users: {'SELECT':['id','login','password_hash','display_name','role','active','created_at','updated_at','session_version']},
+  admin_sessions: {'SELECT':'*','UPDATE':['revoked_at']},
+  admin_audit_logs: {'SELECT':'*','INSERT':'*'},
+  products: {'SELECT':'*','INSERT':['code','name','description','status'],'UPDATE':['name','description','status','updated_at']},
+  product_models: {'SELECT':'*','INSERT':['product_id','public_model_id','protocol','status'],'UPDATE':['status','updated_at']},
+  source_model_mappings: {'SELECT':'*'},
+  plans: {'SELECT':'*','INSERT':['product_id','code','name'],'UPDATE':['name','status','updated_at']},
+  plan_versions: {'SELECT':'*'},
+  model_tariffs: {'SELECT':'*','INSERT':['product_model_id','version','input_rate_units','output_rate_units']},
+  plan_version_models: {'SELECT':'*'},
+  entitlements: {'SELECT':'*'},
+  credit_ledger: {'SELECT':'*'},
+  credit_reservations: {},
+  catalog_source_coverage: {'SELECT':'*'},
 };
-export async function validateAdminPrivileges(pool:Pool) {
-  const rows=(await pool.query(`SELECT c.relname,a.attname,p.operation,
-    has_column_privilege(current_user,c.oid,a.attnum,p.operation) AS allowed,
-    has_column_privilege(current_user,c.oid,a.attnum,p.operation||' WITH GRANT OPTION') AS grantable
+const gatewayPolicy: TablePolicy = {
+  clients: {'SELECT':['id','active']},
+  api_keys: {'SELECT':['id','client_id','key_hash','active','expires_at','revoked_at']},
+  sources: {'SELECT':'*'},
+  source_assignments: {'SELECT':'*'},
+  api_requests: {'SELECT':'*','INSERT':['id','client_id','api_key_id','endpoint','requested_model','status'],'UPDATE':['status','http_status','duration_ms','input_tokens','output_tokens','total_tokens','completed_at']},
+  schema_migrations: {'SELECT':['version']},
+};
+const functions = [
+  ['public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid)','gateway',true],
+  ['public.issue_admin_session(uuid,uuid,text,timestamptz,text,bigint)','admin',true],
+  ['public.revoke_admin_sessions_on_disable()',null,true],
+  ['public.catalog_forbid_history_change()',null,false],
+  ['public.catalog_guard_plan_version()',null,false],
+  ['public.catalog_guard_plan_right()',null,false],
+  ['public.catalog_guard_reservation()',null,false],
+  ['public.catalog_number_ledger_entry()',null,false],
+  ['public.catalog_eligible_sources(uuid,timestamptz,text[])','admin',false],
+  ['public.catalog_covered_models(uuid,timestamptz,text[])','admin',false],
+  ['public.catalog_set_mapping(uuid,uuid,text,boolean,boolean,text[])','admin',true],
+  ['public.catalog_publish_plan(uuid,bigint,integer,bigint,text,uuid[],uuid[])','admin',true],
+  ['public.catalog_retire_version(uuid,uuid)','admin',true],
+  ['public.catalog_audit(uuid,text,uuid,jsonb)',null,false],
+  ['public.catalog_activate(uuid,uuid,uuid,text[])','admin',true],
+  ['public.catalog_grant(uuid,uuid,text,text,boolean,uuid,text[])','admin',true],
+  ['public.catalog_revoke(uuid,uuid,text,uuid)','admin',true],
+  ['public.catalog_adjust(uuid,uuid,text,bigint,text,uuid)','admin',true],
+  ['public.catalog_reserve(uuid,text,uuid,uuid,bigint)',null,true],
+  ['public.catalog_finish_reservation(text,text,bigint)',null,true],
+] as const;
+
+type Queryable=Pick<Pool,'query'>;
+export function validateAdminPrivileges(pool: Queryable) {
+  return validatePrivileges(pool,'admin',adminPolicy);
+}
+export function validateGatewayPrivileges(pool: Queryable) {
+  return validatePrivileges(pool,'gateway',gatewayPolicy);
+}
+
+async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy) {
+  const tables=Object.keys(adminPolicy);
+  const flags=await pool.query(`
+    SELECT r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls
+      OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member=r.oid)
+      OR EXISTS (SELECT 1 FROM pg_class WHERE relowner=r.oid)
+      OR EXISTS (SELECT 1 FROM pg_proc WHERE proowner=r.oid)
+      OR EXISTS (SELECT 1 FROM pg_namespace WHERE nspowner=r.oid)
+      OR EXISTS (SELECT 1 FROM pg_database WHERE datdba=r.oid)
+      OR has_database_privilege(current_user,current_database(),'CREATE,TEMP')
+      OR EXISTS (SELECT 1 FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname<>'information_schema'
+        AND has_schema_privilege(current_user,oid,'CREATE')) AS unsafe
+    FROM pg_roles r WHERE rolname=current_user
+  `);
+  if (flags.rows[0]?.unsafe!==false) throw new Error('Application database role must be restricted; apply explicit grants');
+
+  const rows=(await pool.query(`
+    SELECT c.relname,a.attname,p.operation,
+      has_column_privilege(current_user,c.oid,a.attnum,p.operation) AS allowed,
+      has_column_privilege(current_user,c.oid,a.attnum,p.operation||' WITH GRANT OPTION') AS grantable,
+      EXISTS (SELECT 1 FROM aclexplode(a.attacl) WHERE grantee=0) AS public_acl
     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
     CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES')) p(operation)
-    WHERE n.nspname='public' AND c.relname=ANY($1) AND a.attnum>0 AND NOT a.attisdropped`,[Object.keys(policy)])).rows;
+    WHERE n.nspname='public' AND c.relname=ANY($1) AND a.attnum>0 AND NOT a.attisdropped
+  `,[tables])).rows;
+  if (new Set(rows.map(row=>row.relname)).size!==tables.length) throw new Error('Application privilege validation requires migration 007');
   for (const row of rows) {
-    const permitted=policy[row.relname][row.operation];
-    if (row.grantable || row.allowed!==(permitted==='*' || (permitted?.includes(row.attname) ?? false))) throw new Error('Admin database role must be restricted; column privileges mismatch');
+    const permitted=policy[row.relname]?.[row.operation];
+    if (row.public_acl || row.grantable || row.allowed!==(permitted==='*' || (permitted?.includes(row.attname) ?? false))) {
+      throw new Error('Application database role must be restricted; column privileges mismatch');
+    }
   }
-  const excessive=await pool.query(`SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-    CROSS JOIN (VALUES ('DELETE'),('TRUNCATE'),('TRIGGER')) p(operation)
-    WHERE n.nspname='public' AND c.relname=ANY($1) AND has_table_privilege(current_user,c.oid,p.operation) LIMIT 1`,[Object.keys(policy)]);
-  if (excessive.rowCount) throw new Error('Admin database role must be restricted; excessive table privileges');
-  const functions=[['public.issue_admin_session(uuid,uuid,text,timestamptz,text,bigint)',true],
-    ['public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid)',false],['public.revoke_admin_sessions_on_disable()',false]] as const;
-  for (const [name,allowed] of functions) {
-    const result=await pool.query("SELECT has_function_privilege(current_user,$1,'EXECUTE') AS allowed,has_function_privilege(current_user,$1,'EXECUTE WITH GRANT OPTION') AS grantable",[name]);
-    if (result.rows[0].grantable || result.rows[0].allowed!==allowed) throw new Error('Admin database role must be restricted; function privileges mismatch');
-  }
+
+  const classes=await pool.query(`
+    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='public' AND CASE WHEN c.relkind='S'
+      THEN has_sequence_privilege(current_user,c.oid,'SELECT,USAGE,UPDATE')
+      ELSE c.relname=ANY($1) AND (
+        has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,TRIGGER')
+        OR CASE WHEN current_setting('server_version_num')::integer>=170000
+          THEN has_table_privilege(current_user,c.oid,'MAINTAIN') ELSE false END
+        OR EXISTS (SELECT 1 FROM aclexplode(c.relacl) WHERE grantee=0)
+      )
+    END LIMIT 1
+  `,[tables]);
+  if (classes.rowCount) throw new Error('Application database role must be restricted; excessive table or sequence privileges');
+
+  const result=await pool.query(`
+    WITH expected AS (SELECT * FROM unnest($1::text[],$2::boolean[],$3::boolean[]) AS f(signature,allowed,definer))
+    SELECT 1 FROM expected e LEFT JOIN pg_proc p ON p.oid=to_regprocedure(e.signature)
+    WHERE p.oid IS NULL OR has_function_privilege(current_user,p.oid,'EXECUTE')<>e.allowed
+      OR has_function_privilege(current_user,p.oid,'EXECUTE WITH GRANT OPTION')
+      OR EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) WHERE grantee=0)
+      OR p.prosecdef<>e.definer
+      OR p.proowner<>(SELECT relowner FROM pg_class WHERE oid='public.schema_migrations'::regclass)
+      OR NOT EXISTS (SELECT 1 FROM unnest(p.proconfig) s WHERE replace(s,' ','')='search_path=pg_catalog,pg_temp')
+    LIMIT 1
+  `,[functions.map(([signature])=>signature),functions.map(([,grant])=>grant===role),functions.map(([,,definer])=>definer)]);
+  if (result.rowCount) throw new Error('Application database role must be restricted; function privileges mismatch');
 }

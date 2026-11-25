@@ -39,6 +39,12 @@ export class UpstreamPolicy {
     return [...this.publicBases.map(baseUrl => ({baseUrl, policy:'PUBLIC_HTTPS'})),
       ...this.internal.map(({baseUrl}) => ({baseUrl, policy:'TRUSTED_INTERNAL'}))];
   }
+  approvedBaseUrls(): string[] {
+    return [...new Set(this.approvedEndpoints().flatMap(({baseUrl}) => {
+      try { return [this.approve(baseUrl)]; }
+      catch { return []; }
+    }))];
+  }
   normalize(raw: string): string {
     try {
       const url = new URL(raw);

@@ -1,6 +1,7 @@
 import { Injectable, Module, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Pool } from 'pg';
+import { validateGatewayPrivileges } from '../admin/privileges.js';
 import { databaseOptions } from './connection.js';
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
@@ -11,8 +12,13 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     this.pool.on('error', () => console.error('Database connection error'));
   }
   async onModuleInit() {
-    try { await this.pool.query('SELECT 1 FROM schema_migrations LIMIT 1'); }
-    catch { throw new Error('Database initialization failed; check migrations and database access'); }
+    try {
+      await this.pool.query('SELECT 1 FROM schema_migrations LIMIT 1');
+      await validateGatewayPrivileges(this.pool);
+    } catch {
+      await this.onModuleDestroy().catch(()=>{});
+      throw new Error('Database initialization failed; check migrations and database access');
+    }
   }
   async onModuleDestroy() { await (this.closing ??= this.pool.end()); }
 }

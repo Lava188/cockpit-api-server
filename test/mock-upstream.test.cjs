@@ -75,7 +75,7 @@ test('operator smoke verifies Gateway mock usage across a NestJS restart without
   const {createApp} = await import('../dist/application.js');
   app = await createApp(); await app.listen(0, '127.0.0.1');
   const address = new URL(await app.getUrl()); const port = Number(address.port);
-  const key = await provision(app);
+  const key = await provision(app, db.pool);
   const state = path.resolve('.test-data', 'mock-operator-' + randomUUID() + '.json');
   t.after(() => fs.rm(state, {force: true}));
   const run = promisify(execFile);

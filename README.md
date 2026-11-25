@@ -2,27 +2,40 @@
 
 Standalone NestJS 12.5 / TypeScript service for Node.js 24. The existing `D:\cockpit-api-poc` is untouched. A provider adapter uses native `fetch` and a configured base URL; no provider-specific credentials belong in business modules.
 
-## Local setup (PowerShell)
+For the commercial access boundary and local setup for the catalog and Credit foundation, see [Task 1.3](#task-13--product-catalog-entitlements-and-credit).
+
+## Current local setup (PowerShell)
+
+Use a disposable PostgreSQL 15+ database. Configure local placeholders in `.env` and put the schema owner URL in the protected `.env.admin` as `DATABASE_DIRECT_URL`. The Compose `POSTGRES_*` account owns the schema. Set `DATABASE_URL` to the restricted `gateway_runtime` login. Set `ADMIN_DATABASE_URL` to the separate `source_admin` login when you need the Admin API. Use `SOURCE_ADMIN_DATABASE_URL` for trusted Source CLI operations.
 
 ```powershell
 Set-Location D:\cockpit-api-server
 npm ci
 Copy-Item .env.example .env
-# Edit .env locally before starting services.
+Copy-Item .env.admin.example .env.admin
+# Configure the local URLs, passwords, hashes and Source policy before proceeding.
 docker compose up -d postgres
 npm run migrate
-npm run bootstrap -- "Initial client"
+```
+
+As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration 007, apply both grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
+
+```powershell
+Get-Content -Raw deploy/least-privilege.sql | docker compose exec -T postgres psql -U gateway -d gateway -v ON_ERROR_STOP=1
+Get-Content -Raw deploy/source-admin-privileges.sql | docker compose exec -T postgres psql -U gateway -d gateway -v ON_ERROR_STOP=1
 npm run build
 npm start
 ```
 
-Docker Desktop must be running for Compose. Alternatively use an existing PostgreSQL database and update `DATABASE_URL`. Migrations and bootstrap require trusted local database access; no public administrative endpoint exists. Do not point tests at production databases.
+Docker Desktop is needed for Compose. An isolated local PostgreSQL instance with the same role separation also works. Gateway startup validates effective privileges even with the Admin pool disabled. If configured, the Admin pool independently validates its role at startup. Migrations and Customer/Key bootstrap use the trusted owner or provisioner connection. The test harness uses isolated owner connections for migrations and fixtures and restricted connections for actual application traffic.
 
-Replace every `CHANGE_ME` value. Generate an independent high-entropy hash secret with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` and save it securely. URL encode database passwords. `DATABASE_URL` must match the Compose database credentials. Use a separate upstream credential; never share it with gateway clients. Changing `API_KEY_HASH_SECRET` invalidates existing keys.
+Replace every `CHANGE_ME` value. Generate a high-entropy HMAC secret and independent Source encryption and fingerprint keys, and store them securely. URL encode database passwords. Set the approved Base URLs needed for your local mock. Changing `API_KEY_HASH_SECRET` invalidates existing keys.
 
 Bootstrap prints `{clientId, apiKeyId, apiKey}` once after committing. Deliver it securely; do not save output to logs. Optional expiry: `npm run bootstrap -- "Partner" "2027-01-01T00:00:00Z"`. Revoke with `npm run revoke -- <apiKeyId>`. Each bootstrap creates a new client and key. No key retrieval operation exists. Additional keys for an existing client can be issued through the repository in trusted administration code. Trusted administrators can deactivate `clients.active` or `api_keys.active`; authentication checks these flags, revocation and expiry on every request.
 
 ## Neon Cloud PostgreSQL (Task 0.2)
+
+> Historical milestone record. The current checkout requires migration 007 and both grants scripts before application startup. The Final Patch was verified on isolated local PostgreSQL.
 
 Keep the existing `pg` driver and repositories. Runtime uses a restricted SQL-created `gateway_runtime` role on the pooled endpoint. Put its `DATABASE_URL` in `.env`; put the owner's unpooled `DATABASE_DIRECT_URL` in the separately protected `.env.admin` (see `.env.admin.example`). Both must target the same branch/database. URL encode passwords. For example:
 
@@ -170,6 +183,8 @@ The standalone mock needs no real provider credential and makes no outbound requ
 
 ## Task 1.1 manual source inventory
 
+> Historical milestone record. See current local setup above for the active migration and role requirements.
+
 Customer inference now requires an eligible assigned source. Global UPSTREAM_API_KEY is a legacy configuration value and is never a routing fallback. A syntactically valid model with no eligible assignment returns 503. GET /v1/models returns a deduplicated, sorted local catalog from eligible assigned sources, without contacting providers or creating inference usage. GET /api/usage retains its customer-scoped response fields.
 
 Apply additive 002_sources.sql using the existing migration runner and a schema owner on the intended isolated database. Migration 001 is unchanged. Run deploy/least-privilege.sql for gateway_runtime. Create a separate restricted source_admin login and apply deploy/source-admin-privileges.sql with the owner. SOURCE_ADMIN_DATABASE_URL is used only by source-* CLI commands. Provisioning existing customers and TNS keys still uses the existing bootstrap/revoke CLI. Do not provide administrative connection strings to the Gateway process.
@@ -207,6 +222,8 @@ ProviderService initializes encryption and connection policy once at application
 
 ## Task 1.2 — Admin Authentication & Management API
 
+> Historical milestone record. See current local setup above for the active migration and startup checks.
+
 Đây là milestone kỹ thuật nội bộ. Task 1.1 được giữ nguyên: Source `DEDICATED`, nhiều Source và nhiều Customer API Key cho một Customer, định tuyến MANUAL trước EXTERNAL_PURCHASED, admission nguyên tử và lịch sử attribution. Chưa có Product Catalog, Entitlement, Credit, thanh toán, tự động cấp/mua Source hoặc Dashboard.
 
 ### Thiết lập và bootstrap
@@ -217,7 +234,7 @@ Thực hiện bằng Developer trên môi trường đã chuẩn bị, không ch
 
 1. Build và chạy migration bằng schema owner qua cấu hình `.env.admin` đã bảo vệ: `npm run migrate`.
 2. Tạo login riêng `gateway_runtime`, `source_admin` qua công cụ quản trị DB; không cấp ownership, membership hoặc thuộc tính elevated.
-3. Sau migration 005, chạy `deploy/least-privilege.sql`, sau đó `deploy/source-admin-privileges.sql` bằng owner trên đúng DB. Script thu hồi quyền CREATE/TEMP từ PUBLIC; xem xét ảnh hưởng với các ứng dụng khác nếu dùng chung DB. Script này là cấu hình triển khai, không được HTTP gọi.
+3. Ở checkpoint Task 1.2, sau migration 005, chạy `deploy/least-privilege.sql`, sau đó `deploy/source-admin-privileges.sql` bằng owner trên đúng DB. Dùng mục thiết lập hiện tại cho checkout mới. Cả hai script thu hồi quyền CREATE/TEMP từ PUBLIC.
 4. Runtime dùng `DATABASE_URL` của `gateway_runtime`. Đặt `ADMIN_DATABASE_URL` của `source_admin` trong cấu hình được bảo vệ. Không đặt owner/direct URL trong môi trường HTTP. CLI Source vẫn dùng `SOURCE_ADMIN_DATABASE_URL` riêng theo quy ước Task 1.1.
 5. Bootstrap một Admin bằng stdin. Không có đăng ký Admin công khai, không chấp nhận password trong arguments.
 
@@ -405,3 +422,135 @@ Hai privilege script chạy transaction và có thể lặp lại: xóa cả tab
 Bước triển khai cần Developer thực hiện sau review: tạm dừng Admin traffic/process cũ, backup/review migration 005 trên môi trường được phép, chạy migration bằng owner, chạy lại **cả hai** grants script rồi khởi động code mới. Không sửa SQL/checksum migrations 001–004. PUBLIC CREATE/TEMP bị thu hồi trên database hiện tại và CREATE trên schema public; các role khác từng dựa vào quyền PUBLIC này có thể cần DBA cấp quyền tường minh sau review. PUBLIC grants trên bảng/function dự án bị thu hồi; không thay quyền schema/bảng không thuộc dự án. Không có lệnh triển khai remote nào được chạy trong Final Patch này.
 
 Bộ regression đổi các fixture từng chuyển Source sang Customer khác thành assertion 409, vẫn giữ kiểm tra rollback, concurrent exclusivity và in-flight attribution. SSE replacement mock hỗ trợ cùng synthetic model; chưa có product-specific replacement authorization. Xem báo cáo Final Patch cuối `IMPLEMENTATION.md` để biết kết quả test và các giới hạn còn lại.
+
+## Task 1.3 — Product Catalog, Entitlements and Credit
+
+> **Billing foundation only.** Live `POST /v1/responses` and `GET /v1/models` continue to use Task 1.2 admission and routing. Live Gateway traffic has no Entitlement enforcement, Credit billing, or Universal/Restricted policy enforcement. Commercial access requires Task 1.4.
+
+### Catalog and Entitlement lifecycle
+
+- A Product defines a service and owns globally unique public model IDs. `OPENAI_RESPONSES` is the sole protocol. Model and Product identities are stable. Operational deactivation takes them out of new selection while preserving historical rights.
+- A Plan is a sale identity under one Product. Publishing creates a complete Plan Version with exact initial Credit, duration, XTR price, and model-to-tariff rights in one transaction. The most recent publication supersedes the previous one. Retiring a Plan or version closes new grants and preserves purchased terms. A pending package can still activate on its historical version if coverage is sufficient.
+- Each manual grant creates an independently owned Entitlement. The default is `PENDING_ACTIVATION` with zero Credit. Pass `activate: true` for a single transaction that either grants and activates or rolls back both. Activation sets `starts_at <= database time < expires_at`, allocates Credit exactly once, and requires coverage for every included model. Expiry and exhaustion are derived. Revocation blocks new holds and selection while allowing an existing hold to be resolved.
+- A Source mapping declares compatibility. Eligibility requires an active Customer, an active unexpired assigned Source with valid dedicated ownership, an active Product and Model, an active mapping that agrees with `supported_models`, and a Base URL approved by the current `UpstreamPolicy`. The application and trusted CLI derive the snapshot from deployment configuration. Coverage is a metadata check without network or DNS work. Transport still validates destinations, pins IPs, and verifies TLS.
+- Activation, selection, detail coverage, replacement and mapping changes use the same eligibility rules. New assignments and inventory availability also require an approved Base URL. Removing an endpoint from the deployment policy after restart removes its coverage and keeps existing grants, dates and Credit history. Security-driven Source disablement and assignment ending remain available.
+
+`credit_availability` is derived independently of lifecycle for both list and detail responses.
+
+| Posted | Reserved | Lifecycle condition | Credit availability |
+| ---: | ---: | --- | --- |
+| 100 | 0 | ACTIVE | AVAILABLE |
+| 100 | 80 | ACTIVE | AVAILABLE |
+| 100 | 100 | ACTIVE | FULLY_RESERVED |
+| 0 | 0 | EXHAUSTED | NO_CREDIT |
+| Any valid balance | Any valid hold | PENDING_ACTIVATION, EXPIRED or REVOKED | INELIGIBLE |
+
+```text
+Product 1──* Product Model 1──* Model Tariff
+Product 1──* Plan 1──* Plan Version 1──* Plan Version Model ── Product Model + Model Tariff
+Source 1──* Source Model Mapping *──1 Product Model
+Customer 1──* Source Assignment *──1 Source
+Customer 1──* API Key ── optional preferred Entitlement of the same Customer
+Customer 1──* Entitlement *──1 Plan Version
+Entitlement 1──* Credit Ledger / Credit Reservation
+Credit Reservation ── exact Plan Version Model + Model Tariff
+```
+
+### Key policies and package selection
+
+| Policy | Preferred Entitlement | Auto-switch | Internal behavior |
+| --- | --- | --- | --- |
+| UNIVERSAL | None | true | Choose the first eligible package |
+| UNIVERSAL | Specified | true | Try the preferred package, then eligible alternatives |
+| UNIVERSAL | Specified | false | Only the preferred package is eligible |
+| RESTRICTED | Required | false | Only the specified package is eligible |
+
+Remaining combinations are invalid. A preference always belongs to the Key's Customer. Existing and newly issued Keys default to Universal with automatic switching enabled. Admin issuance, listing, and policy updates expose `live_gateway_policy_enforced: false`.
+
+The internal selection service validates the Customer, Key, public model, immutable model right, tariff, validity window, available Credit, and assigned Source coverage. It uses preference, earliest expiry, Entitlement creation time, then UUID. Compatible Sources are ordered MANUAL first, then lower assignment priority, earlier assignment creation time, and assignment UUID. Estimated cost may be evaluated independently for each candidate's tariff. Selection returns safe IDs and the declared upstream model ID, without changing a preference or a balance. The result is a read-only candidate. Task 1.4 must revalidate and reserve in the eventual admission transaction.
+
+### Credit precision and idempotency
+
+- **1 Credit = 1,000,000 microcredits.** PostgreSQL `BIGINT` stores balances, ledger deltas, holds, prices, and rates. API Credit amounts, exact integer prices in XTR, and tariff rates use decimal strings. Use digits for non-negative values and a leading minus for debit adjustments. The absolute positive limit is `9223372036854775807`; signed storage also has a lower bound of `-9223372036854775808`. Positive fields reject zero when required. An amount that would overflow storage or go below reserved Credit is rejected.
+- Rates are **microcredits per 1,000,000 tokens** for each input/output component. Required token counts and rates are exact non-negative integers. The calculation adds both products before a single ceiling division by 1,000,000. A zero rate must be explicitly configured. Token-based selection proposes a 1-microcredit hold for a zero estimate to meet the positive hold contract; actual settlement may be zero.
+- Available Credit equals posted balance minus held Credit. The append-only ledger contains `GRANT`, `ADJUSTMENT`, and positive-charge `USAGE_DEBIT` events. A `HELD` reservation becomes either `SETTLED` or `RELEASED`. Settlement debits the actual charge and removes the entire hold. Zero settlement and release add no ledger row. An over-hold settlement rejects atomically and retains the hold.
+- Ledger pagination orders by `entry_no DESC`. The positive entry number is unique per Entitlement and is allocated while the Entitlement row is locked. It is returned as a decimal string. `created_at` records entry time using `clock_timestamp()`. Migration 007 reconstructs old entry numbers when recorded balance transitions uniquely determine each next entry. Ambiguous or inconsistent history aborts the migration atomically for review.
+- Grant references are unique per Customer; replay compares Plan Version, trimmed reason, and immediate activation flag. Activation is keyed by Entitlement and preserves its original dates. Adjustment references are unique per Entitlement, compare signed amount and trimmed reason, and return the original ledger entry. Reservation references are global logical request IDs; replay compares Entitlement, model, tariff, and hold amount. Matching terminal operations replay; conflicting state or charge returns a conflict. Admin identity comes from the authenticated session. Financial replays add no audit or ledger entries.
+
+### Admin API additions
+
+All 28 added routes use the existing Admin session Bearer token and transport guards. The Admin API has 51 routes in total. Lists support `limit` (1–100) and `offset` (0–100,000). UUIDs below are placeholders.
+
+| Method | Path | Purpose | Audit action |
+| --- | --- | --- | --- |
+| POST | `/admin/products` | Create a Product | `PRODUCT_CREATE` |
+| GET | `/admin/products` | List Products | — |
+| GET | `/admin/products/:productId` | Get a Product | — |
+| PATCH | `/admin/products/:productId` | Update display fields or operational status | `PRODUCT_UPDATE` |
+| POST | `/admin/products/:productId/models` | Create a public Responses model | `PRODUCT_MODEL_CREATE` |
+| GET | `/admin/products/:productId/models` | List Product Models | — |
+| PATCH | `/admin/products/:productId/models/:modelId` | Set model operational status | `PRODUCT_MODEL_UPDATE` |
+| GET | `/admin/sources/:sourceId/model-mappings` | List Source compatibility declarations | — |
+| POST | `/admin/sources/:sourceId/model-mappings` | Map a Source to a public model | `SOURCE_MODEL_MAPPING_CREATE` |
+| PATCH | `/admin/sources/:sourceId/model-mappings/:modelId` | Change or disable a mapping | `SOURCE_MODEL_MAPPING_UPDATE` |
+| POST | `/admin/products/:productId/models/:modelId/tariffs` | Create an immutable tariff version | `MODEL_TARIFF_CREATE` |
+| GET | `/admin/products/:productId/models/:modelId/tariffs` | List tariff versions | — |
+| POST | `/admin/products/:productId/plans` | Create a Plan identity | `PLAN_CREATE` |
+| GET | `/admin/products/:productId/plans` | List Product Plans | — |
+| GET | `/admin/plans/:planId` | Get Plan and current sale version | — |
+| PATCH | `/admin/plans/:planId` | Update display name or sale status | `PLAN_UPDATE` |
+| POST | `/admin/plans/:planId/versions` | Publish a complete version and supersede the prior version | `PLAN_VERSION_PUBLISH` |
+| GET | `/admin/plans/:planId/versions` | List published and retired versions | — |
+| GET | `/admin/plans/:planId/versions/:versionId` | Get version, rights and tariffs | — |
+| POST | `/admin/plans/:planId/versions/:versionId/retire` | Retire a published version | `PLAN_VERSION_RETIRE` |
+| POST | `/admin/customers/:customerId/entitlements` | Grant a package with optional activation | `ENTITLEMENT_GRANT` + `ENTITLEMENT_ACTIVATE` when requested |
+| GET | `/admin/customers/:customerId/entitlements` | List Customer Entitlements | — |
+| GET | `/admin/customers/:customerId/entitlements/:entitlementId` | Get balances, terms and coverage | — |
+| POST | `/admin/customers/:customerId/entitlements/:entitlementId/activate` | Activate and allocate initial Credit | `ENTITLEMENT_ACTIVATE` |
+| POST | `/admin/customers/:customerId/entitlements/:entitlementId/revoke` | Revoke future eligibility and retain history | `ENTITLEMENT_REVOKE` |
+| GET | `/admin/customers/:customerId/entitlements/:entitlementId/ledger` | List immutable ledger entries | — |
+| POST | `/admin/customers/:customerId/entitlements/:entitlementId/adjustments` | Post a signed Credit adjustment | `CREDIT_ADJUSTMENT` |
+| PATCH | `/admin/customers/:customerId/api-keys/:apiKeyId/policy` | Set a Customer API Key policy | `API_KEY_POLICY_UPDATE` |
+
+Representative grant request and selected response fields.
+
+```json
+{
+  "planVersionId": "00000000-0000-4000-8000-000000000001",
+  "operationReference": "fixture-grant-001",
+  "reason": "Synthetic package grant",
+  "activate": false
+}
+```
+
+```json
+{
+  "id": "00000000-0000-4000-8000-000000000002",
+  "status": "PENDING_ACTIVATION",
+  "lifecycle_condition": "PENDING_ACTIVATION",
+  "credit_availability": "INELIGIBLE",
+  "balance_units": "0",
+  "reserved_units": "0",
+  "available_units": "0",
+  "starts_at": null,
+  "expires_at": null
+}
+```
+
+A Restricted policy request assigns the package to a Key owned by the same Customer.
+
+```json
+{
+  "policyType": "RESTRICTED",
+  "preferredEntitlementId": "00000000-0000-4000-8000-000000000002",
+  "autoSwitch": false
+}
+```
+
+### Local setup and validation
+
+Run `npm ci`, `npm run build`, `npm test`, `npm run check:secrets`, and `git diff --check`. The tests run on isolated embedded PostgreSQL. They verify clean migration, upgrades from populated migrations 005 and 006, repeatable grants and real startup with restricted roles. For manual setup use the current local instructions above, including both grants scripts after 007.
+
+`gateway_runtime` retains the live Gateway data path privileges. `source_admin` manages catalog information and uses narrow database functions for financial Admin actions. The migration owner runs DDL. Both runtime pools are in the same NestJS process. The internal reservation foundation is exercised using the isolated test owner connection. Neither application role can execute reservation mutations.
+
+Coverage mutations take the coverage advisory lock before conflicting rows. HTTP and CLI assignment take the Customer lock before the Source lock and acquire no coverage advisory lock. Replacement locks Customer, old Assignment and target Source in that order. It compares coverage at one database timestamp captured after the target lock wait, so natural expiry before that point does not count as replacement loss. Assignment checks Source expiry again after insert waits. Activation takes the coverage lock before Customer, Entitlement, Assignment and Source rows. Financial operations lock the Entitlement before a reservation terminal transition. Live Gateway admission retains its existing lock path.

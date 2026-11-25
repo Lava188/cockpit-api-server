@@ -28,6 +28,9 @@ async function main(){
           AND has_schema_privilege(current_user,oid,'CREATE')) AS no_schema_create
         FROM pg_roles r WHERE rolname=current_user`)).rows[0];
       for(const [name,ok] of Object.entries(flags))check(name,ok);
+      const {validateGatewayPrivileges}=await import('../dist/admin/privileges.js');
+      await validateGatewayPrivileges(c);
+      check('Effective project ACLs match the runtime role',true);
       await c.query('SELECT 1 FROM clients LIMIT 1');await c.query('SELECT id,key_hash FROM api_keys LIMIT 1');await c.query('SELECT 1 FROM schema_migrations LIMIT 1');
       check('Authentication and startup reads permitted',true);
     }finally{c.release();}

@@ -21,7 +21,7 @@ test('Task 1.2 protected administration on restricted database pools',async t=>{
   const codex=await mock('codex'),anti=await mock('antigravity');
   Object.assign(process.env,{UPSTREAM_BASE_URL:codex.base,UPSTREAM_API_KEY:'synthetic-legacy-unused',ALLOWED_MODELS:'codex-mock,antigravity-mock',API_KEY_HASH_SECRET:'synthetic-admin-test-hash-secret-32-characters',RATE_LIMIT_RPM:'10000',ADMIN_LOGIN_LIMIT:'10',ADMIN_SESSION_TTL_SECONDS:'3600',NODE_ENV:'test'});
   delete process.env.ADMIN_TRUST_PROXY;
-  const db=await database();let app,adminPool,runtimePool;
+  const db=await database({provisionRuntime:false});let app,adminPool,runtimePool;
   const password='Synthetic-password-for-test-only';let adminId,token,customer,key,key2,sourceA,sourceB,assignmentA,assignmentB,replacement;
   const poolPassword=randomBytes(24).toString('hex');
   const roleUrl=role=>{const u=new URL(db.url);u.username=role;u.password=poolPassword;return u.href;};

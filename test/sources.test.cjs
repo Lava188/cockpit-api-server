@@ -50,10 +50,14 @@ test('source inventory, dedicated assignment, routing and security',async t=>{
       assert.throws(()=>credentials.decrypt({...row,id:randomUUID()}),/unavailable/);
     });
     await t.test('multiple sources per customer and concurrent source exclusivity',async()=>{
-      const results=await Promise.allSettled([admin.assign(a.clientId,one.id),admin.assign(b.clientId,one.id)]);
+      const race=await add('race');
+      const results=await Promise.allSettled([admin.assign(a.clientId,race.id),admin.assign(b.clientId,race.id)]);
       assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
-      const winner=(await db.pool.query('SELECT * FROM source_assignments WHERE source_id=$1 AND ended_at IS NULL',[one.id])).rows[0];
-      if(winner.client_id!==a.clientId){await admin.end(winner.id);first=await admin.assign(a.clientId,one.id);}else first={id:winner.id};
+      const winner=(await db.pool.query('SELECT * FROM source_assignments WHERE source_id=$1 AND ended_at IS NULL',[race.id])).rows[0];
+      await admin.end(winner.id);
+      const loser=winner.client_id===a.clientId?b.clientId:a.clientId;
+      await assert.rejects(admin.assign(loser,race.id),e=>e.getStatus()===409);
+      first=await admin.assign(a.clientId,one.id);
       await admin.assign(a.clientId,two.id);await admin.assign(b.clientId,three.id);
       assert.equal((await admin.assignments(a.clientId)).filter(r=>!r.ended_at).length,2);
     });
@@ -87,14 +91,14 @@ test('source inventory, dedicated assignment, routing and security',async t=>{
       assert.ok((await admin.assignments(a.clientId)).some(r=>r.id===first.id&&!r.ended_at));
       const replacement=await add('replacement');await admin.replace(first.id,replacement.id);
       const rows=await admin.assignments(a.clientId);assert.ok(rows.find(r=>r.id===first.id).ended_at);assert.ok(rows.some(r=>r.source_id===two.id&&!r.ended_at));
-      await admin.assign(b.clientId,one.id);
+      await assert.rejects(admin.assign(b.clientId,one.id),e=>e.getStatus()===409);
     });
     await t.test('in-flight SSE keeps original assignment after reassignment',async()=>{
       const selected=await selection.select(a.clientId,'model-b');
       const response=await post(a,'model-b',true);const reader=response.body.getReader();await reader.read();
       const replacement=await add('stream-replacement',['model-b']);
       await admin.replace(selected.assignment_id,replacement.id);
-      await admin.assign(b.clientId,two.id);release();
+      await assert.rejects(admin.assign(b.clientId,two.id),e=>e.getStatus()===409);release();
       while(!(await reader.read()).done){}
       const row=(await db.pool.query('SELECT * FROM api_requests WHERE id=$1',[response.headers.get('x-request-id')])).rows[0];
       assert.equal(row.source_id,two.id);assert.equal(row.source_assignment_id,selected.assignment_id);assert.equal(row.status,'completed');

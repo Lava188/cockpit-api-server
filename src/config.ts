@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { ConfigService } from '@nestjs/config';
 import { databaseOptions } from './database/connection.js';
 
@@ -16,8 +17,16 @@ export function validateConfig(env: Record<string, unknown>) {
   }
   databaseOptions(env.DATABASE_URL as string);
   if (env.DATABASE_DIRECT_URL) databaseOptions(env.DATABASE_DIRECT_URL as string, 'DATABASE_DIRECT_URL');
+  if (env.ADMIN_DATABASE_URL) databaseOptions(env.ADMIN_DATABASE_URL as string, 'ADMIN_DATABASE_URL');
+  if (env.ADMIN_TRUST_PROXY !== undefined) {
+    if (typeof env.ADMIN_TRUST_PROXY !== 'string' || !env.ADMIN_TRUST_PROXY.split(',').every(entry=>{
+      const [address,prefix,...extra]=entry.trim().split('/');
+      const family=isIP(address);
+      return family && !extra.length && (prefix===undefined || (/^\d+$/.test(prefix) && Number(prefix)>0 && Number(prefix)<=(family===4?32:128)));
+    })) throw new Error('ADMIN_TRUST_PROXY must contain explicit proxy IPs or nonzero CIDRs');
+  }
   if (env.ALLOWED_MODELS !== undefined && !(env.ALLOWED_MODELS as string).split(',').every(m => /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(m.trim()))) throw new Error('Invalid ALLOWED_MODELS');
-  for (const [key, fallback, min, max] of [ ['PORT', 3000, 0, 65535], ['REQUEST_TIMEOUT_MS', 120000, 10, 3600000], ['RATE_LIMIT_RPM', 60, 1, 100000], ['BODY_LIMIT_BYTES', 1048576, 1024, 10485760] ] as const) {
+  for (const [key, fallback, min, max] of [ ['PORT', 3000, 0, 65535], ['REQUEST_TIMEOUT_MS', 120000, 10, 3600000], ['RATE_LIMIT_RPM', 60, 1, 100000], ['BODY_LIMIT_BYTES', 1048576, 1024, 10485760], ['ADMIN_SESSION_TTL_SECONDS', 28800, 60, 604800], ['ADMIN_LOGIN_LIMIT', 10, 1, 100] ] as const) {
     const n = Number(env[key] ?? fallback);
     if (!Number.isInteger(n) || n < min || n > max) throw new Error(`Invalid ${key}`);
     value[key] = n;

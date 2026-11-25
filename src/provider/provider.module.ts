@@ -16,6 +16,6 @@ export class ProviderService {
     { provide: UpstreamPolicy, useFactory: () => new UpstreamPolicy() },
     ProviderService,
   ],
-  exports: [ProviderService],
+  exports: [ProviderService, SourceCredentials, UpstreamPolicy],
 })
 export class ProviderModule {}

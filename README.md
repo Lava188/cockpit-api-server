@@ -196,11 +196,212 @@ node dist/cli.js source-disable '<SOURCE_UUID>'
 
 One customer may hold several active assignments. Each source has at most one active assignment, enforced by a partial unique index. Lower numeric priority wins within a source type. MANUAL precedes EXTERNAL_PURCHASED regardless of priority, then priority, assignment creation timestamp and assignment UUID break ties. No automatic allocation, provider validation, quota detection or POST retries occur. Import creates MANUAL sources. The schema supports EXTERNAL_PURCHASED for future procurement.
 
-Ending or replacing targets an assignment UUID and retains history. Replacement rolls back fully if the new source cannot be assigned. Existing in-flight requests keep their recorded source and assignment. Eligibility is evaluated when selecting a source. Disable/end affects subsequent selections and does not forcibly terminate existing streams. Listing availability derives from ACTIVE status, expiry and absence of an active assignment. Key validity/quota must be managed operationally during this milestone.
+Ending or replacing targets an assignment UUID and retains history. Replacement rolls back fully if the new source cannot be assigned. Existing in-flight requests keep their recorded source and assignment. Eligibility is evaluated when selecting a source. Disable/end affects subsequent selections and does not forcibly terminate existing streams. Listing availability derives from ACTIVE status, expiry and absence of any assignment history. Sources with prior history remain restricted to their sole historical Customer; see the Task 1.2 Final Patch policy below. Key validity/quota must be managed operationally during this milestone.
 
-CLI actors are recorded as developer-cli. This is a trusted operator label, not authenticated Admin identity or full Admin RBAC. SourceAdminService contains reusable business operations for a later protected Admin API. There are no Admin HTTP routes. Operational statuses other than DISABLED currently require controlled administrative DB maintenance. Source credentials are never returned by list, usage or CLI operations. Customer usage remains metadata-only and contains no prompts.
+CLI actors are recorded as developer-cli. This is a trusted operator label, not authenticated Admin identity or full Admin RBAC. Task 1.2 reuses SourceAdminService for the protected Admin HTTP API documented below. Operational statuses other than DISABLED currently require controlled administrative DB maintenance. Source credentials are never returned by list, usage or CLI operations. Customer usage remains metadata-only and contains no prompts.
 
 
 Final patch admission uses migration 003_request_admission.sql. Source selection is provisional. UsageRepository.start calls public.admit_request to revalidate the Customer/key, active assignment, source status, expiry and exact model while holding SHARE row locks. The function inserts started usage in the same autocommitted statement. Admission commits before upstream DNS/network I/O. Assignment end/replace and source disable conflict with those locks. Already admitted streams retain attribution and may finish. A failed insert rolls back admission and prevents forwarding. The SECURITY DEFINER function uses qualified public tables and search_path=pg_catalog,pg_temp. PUBLIC execution is revoked; deploy/least-privilege.sql grants EXECUTE to gateway_runtime without inventory UPDATE rights. Apply migrations with the trusted schema owner, never runtime or source_admin.
 
 ProviderService initializes encryption and connection policy once at application startup. Changing keys or allowlists requires application restart. Decrypted credentials remain request-local. DNS results are validated once and the connection lookup returns only that pinned address, with explicit family and autoSelectFamily disabled. Cancellation ends the wait for DNS and prevents a later connection, although an operating-system DNS lookup already in progress may finish in the background.
+
+## Task 1.2 — Admin Authentication & Management API
+
+Đây là milestone kỹ thuật nội bộ. Task 1.1 được giữ nguyên: Source `DEDICATED`, nhiều Source và nhiều Customer API Key cho một Customer, định tuyến MANUAL trước EXTERNAL_PURCHASED, admission nguyên tử và lịch sử attribution. Chưa có Product Catalog, Entitlement, Credit, thanh toán, tự động cấp/mua Source hoặc Dashboard.
+
+### Thiết lập và bootstrap
+
+Task 1.2 thêm `004_admin_management.sql`; Final Patch thêm `005_admin_session_safety.sql`. Không sửa migrations 001–004 đã áp dụng. Migration thêm `admin_users`, `admin_sessions`, `admin_audit_logs`, `clients.updated_at`, `api_keys.label` và các index phục vụ session/audit/usage. `updated_at` của Customer cũ ban đầu là thời điểm migration. Role được lưu dạng text để có thể mở rộng; policy hiện chỉ chấp nhận `ADMIN` đang active.
+
+Thực hiện bằng Developer trên môi trường đã chuẩn bị, không chạy bằng tài khoản HTTP:
+
+1. Build và chạy migration bằng schema owner qua cấu hình `.env.admin` đã bảo vệ: `npm run migrate`.
+2. Tạo login riêng `gateway_runtime`, `source_admin` qua công cụ quản trị DB; không cấp ownership, membership hoặc thuộc tính elevated.
+3. Sau migration 005, chạy `deploy/least-privilege.sql`, sau đó `deploy/source-admin-privileges.sql` bằng owner trên đúng DB. Script thu hồi quyền CREATE/TEMP từ PUBLIC; xem xét ảnh hưởng với các ứng dụng khác nếu dùng chung DB. Script này là cấu hình triển khai, không được HTTP gọi.
+4. Runtime dùng `DATABASE_URL` của `gateway_runtime`. Đặt `ADMIN_DATABASE_URL` của `source_admin` trong cấu hình được bảo vệ. Không đặt owner/direct URL trong môi trường HTTP. CLI Source vẫn dùng `SOURCE_ADMIN_DATABASE_URL` riêng theo quy ước Task 1.1.
+5. Bootstrap một Admin bằng stdin. Không có đăng ký Admin công khai, không chấp nhận password trong arguments.
+
+Ví dụ Bash với login giả; password được nhập ẩn, không ghi vào shell history:
+
+```bash
+npm run build
+read -r -s -p 'Admin password: ' TNS_BOOTSTRAP_PASSWORD
+printf '\n'
+printf '%s' "$TNS_BOOTSTRAP_PASSWORD" | node --env-file-if-exists=.env.admin dist/cli.js admin-bootstrap operator@example.test
+unset TNS_BOOTSTRAP_PASSWORD
+```
+
+CLI trả `{ "id": "<ADMIN_UUID>", "login": "operator@example.test" }`, không trả password/hash. Password dài tối thiểu 12 ký tự và tối đa 1024 byte UTF-8. Bootstrap dùng advisory transaction lock, từ chối nếu đã có bất kỳ Admin nào, kể cả disabled; các lần bootstrap đồng thời chỉ một lần thành công. Thêm Admin, đổi mật khẩu, khôi phục và mở khóa tài khoản hiện cần quy trình Developer tin cậy, chưa có API cho các chức năng này.
+
+`ADMIN_DATABASE_URL` không có: Admin API không hoạt động (503 với login/session hợp lệ về định dạng); Gateway vẫn chạy. Khi có URL, ứng dụng kiểm tra role lúc khởi động và từ chối owner, elevated role, membership, DDL/TEMP hoặc quyền sửa audit/Admin accounts. Pool Admin riêng, tối đa 5 connection, statement timeout 10 giây. Pool Gateway không được truy cập bảng Admin/session/audit. Hai pool trong cùng tiến trình NestJS giới hạn quyền từng connection, không cung cấp cách ly hoàn toàn giữa các tiến trình.
+
+### Bảo mật authentication
+
+Password dùng Argon2id với memory 64 MiB, 3 passes, parallelism 1, salt ngẫu nhiên do thư viện tạo. Thư viện `argon2` có [tài liệu chính thức](https://github.com/ranisalt/node-argon2). Unknown login và sai password đều được verify bằng Argon2id và trả cùng lỗi 401. Session opaque `adm_` có 32 byte ngẫu nhiên; DB chỉ lưu SHA-256, không lưu token gốc. Session hết hạn, revoked, Admin disabled hoặc role khác ADMIN bị từ chối ở mỗi lần xác thực. Logout revoke session hiện tại. Khi Developer disable Admin bằng trusted DB operation, trigger revoke mọi session chưa revoked và tăng `session_version`; re-enable không phục hồi token cũ. Login mới phải qua kiểm tra version và cấp session có khóa đồng bộ với disable; Argon2id chạy trước khi lấy khóa. Developer cũng có thể revoke session bằng maintenance tin cậy. Chưa có API quản lý toàn bộ session hay tác vụ tự dọn session cũ.
+
+`ADMIN_SESSION_TTL_SECONDS`: mặc định 28800 (8 giờ), cho phép 60–604800. `ADMIN_LOGIN_LIMIT`: mặc định 10 request/15 phút trên normalized login, IP có ngân sách gấp 3. Đếm cả login thành công, hash IP/login trong bộ đếm, tối đa 10000 entry; từ chối khi đầy, dọn entry hết hạn khi có request. Tối đa 4 password verification đồng thời trên mỗi process. Bộ đếm reset khi restart và không đồng bộ giữa replica; cần edge rate limiting khi triển khai nhiều instance. Không có Redis hoặc distributed limiter trong milestone này.
+
+Khi `NODE_ENV=production`, mọi Admin route yêu cầu HTTPS. Với TLS termination, đặt `ADMIN_TRUST_PROXY` bằng IP/CIDR cụ thể của proxy (ví dụ `127.0.0.1/32`), chặn truy cập trực tiếp từ bên ngoài và để proxy ghi đè forwarded headers. Không tin `X-Forwarded-Proto` từ client không qua proxy tin cậy. Chưa xác minh triển khai proxy/TLS thực tế trong Task 1.2.
+
+Tất cả response có `Cache-Control: no-store`; Admin JSON body tối đa 32 KiB, DTO từ chối field lạ. Không ghi request body, Authorization hoặc credential vào log. Dashboard tương lai không được lưu token nhạy cảm trong localStorage/sessionStorage hay nơi lưu trữ browser không an toàn; cần thiết kế browser session riêng trước khi tích hợp.
+
+### REST contract
+
+Ngoại trừ login, mọi endpoint bên dưới yêu cầu `Authorization: Bearer <ADMIN_SESSION_TOKEN>` và Admin active với role ADMIN. Customer API Key không được dùng làm session Admin; session Admin không dùng được ở Gateway.
+
+| Method | Endpoint | Input / ý nghĩa |
+| --- | --- | --- |
+| POST | `/admin/auth/login` | `{login,password}`; không cần session |
+| POST | `/admin/auth/logout` | `{}`; revoke session hiện tại |
+| GET | `/admin/auth/me` | Admin metadata an toàn |
+| POST | `/admin/customers` | `{name}` |
+| GET | `/admin/customers` | `search,active,limit,offset` |
+| GET | `/admin/customers/:customerId` | Chi tiết Customer |
+| PATCH | `/admin/customers/:customerId` | `{name?,active?}`; cần ít nhất một field |
+| POST | `/admin/customers/:customerId/api-keys` | `{label?,expiresAt?}` |
+| GET | `/admin/customers/:customerId/api-keys` | `limit,offset`; chỉ metadata |
+| POST | `/admin/customers/:customerId/api-keys/:apiKeyId/revoke` | `{}`; kiểm tra ownership |
+| POST | `/admin/sources` | `{name,provider,baseUrl,apiKey,models,expiresAt?}` |
+| GET | `/admin/sources` | `name,provider,sourceType,model,status,assigned,available,limit,offset` |
+| GET | `/admin/sources/approved-endpoints` | Chỉ Base URL và tên policy; không trả resolved address allowlist |
+| GET | `/admin/sources/:sourceId` | Metadata Inventory an toàn |
+| POST | `/admin/sources/:sourceId/disable` | `{}`; giữ nguyên lịch sử assignment |
+| GET | `/admin/customers/:customerId/sources` | `limit,offset`; cả assignment hiện tại và lịch sử |
+| POST | `/admin/customers/:customerId/sources` | `{sourceId,priority?}` |
+| POST | `/admin/customers/:customerId/sources/import-and-assign` | Source import body và `priority?` |
+| POST | `/admin/customers/:customerId/sources/:assignmentId/replace` | `{sourceId,priority?}` |
+| POST | `/admin/customers/:customerId/sources/:assignmentId/end` | `{}` |
+| GET | `/admin/usage` | `customerId,apiKeyId,sourceId,assignmentId,model,status,from,to,limit,offset` |
+| GET | `/admin/customers/:customerId/usage` | Cùng filters, luôn giới hạn theo Customer trong URL |
+| GET | `/admin/audit-logs` | `action,adminId,targetType,targetId,from,to,limit,offset` |
+
+POST thành công trả 201; GET/PATCH trả 200. List trả `{data: [...], limit: 50, offset: 0}`, sắp xếp mới nhất trước theo created_at rồi UUID; không trả total. `limit` mặc định 50, tối đa 100; `offset` tối đa 100000. Boolean query dùng `true`/`false`; JSON boolean dùng kiểu boolean. UUID bắt buộc hợp lệ. Timestamp dùng ISO 8601 có timezone; `expiresAt` phải ở tương lai, `from<=to`. Priority là integer 32 bit, mặc định 100, số nhỏ ưu tiên hơn. Model ID có 1–200 ký tự theo quy tắc Task 1.1; mỗi import tối đa 200 model. Tên/label/provider tối đa 200 ký tự. Source type filter: MANUAL/EXTERNAL_PURCHASED; import chỉ tạo MANUAL. Source status: ACTIVE/DISABLED/EXHAUSTED/EXPIRED/INVALID; HTTP chỉ hỗ trợ thao tác chuyển sang DISABLED. Usage status: started/completed/incomplete/failed/cancelled/timeout.
+
+Lỗi an toàn: 400 input/UUID/filter sai hoặc field không cho phép; 401 authentication sai; 403 HTTPS không đạt yêu cầu; 404 resource/ownership không tồn tại; 409 trùng credential, Source đã assigned, Customer disabled hoặc xung đột transaction; 413 body quá lớn; 429 login bị giới hạn; 503 lỗi service/DB/audit. Không trả lỗi PostgreSQL, stack hoặc secret. Ví dụ: `{"error":{"message":"Invalid authentication","type":"authentication_error"}}`.
+
+### Ví dụ request/response giả lập
+
+Các placeholder `<...>` phải thay bằng UUID/token thực tế. Đây là dữ liệu tổng hợp, không phải thông tin upstream đã được kiểm chứng. Mọi request sau login có header Bearer Admin; chỉ request tới Gateway dùng TNS Customer API Key.
+
+```http
+POST /admin/auth/login
+Content-Type: application/json
+
+{"login":"operator@example.test","password":"Synthetic-password-for-example-only"}
+```
+
+```json
+{"token":"<ADMIN_SESSION_TOKEN>","tokenType":"Bearer","expiresAt":"2026-11-25T16:00:00.000Z"}
+```
+
+```http
+POST /admin/customers
+Authorization: Bearer <ADMIN_SESSION_TOKEN>
+Content-Type: application/json
+
+{"name":"Synthetic Customer"}
+```
+
+```json
+{"id":"<CUSTOMER_UUID>","name":"Synthetic Customer","active":true,"created_at":"2026-11-25T08:00:00.000Z","updated_at":"2026-11-25T08:00:00.000Z"}
+```
+
+```http
+POST /admin/customers/<CUSTOMER_UUID>/api-keys
+Authorization: Bearer <ADMIN_SESSION_TOKEN>
+Content-Type: application/json
+
+{"label":"Technical universal key","expiresAt":"2027-01-01T00:00:00Z"}
+```
+
+```json
+{"id":"<API_KEY_UUID>","customerId":"<CUSTOMER_UUID>","apiKey":"<ONE_TIME_TNS_CUSTOMER_KEY>","label":"Technical universal key","expiresAt":"2027-01-01T00:00:00.000Z"}
+```
+
+Raw Customer key chỉ có trong response phát hành. Listing trả `id,client_id,label,active,expires_at,revoked_at,created_at`; không hash/raw key. Không có binding từ key tới Source. Customer nhận TNS Gateway Base URL và TNS key; không nhận upstream URL/key.
+
+```http
+POST /admin/sources
+Authorization: Bearer <ADMIN_SESSION_TOKEN>
+Content-Type: application/json
+
+{"name":"Codex Source 01","provider":"cockpit","baseUrl":"http://approved-cockpit-host:62509/v1","apiKey":"<SYNTHETIC_UPSTREAM_KEY>","models":["codex-model-a"]}
+```
+
+Response: `{"id":"<SOURCE_UUID>"}`. Base URL ví dụ chỉ được chấp nhận nếu Developer đã cấu hình chính xác trong trusted internal policy; Admin không sửa allowlist. Import không gọi provider, không kiểm chứng credential/quota. Credential tiếp tục dùng AES-256-GCM, unique HMAC fingerprint và key version trong DB; HTTP không trả ciphertext, nonce, tag, fingerprint hay key version.
+
+```http
+POST /admin/customers/<CUSTOMER_UUID>/sources
+Authorization: Bearer <ADMIN_SESSION_TOKEN>
+Content-Type: application/json
+
+{"sourceId":"<SOURCE_UUID>","priority":100}
+```
+
+Response: `{"id":"<ASSIGNMENT_UUID>"}`.
+
+```http
+POST /admin/customers/<CUSTOMER_UUID>/sources/import-and-assign
+Authorization: Bearer <ADMIN_SESSION_TOKEN>
+Content-Type: application/json
+
+{"name":"Antigravity Source 01","provider":"cockpit","baseUrl":"http://approved-cockpit-host:62509/v1","apiKey":"<ANOTHER_SYNTHETIC_UPSTREAM_KEY>","models":["antigravity-model-a"],"priority":100}
+```
+
+Response: `{"sourceId":"<SECOND_SOURCE_UUID>","assignmentId":"<SECOND_ASSIGNMENT_UUID>"}`. Source vẫn nằm trong Inventory chung; import + assignment + audit cùng một transaction, bất kỳ lỗi nào cũng rollback toàn bộ.
+
+```http
+POST /admin/customers/<CUSTOMER_UUID>/sources/<ASSIGNMENT_UUID>/replace
+Authorization: Bearer <ADMIN_SESSION_TOKEN>
+Content-Type: application/json
+
+{"sourceId":"<REPLACEMENT_SOURCE_UUID>","priority":50}
+```
+
+Response: `{"id":"<NEW_ASSIGNMENT_UUID>"}`. Chỉ kết thúc assignment được chỉ định, giữ assignment khác và TNS Customer API Key. Source mới không dùng được thì rollback assignment cũ. Actor tạo/kết thúc assignment là `admin:<AUTHENTICATED_ADMIN_UUID>`; CLI giữ nhãn `developer-cli` và không giả mạo HTTP Admin audit.
+
+```http
+GET /admin/usage?customerId=<CUSTOMER_UUID>&sourceId=<SOURCE_UUID>&status=completed&limit=20&offset=0
+Authorization: Bearer <ADMIN_SESSION_TOKEN>
+```
+
+```json
+{"data":[{"id":"<REQUEST_UUID>","client_id":"<CUSTOMER_UUID>","customer_name":"Synthetic Customer","api_key_id":"<API_KEY_UUID>","api_key_label":"Technical universal key","source_id":"<SOURCE_UUID>","source_name":"Codex Source 01","source_provider":"cockpit","source_assignment_id":"<ASSIGNMENT_UUID>","requested_model":"codex-model-a","endpoint":"/v1/responses","status":"completed","http_status":200,"input_tokens":"2","output_tokens":"1","total_tokens":"3","duration_ms":12,"created_at":"2026-11-25T08:00:00.000Z","completed_at":"2026-11-25T08:00:00.012Z"}],"limit":20,"offset":0}
+```
+
+Token bigint được `pg` trả dạng string; token không xác định giữ `null`. Không có tính tiền hoặc trừ Credit. Customer `/api/usage` vẫn chỉ đọc dữ liệu của chính mình và giữ response fields Task 1.1.
+
+Inventory trả `assigned`, `ever_assigned`, `allocation_state`, `history_conflict`, `assignment_id`, `customer_id`, `customer_name` và `available` được suy ra từ metadata cục bộ. `available` nghĩa là ACTIVE, chưa hết hạn và chưa từng có assignment; không biểu thị upstream khỏe hoặc còn quota. Account riêng không chứng minh quota độc lập. Không có allocation state mutable mới.
+
+### Audit và giới hạn vận hành
+
+Mỗi HTTP mutation nhạy cảm ghi một audit event với Admin ID từ session, action, target type/UUID, timestamp và metadata xây dựng theo allowlist (Customer/Source/Assignment ID, priority hoặc tên field thay đổi). Các action: `customer.create`, `customer.update` (bao gồm status), `api_key.issue`, `api_key.revoke`, `source.import`, `source.disable`, `source.assign`, `source.import_and_assign`, `source.replace`, `source.end`. Audit và mutation cùng connection/transaction; lỗi INSERT audit rollback mutation. Role ứng dụng chỉ SELECT/INSERT audit, không UPDATE/DELETE/TRUNCATE. Không có database-level bất biến đối với migration owner; owner vẫn là trust boundary.
+
+Kết thúc assignment không chứng minh account upstream an toàn để giao Customer khác: provider có thể còn conversation, response, file hoặc dữ liệu Customer cũ. Không có tự động recycling. Final Patch chặn assign/replace sang Customer khác nếu Source có bất kỳ lịch sử Customer khác; CLI dùng cùng policy. Chỉ sole historical Customer được assign lại khi Source vẫn đủ điều kiện. Source có lịch sử nhiều Customer bị từ chối assign, routing và admission mới. Không có reset/override; assignment isolation trong PostgreSQL không bảo đảm upstream data isolation. `available` không phải chứng nhận upstream health hoặc data cleanup.
+
+Request được admission trước disable/end/replace được phép hoàn tất với attribution cũ. Admission mới tiếp tục qua `public.admit_request`; migration 005 giữ các khóa/kiểm tra của migration 003 và bổ sung từ chối lịch sử Source nhiều Customer, không mở quyền admission cho Admin role. Chưa bổ sung health/quota monitoring, failover, adapter provider hoặc procurement. Test Codex/Antigravity chỉ chứng minh định tuyến credential với mock Responses API tương thích, không xác minh provider thật.
+
+Xem kết quả kiểm thử, acceptance checklist và phạm vi chưa kiểm chứng ở `IMPLEMENTATION.md`. Không commit hoặc deploy tự động trong Task 1.2.
+
+
+### Task 1.2 Final Patch — lịch sử Source, session disable và grants
+
+`allocation_state` có ba giá trị thống nhất cho HTTP và CLI:
+
+| Giá trị | Ý nghĩa | `available` |
+| --- | --- | --- |
+| NEVER_ASSIGNED | Không có assignment history | true nếu ACTIVE và chưa hết hạn |
+| CURRENTLY_ASSIGNED | Có active assignment | false |
+| PREVIOUSLY_ASSIGNED | Có history nhưng không có active assignment | false; sole historical Customer vẫn có thể assign lại |
+
+`ever_assigned` cho biết Source đã có history, `history_conflict` cho biết history có nhiều Customer. Các field đều derive từ `source_assignments`, không có allocation state mutable mới. Filter `available=true` chỉ trả Source chưa từng assigned và đủ điều kiện cục bộ. Lịch sử nhiều Customer không được tự sửa/xóa để vượt qua policy; không có account cleanup hoặc reuse override. Error 409 không lộ Customer trước đó. Check history nằm sau Source row lock trong transaction dùng chung của assign/replace/CLI, không nằm riêng ở controller. Source replacement lỗi giữ nguyên assignment cũ và không có success audit.
+
+Migration 005 thêm `admin_users.session_version`, trigger `admin_disable_sessions` và hai function SECURITY DEFINER: `revoke_admin_sessions_on_disable()` và `issue_admin_session(uuid,uuid,text,timestamptz,text,bigint)`. Trigger revoke session trong cùng transaction disable và xử lý cả trusted DB UPDATE; migration cũng revoke session chưa revoked của Admin đang disabled. Session issuance khóa SHARE trên Admin row sau Argon2id, kiểm tra active/role/password hash/version đã verify. Disable giữ row lock xung đột với issuance; version chặn login đã verify trước một vòng disable/re-enable. Các function qualify bảng `public`, search_path chỉ `pg_catalog,pg_temp`, PUBLIC không có EXECUTE. Chỉ restricted Admin role được EXECUTE issuance, không được INSERT session trực tiếp hoặc UPDATE Admin account. Gateway không được EXECUTE issuance/trigger.
+
+Grants cuối chỉ cho Admin đọc Source metadata và Customer key metadata, không SELECT Source `credential`, `nonce`, `auth_tag`, `fingerprint`, `key_version` hoặc `api_keys.key_hash`. INSERT credential/hash vẫn được phép cho import/issuance. Gateway giữ quyền đọc credential cần để forward. Startup Admin kiểm tra cả table/column privileges hiệu lực, quyền function và CREATE trên các user schema; cấu hình thừa quyền bị từ chối.
+
+Hai privilege script chạy transaction và có thể lặp lại: xóa cả table ACL lẫn column ACL của role đích và PUBLIC trên danh sách bảng dự án rồi cấp lại quyền cần thiết. Không sửa memberships/ownership để hợp thức hóa role unsafe; role như vậy bị từ chối. CREATE bất ngờ trong schema khác cũng bị từ chối, không tự đổi schema đó. Script không còn cấp TEMP cho các login không liên quan.
+
+Bước triển khai cần Developer thực hiện sau review: tạm dừng Admin traffic/process cũ, backup/review migration 005 trên môi trường được phép, chạy migration bằng owner, chạy lại **cả hai** grants script rồi khởi động code mới. Không sửa SQL/checksum migrations 001–004. PUBLIC CREATE/TEMP bị thu hồi trên database hiện tại và CREATE trên schema public; các role khác từng dựa vào quyền PUBLIC này có thể cần DBA cấp quyền tường minh sau review. PUBLIC grants trên bảng/function dự án bị thu hồi; không thay quyền schema/bảng không thuộc dự án. Không có lệnh triển khai remote nào được chạy trong Final Patch này.
+
+Bộ regression đổi các fixture từng chuyển Source sang Customer khác thành assertion 409, vẫn giữ kiểm tra rollback, concurrent exclusivity và in-flight attribution. SSE replacement mock hỗ trợ cùng synthetic model; chưa có product-specific replacement authorization. Xem báo cáo Final Patch cuối `IMPLEMENTATION.md` để biết kết quả test và các giới hạn còn lại.

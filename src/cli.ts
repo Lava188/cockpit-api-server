@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { bootstrapAdmin } from './admin/auth.js';
 import 'dotenv/config';
 import { Pool } from 'pg';
 import { ConfigService } from '@nestjs/config';
@@ -18,10 +19,10 @@ async function main() {
   // Provisioning and revocation are administrative operations as well as DDL.
   // Never fall back to Neon runtime credentials for these commands.
   const administrativeUrl = process.env.SOURCE_ADMIN_DATABASE_URL;
-  if (command.startsWith('source-') && !administrativeUrl) throw new Error('Configure source administrative database');
-  const pool = new Pool(command.startsWith('source-') ? databaseOptions(administrativeUrl!, 'SOURCE_ADMIN_DATABASE_URL') : migrationOptions(process.env));
+  if (command?.startsWith('source-') && !administrativeUrl) throw new Error('Configure source administrative database');
+  const pool = new Pool(command?.startsWith('source-') ? databaseOptions(administrativeUrl!, 'SOURCE_ADMIN_DATABASE_URL') : migrationOptions(process.env));
   try {
-    if (command.startsWith('source-')) {
+    if (command?.startsWith('source-')) {
       const admin = new SourceAdminService(pool, new SourceCredentials(), new UpstreamPolicy());
       const args = process.argv.slice(3);
       let result: unknown;
@@ -45,6 +46,13 @@ async function main() {
         default: throw new Error('Unsupported command');
       }
       console.log(JSON.stringify(result)); return;
+    }
+    if (command === 'admin-bootstrap') {
+      if (process.argv.length !== 4 || process.stdin.isTTY) throw new Error('Supply login as argument and password through stdin');
+      let raw='';
+      for await (const chunk of process.stdin) { raw+=chunk; if (Buffer.byteLength(raw)>1026) throw new Error('Password input too large'); }
+      console.log(JSON.stringify(await bootstrapAdmin(pool,argument,raw.replace(/\r?\n$/, ''))));
+      return;
     }
     if (command === 'migrate') { await migrate(pool); console.log('Migrations applied'); return; }
     if (command === 'bootstrap') {

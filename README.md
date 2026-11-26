@@ -2,7 +2,15 @@
 
 Standalone NestJS 12.5 / TypeScript service for Node.js 24. The existing `D:\cockpit-api-poc` is untouched. A provider adapter uses native `fetch` and a configured base URL; no provider-specific credentials belong in business modules.
 
-For the commercial access boundary and local setup for the catalog and Credit foundation, see [Task 1.3](#task-13--product-catalog-entitlements-and-credit).
+## Task 1.5.1 — Current maintenance checkpoint
+
+New AI execution and model discovery are temporarily unavailable. Valid TNS API keys receive a generic HTTP 503 from `POST /v1/responses` (JSON and SSE) and `GET /v1/models`. Authentication, per-Customer abuse limits and body-size bounds still apply. These requests create no new Usage, reservations or debits and send no upstream POST.
+
+Admin historical inspection remains available, including Entitlement detail, Ledger, Usage and billing reconciliation GET routes. Admin POST routes for tariff creation, Plan Version publication, Entitlement grants and activation, Credit adjustments and billing resolution return 503 after authentication. Retiring an existing Plan Version, revoking access, configuring catalog metadata and managing Source inventory remain available. `live_gateway_policy_enforced` is `false` during maintenance. No Subscription Authorization or Source-to-Entitlement allocation is active.
+
+Apply both revised grants scripts after migration 010 in an isolated environment. Existing live Task 1.4 processes and workers must be stopped before any authorized future transition. The new app rejects old role privileges at startup. `gateway_runtime` can authenticate and read Customer-scoped history. `source_admin` retains historical reads and non-financial inventory/access controls. Neither role can run legacy admission, settlement, recovery or reconciliation. `billing-recover` is unavailable and no financial worker starts.
+
+Existing HELD reservations, charges, evidence and resolutions remain in place. Any persistent environment requires a separately approved plan for unresolved records before deployment. The six `BILLING_*` settings are historical and have no effect on maintenance. The Task 1.3/1.4 sections below describe historical milestones.
 
 ## Current local setup (PowerShell)
 
@@ -70,25 +78,22 @@ Moving to a new Neon database does **not** copy data from local PostgreSQL. If l
 | Method | Route | Authentication | Behavior |
 | --- | --- | --- | --- |
 | GET | `/health` | Public | Process liveness, no dependency details |
-| GET | `/v1/models` | Bearer client key | Upstream model catalog |
-| POST | `/v1/responses` | Bearer client key | Responses JSON or incremental SSE |
+| GET | `/v1/models` | Bearer client key | HTTP 503 during maintenance |
+| POST | `/v1/responses` | Bearer client key | HTTP 503 during maintenance, no upstream call |
 | GET | `/api/usage?limit=50&offset=0` | Bearer client key | This client's records, limit 1–100, offset 0–100000 |
 
-Set the SDK base URL to `http://127.0.0.1:3000/v1` and its API key to an issued gateway key. Only models in the comma-separated `ALLOWED_MODELS` request allowlist may be called, even if the provider catalog lists more. Other endpoints return 404. Callers cannot override the upstream URL or forwarded authentication headers. CORS is disabled.
-
-Example with a gateway key supplied securely in the current process:
+Use an issued Gateway key for historical Usage access. CORS is disabled.
 
 ```powershell
 $headers = @{ Authorization = "Bearer $env:GATEWAY_CLIENT_KEY" }
-Invoke-RestMethod http://127.0.0.1:3000/v1/models -Headers $headers
-$body = @{ model = 'gpt-6.1-sol'; input = 'Say hello'; stream = $false } | ConvertTo-Json
-Invoke-RestMethod http://127.0.0.1:3000/v1/responses -Method Post -Headers $headers -ContentType application/json -Body $body
 Invoke-RestMethod 'http://127.0.0.1:3000/api/usage?limit=10' -Headers $headers
 ```
 
-Use an SSE-capable SDK and `stream: true` for streams. Successful events retain order and payloads. At most one bounded event is held for parsing/redaction (2 MiB maximum); the full stream is never buffered. Backpressure pauses upstream reads. Completed events supply usage. Provider error/incomplete event details are replaced with generic errors. The configured upstream secret is redacted from JSON and SSE; provider response headers are never forwarded. The deadline includes streaming and body consumption. Disconnects abort fetch. There are no automatic POST retries, including at the example proxy.
+The retained JSON/SSE transport supports bounded frame parsing, backpressure, cancellation, credential redaction and no automatic POST retries. It is isolated from HTTP execution during maintenance.
 
-## Usage and failures
+## Usage and failures (historical live workflow)
+
+The following describes records created before maintenance. The current Gateway only serves authenticated historical Usage reads.
 
 Each authenticated, validated, non-throttled gateway call gets an internal `X-Request-Id` and a durable `started` row before contacting upstream. Rejected authentication, validation and throttling do not contact upstream or create usage rows. Records contain client/key IDs, endpoint, requested model, state, HTTP status, nullable token counts, duration and timestamps. No prompts, responses, credentials, reasoning payloads or provider headers are saved.
 
@@ -101,14 +106,12 @@ Crashes or final persistence failures can leave `started` rows with unknown coun
 | Variable | Meaning |
 | --- | --- |
 | `HOST` / `PORT` | Default `127.0.0.1:3000` for initial use |
-| `UPSTREAM_BASE_URL` | Fixed API base including `/v1`; remote origins require HTTPS; URL credentials/query/fragment rejected |
-| `UPSTREAM_API_KEY` | Credential used only by provider adapter |
+| `UPSTREAM_BASE_URL` / `UPSTREAM_API_KEY` | Optional legacy fixture settings. Source administration uses the trusted endpoint policy and encrypted per-Source credentials. |
 | `DATABASE_URL` | Runtime PostgreSQL connection string; use Neon pooled endpoint; verified TLS enforced for Neon |
 | `DATABASE_DIRECT_URL` | Privileged unpooled URL for migrations/bootstrap/revoke; local `.env.admin` or protected admin-only process environment; never in the application service |
 | `API_KEY_HASH_SECRET` | High-entropy secret of at least 32 characters, used for HMAC-SHA256 hashes |
-| `ALLOWED_MODELS` | Required comma-separated request allowlist |
-| `REQUEST_TIMEOUT_MS` | Total upstream deadline, default 120000 |
-| `RATE_LIMIT_RPM` | Shared per-client starts/minute, default 60 |
+| `ALLOWED_MODELS` / `REQUEST_TIMEOUT_MS` | Retained legacy/test configuration. Maintenance does not dispatch upstream. |
+| `RATE_LIMIT_RPM` | Shared per-Customer abuse guard on authenticated Gateway routes, default 60 |
 | `BODY_LIMIT_BYTES` | JSON body maximum, default 1048576; upstream JSON limit is 16 MiB |
 
 Keys have 256 bits of secure random entropy and only keyed hashes are stored. Single-instance rate limits use `@nestjs/throttler` in-memory storage and reset on restart. Multiple instances require shared storage such as Redis and coordinated connection/concurrency limits. Add edge abuse limits for unauthenticated requests before public exposure. The MVP limits request starts, not simultaneous streams or token spend.
@@ -123,9 +126,11 @@ npm run test:integration
 
 Tests use mock upstreams and isolated real PostgreSQL clusters in `.test-data`. The `embedded-postgres` dev dependency supplies binaries; Windows uses `pg_ctl` to drop an administrator token, and Linux should run as a regular user. The helper automatically hydrates required binary links. No global service or OS user is installed. Test passwords are random and clusters are removed after success. Interrupted tests can leave directories; stop the corresponding test cluster before removal. Allow sufficient disk space.
 
-Coverage includes valid/missing/invalid/revoked/expired/inactive keys, JSON and ordered incremental SSE, split UTF-8/CRLF, completed/incomplete usage, client isolation, disconnects, timeouts, safe upstream errors without retries, secret/log checks, input limits, shared client rate limits, and app/database restarts. See `IMPLEMENTATION.md` for verified checkpoints. Real provider smoke tests are optional and must remain small; never load test the local provider.
+`npm test` runs the active maintenance contract and compatible unchanged baseline tests. `npm run test:integration` selects maintenance integration tests. `scripts/test-maintenance.cjs` lists historical and mixed contract files, whose original names and assertions run against the isolated Task 1.4 snapshot at `2ffea73ff30c070d3c71f3d4241983a9ea150fca`. See `IMPLEMENTATION.md` for both actual results. The old remote smoke aliases were removed from this checkout.
 
 ### Real end-to-end verification (Task 0.2)
+
+> Historical evidence. The following commands belong to the old checkpoint and are inactive in Task 1.5.1.
 
 ```powershell
 npm run test:e2e:real
@@ -143,7 +148,7 @@ Task 0.2.6 baseline, 2026-11-16 (Asia/Saigon): the development runtime uses a se
 
 ## Deployment
 
-Compose starts only PostgreSQL, bound to localhost with a named volume. Avoid `docker compose down -v` when retaining data. Encrypt database backups and verify restores. Run migrations as a trusted schema owner; give runtime a least-privilege role with SELECT on clients/keys/schema_migrations and SELECT/INSERT/UPDATE on usage, without schema mutation rights.
+Compose starts only PostgreSQL, bound to localhost with a named volume. Avoid `docker compose down -v` when retaining data. Use both current grants scripts as the trusted schema owner. Runtime roles have read-only access to historical usage and cannot write request or financial records.
 
 ```powershell
 docker build -t ai-api-gateway:local .
@@ -157,7 +162,9 @@ For Oracle private staging use Tailscale Serve only after reviewing the complete
 
 No VPS deployment is performed. Real deployment requires access details and explicit approval.
 
-### Windows development checklist
+### Windows development checklist (historical Task 1.4 workflow)
+
+> Use the current local setup and maintenance tests above. The following records the previous checklist.
 
 1. Work only in `D:\cockpit-api-server`; do not overwrite or copy secrets from `D:\cockpit-api-poc`. Use Node.js 24 and `npm ci` with the checked-in lockfile.
 2. Confirm `.env` has the restricted pooled Neon runtime URL, verified TLS, the existing hash secret, and Cockpit's local `/v1` base URL. Put the unpooled privileged URL for the same branch/database only in `.env.admin` on trusted Windows. Keep Cockpit and NestJS bound to loopback. Keep both files out of Git, Docker contexts, transcripts and backups unless encrypted. Inspect their ACLs locally and restrict access to the developer/service account and required administrators.
@@ -166,7 +173,9 @@ No VPS deployment is performed. Real deployment requires access details and expl
 5. For `EADDRINUSE`, inspect `Get-NetTCPConnection -LocalPort 3000 -State Listen` and its owning process. Stop a known previous gateway from its terminal with Ctrl+C, or use `$env:PORT='3001'` for a separate development instance. Do not terminate an unidentified process.
 6. Keep the sanitized real-E2E evidence. Test credentials created by the runner are revoked after verification; provision an intentional client separately for interactive use and deliver its one-time bootstrap key securely. Never use `Tee-Object` or transcript logging around bootstrap.
 
-### Private Linux VPS staging
+### Private Linux VPS staging (historical workflow)
+
+> The linked staging runbook records prior deployment and provider probes. Maintenance uses the current local probe below. No staging run was performed for this task.
 
 Follow [deploy/STAGING.md](deploy/STAGING.md) for the exact PowerShell/Ubuntu commands and security gates. Checkpoint A was completed by the operator on Ubuntu ARM64; this kit makes no remote changes. The runtime-only installer never migrates and needs no admin URL. It verifies immutable release contents, installs production dependencies natively, seals files as root, and runs Neon preflight before systemd startup. A separate loopback-only mock service provides JSON/incremental SSE with deterministic usage. First smoke uses an SSH tunnel, then private Tailscale Serve after policy review. No public ports or Funnel are authorized. Backup restoration and remote security checks remain open gates.
 
@@ -174,11 +183,11 @@ Local preparation results, including the intermittent pre-existing disconnect te
 
 ```powershell
 npm run mock:staging
-# Separate terminal, with a protected client-only env file and an unused state filename:
-# node --env-file=PROTECTED_CLIENT_ENV scripts/staging-smoke.cjs http://127.0.0.1:3000 before .test-data/mock-state.json
+# With a protected client-only env file:
+# node --env-file=PROTECTED_CLIENT_ENV scripts/staging-smoke.cjs http://127.0.0.1:3000
 ```
 
-The standalone mock needs no real provider credential and makes no outbound requests. `scripts/staging-smoke.cjs` uses only a client key, never database/admin credentials; its `after` phase verifies retained usage after an operator restart. Do not run cloud load/failure tests against Cockpit.
+The standalone mock uses synthetic credentials. The current smoke checks liveness, key authentication, unavailable model discovery and the historical Usage read. It sends no execution request.
 
 
 ## Task 1.1 manual source inventory
@@ -557,6 +566,8 @@ Coverage mutations take the coverage advisory lock before conflicting rows. HTTP
 
 
 ## Task 1.4 — Mandatory Gateway Billing
+
+> Historical milestone. The live behavior and financial procedures below are disabled in Task 1.5.1.
 
 Every new `POST /v1/responses` requires an eligible, activated Customer Entitlement, key policy permission, immutable Plan Version model right/tariff, sufficient available Credit, an explicit model mapping, and an eligible dedicated assigned Source allowed by current transport policy. There is no legacy execution fallback. Health and administrative authentication retain their existing behavior. Historical requests remain `LEGACY_UNBILLED` without fabricated reservations or debits.
 

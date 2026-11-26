@@ -26,12 +26,11 @@ export function validateConfig(env: Record<string, unknown>) {
     })) throw new Error('ADMIN_TRUST_PROXY must contain explicit proxy IPs or nonzero CIDRs');
   }
   if (env.ALLOWED_MODELS !== undefined && !(env.ALLOWED_MODELS as string).split(',').every(m => /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(m.trim()))) throw new Error('Invalid ALLOWED_MODELS');
-  for (const [key, fallback, min, max] of [ ['BILLING_DEFAULT_OUTPUT_TOKENS',1024,1,1000000], ['BILLING_MAX_OUTPUT_TOKENS',8192,1,1000000], ['BILLING_MAX_INPUT_ESTIMATE',100000,1,1000000], ['BILLING_SAFETY_MARGIN_BPS',1000,0,10000], ['BILLING_RECOVERY_INTERVAL_MS',30000,1000,3600000], ['BILLING_RECOVERY_BATCH',25,1,100], ['PORT', 3000, 0, 65535], ['REQUEST_TIMEOUT_MS', 120000, 10, 3600000], ['RATE_LIMIT_RPM', 60, 1, 100000], ['BODY_LIMIT_BYTES', 1048576, 1024, 10485760], ['ADMIN_SESSION_TTL_SECONDS', 28800, 60, 604800], ['ADMIN_LOGIN_LIMIT', 10, 1, 100] ] as const) {
+  for (const [key, fallback, min, max] of [ ['PORT', 3000, 0, 65535], ['REQUEST_TIMEOUT_MS', 120000, 10, 3600000], ['RATE_LIMIT_RPM', 60, 1, 100000], ['BODY_LIMIT_BYTES', 1048576, 1024, 10485760], ['ADMIN_SESSION_TTL_SECONDS', 28800, 60, 604800], ['ADMIN_LOGIN_LIMIT', 10, 1, 100] ] as const) {
     const n = Number(env[key] ?? fallback);
     if (!Number.isInteger(n) || n < min || n > max) throw new Error(`Invalid ${key}`);
     value[key] = n;
   }
-  if(Number(value.BILLING_DEFAULT_OUTPUT_TOKENS)>Number(value.BILLING_MAX_OUTPUT_TOKENS)) throw new Error('Invalid billing output defaults');
   value.HOST = env.HOST ?? '127.0.0.1';
   return value;
 }

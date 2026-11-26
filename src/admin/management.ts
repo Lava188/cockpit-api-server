@@ -11,7 +11,7 @@ import { SourceCredentials } from '../sources/credentials.js';
 import { UpstreamPolicy } from '../sources/upstream-policy.js';
 import * as v from './validation.js';
 const customerColumns='id,name,active,created_at,updated_at';
-const keyColumns='id,client_id,label,active,expires_at,revoked_at,created_at,policy_type,preferred_entitlement_id,auto_switch,true AS live_gateway_policy_enforced';
+const keyColumns='id,client_id,label,active,expires_at,revoked_at,created_at,policy_type,preferred_entitlement_id,auto_switch,false AS live_gateway_policy_enforced';
 const sourceColumns=`s.id,s.name,s.provider,s.base_url,s.source_type,s.assignment_mode,s.supported_models,s.status,s.expires_at,s.created_at,s.updated_at,
   a.id AS assignment_id,a.client_id AS customer_id,c.name AS customer_name,
   ${inventoryState()}`;
@@ -80,7 +80,7 @@ export class AdminManagement {
     return this.mutate(admin,'api_key.issue','api_key',async c=>{
       await this.customer(c,id,true);const key=await this.keys.create(c,id,expires);
       await c.query('UPDATE public.api_keys SET label=$2 WHERE id=$1',[key.id,label]);
-      return {id:key.id,result:{id:key.id,customerId:id,apiKey:key.raw,label,expiresAt:expires,policy_type:'UNIVERSAL',preferred_entitlement_id:null,auto_switch:true,live_gateway_policy_enforced:true},metadata:{customerId:id}};
+      return {id:key.id,result:{id:key.id,customerId:id,apiKey:key.raw,label,expiresAt:expires,policy_type:'UNIVERSAL',preferred_entitlement_id:null,auto_switch:true,live_gateway_policy_enforced:false},metadata:{customerId:id}};
     });
   }
   async listKeys(id:string,query:unknown) {

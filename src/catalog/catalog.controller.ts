@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
 import { AdminGuard, AdminTransportGuard, type AdminRequest } from '../admin/auth.js';
 import { CatalogManagement } from './catalog.js';
 import { EntitlementManagement } from './entitlements.js';
@@ -59,9 +59,7 @@ export class CatalogController {
   }
 
   @Post('products/:productId/models/:modelId/tariffs')
-  createTariff(@Req() request: AdminRequest, @Param('productId') productId: string, @Param('modelId') modelId: string, @Body() body: unknown) {
-    return this.catalog.createTariff(request.admin.id, productId, modelId, body);
-  }
+  createTariff(): never { throw new ServiceUnavailableException(); }
 
   @Get('products/:productId/models/:modelId/tariffs')
   listTariffs(@Param('productId') productId: string, @Param('modelId') modelId: string, @Query() query: unknown) {
@@ -89,9 +87,7 @@ export class CatalogController {
   }
 
   @Post('plans/:planId/versions')
-  publishVersion(@Req() request: AdminRequest, @Param('planId') planId: string, @Body() body: unknown) {
-    return this.catalog.publishVersion(request.admin.id, planId, body);
-  }
+  publishVersion(): never { throw new ServiceUnavailableException(); }
 
   @Get('plans/:planId/versions')
   listVersions(@Param('planId') planId: string, @Query() query: unknown) {
@@ -109,9 +105,7 @@ export class CatalogController {
   }
 
   @Post('customers/:customerId/entitlements')
-  grant(@Req() request: AdminRequest, @Param('customerId') customerId: string, @Body() body: unknown) {
-    return this.entitlements.grant(request.admin.id, customerId, body);
-  }
+  grant(): never { throw new ServiceUnavailableException(); }
 
   @Get('customers/:customerId/entitlements')
   list(@Param('customerId') customerId: string, @Query() query: unknown) {
@@ -124,9 +118,7 @@ export class CatalogController {
   }
 
   @Post('customers/:customerId/entitlements/:entitlementId/activate')
-  activate(@Req() request: AdminRequest, @Param('customerId') customerId: string, @Param('entitlementId') entitlementId: string, @Body() body: unknown) {
-    return this.entitlements.activate(request.admin.id, customerId, entitlementId, body);
-  }
+  activate(): never { throw new ServiceUnavailableException(); }
 
   @Post('customers/:customerId/entitlements/:entitlementId/revoke')
   revoke(@Req() request: AdminRequest, @Param('customerId') customerId: string, @Param('entitlementId') entitlementId: string, @Body() body: unknown) {
@@ -139,9 +131,7 @@ export class CatalogController {
   }
 
   @Post('customers/:customerId/entitlements/:entitlementId/adjustments')
-  adjust(@Req() request: AdminRequest, @Param('customerId') customerId: string, @Param('entitlementId') entitlementId: string, @Body() body: unknown) {
-    return this.entitlements.adjust(request.admin.id, customerId, entitlementId, body);
-  }
+  adjust(): never { throw new ServiceUnavailableException(); }
 
   @Patch('customers/:customerId/api-keys/:apiKeyId/policy')
   updatePolicy(@Req() request: AdminRequest, @Param('customerId') customerId: string, @Param('apiKeyId') apiKeyId: string, @Body() body: unknown) {

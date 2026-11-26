@@ -1,4 +1,4 @@
--- Apply as the trusted migration owner after migration 010. Standalone and repeatable.
+-- Apply as the database owner after migration 010, with old applications and workers stopped.
 BEGIN;
 
 DO $$
@@ -68,31 +68,11 @@ REVOKE ALL ON FUNCTION
 FROM gateway_runtime,PUBLIC;
 
 GRANT SELECT(id,active) ON public.clients TO gateway_runtime;
-GRANT SELECT(id,client_id,key_hash,active,expires_at,revoked_at,policy_type,preferred_entitlement_id,auto_switch) ON public.api_keys TO gateway_runtime;
-GRANT SELECT ON public.sources TO gateway_runtime;
-GRANT SELECT ON public.source_assignments TO gateway_runtime;
-GRANT SELECT ON public.api_requests TO gateway_runtime;
+GRANT SELECT(id,client_id,key_hash,active,expires_at,revoked_at) ON public.api_keys TO gateway_runtime;
+GRANT SELECT(id,client_id,api_key_id,endpoint,requested_model,status,http_status,input_tokens,output_tokens,total_tokens,duration_ms,created_at,completed_at,billing_status) ON public.api_requests TO gateway_runtime;
 GRANT SELECT(version) ON public.schema_migrations TO gateway_runtime;
 
-
-GRANT SELECT(request_id,execution_id,execution_deadline,source_id,assignment_id,public_model_id,upstream_model_id,charged_units) ON public.request_billing TO gateway_runtime;
-GRANT EXECUTE ON FUNCTION public.billing_admit(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,integer,uuid,integer,text[]) TO gateway_runtime;
-GRANT EXECUTE ON FUNCTION public.billing_claim(uuid,uuid) TO gateway_runtime;
-GRANT EXECUTE ON FUNCTION public.billing_observe(uuid,uuid,text,bigint,bigint,text) TO gateway_runtime;
-GRANT EXECUTE ON FUNCTION public.billing_finish(uuid,text,integer,integer,text) TO gateway_runtime;
-GRANT EXECUTE ON FUNCTION public.billing_recover(integer) TO gateway_runtime;
-
-GRANT SELECT ON public.products TO gateway_runtime;
-GRANT SELECT ON public.product_models TO gateway_runtime;
-GRANT SELECT ON public.source_model_mappings TO gateway_runtime;
-GRANT SELECT ON public.plan_version_models TO gateway_runtime;
-GRANT SELECT ON public.model_tariffs TO gateway_runtime;
-GRANT SELECT ON public.entitlements TO gateway_runtime;
-GRANT SELECT ON public.catalog_source_coverage TO gateway_runtime;
-GRANT EXECUTE ON FUNCTION public.catalog_eligible_sources(uuid,timestamptz,text[]) TO gateway_runtime;
-GRANT EXECUTE ON FUNCTION public.billing_observe_batch(uuid,uuid,text,bigint[],bigint[],text,boolean) TO gateway_runtime;
-
-GRANT EXECUTE ON FUNCTION public.billing_complete_evidence(uuid,uuid) TO gateway_runtime;
+GRANT SELECT(request_id,charged_units) ON public.request_billing TO gateway_runtime;
 
 -- Assert effective privileges, including grants that another grantor could leave behind.
 DO $$
@@ -104,19 +84,10 @@ BEGIN
 
   IF EXISTS(WITH allowed(relation,operation,columns) AS (VALUES
       ('clients','SELECT',ARRAY['id','active']::text[]),
-      ('api_keys','SELECT',ARRAY['id','client_id','key_hash','active','expires_at','revoked_at','policy_type','preferred_entitlement_id','auto_switch']::text[]),
-      ('sources','SELECT',NULL::text[]),
-      ('products','SELECT',NULL::text[]),
-      ('product_models','SELECT',NULL::text[]),
-      ('source_model_mappings','SELECT',NULL::text[]),
-      ('plan_version_models','SELECT',NULL::text[]),
-      ('model_tariffs','SELECT',NULL::text[]),
-      ('entitlements','SELECT',NULL::text[]),
-      ('catalog_source_coverage','SELECT',NULL::text[]),
+      ('api_keys','SELECT',ARRAY['id','client_id','key_hash','active','expires_at','revoked_at']::text[]),
 
-      ('source_assignments','SELECT',NULL::text[]),
-      ('api_requests','SELECT',NULL::text[]),
-      ('request_billing','SELECT',ARRAY['request_id','execution_id','execution_deadline','source_id','assignment_id','public_model_id','upstream_model_id','charged_units']::text[]),
+      ('api_requests','SELECT',ARRAY['id','client_id','api_key_id','endpoint','requested_model','status','http_status','input_tokens','output_tokens','total_tokens','duration_ms','created_at','completed_at','billing_status']::text[]),
+      ('request_billing','SELECT',ARRAY['request_id','charged_units']::text[]),
 
       ('schema_migrations','SELECT',ARRAY['version']::text[]))
     SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
@@ -137,17 +108,17 @@ BEGIN
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
       WHERE n.nspname='public' AND CASE WHEN c.relkind='S' THEN has_sequence_privilege('gateway_runtime',c.oid,'SELECT,USAGE,UPDATE') ELSE false END)
     OR EXISTS(WITH expected(signature,allowed,definer) AS (VALUES
-      ('public.billing_complete_evidence(uuid,uuid)',true,true),
-      ('public.billing_observe_batch(uuid,uuid,text,bigint[],bigint[],text,boolean)',true,true),
+      ('public.billing_complete_evidence(uuid,uuid)',false,true),
+      ('public.billing_observe_batch(uuid,uuid,text,bigint[],bigint[],text,boolean)',false,true),
       ('public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint,bigint,boolean)',false,true),
 
       ('public.billing_guard_attribution()',false,false),
       ('public.billing_guard_exception()',false,false),
-      ('public.billing_admit(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,integer,uuid,integer,text[])',true,true),
-      ('public.billing_claim(uuid,uuid)',true,true),
-      ('public.billing_observe(uuid,uuid,text,bigint,bigint,text)',true,true),
-      ('public.billing_finish(uuid,text,integer,integer,text)',true,true),
-      ('public.billing_recover(integer)',true,true),
+      ('public.billing_admit(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,integer,uuid,integer,text[])',false,true),
+      ('public.billing_claim(uuid,uuid)',false,true),
+      ('public.billing_observe(uuid,uuid,text,bigint,bigint,text)',false,true),
+      ('public.billing_finish(uuid,text,integer,integer,text)',false,true),
+      ('public.billing_recover(integer)',false,true),
       ('public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint)',false,true),
 
       ('public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid)',false,true),
@@ -158,7 +129,7 @@ BEGIN
       ('public.catalog_guard_plan_right()',false,false),
       ('public.catalog_guard_reservation()',false,false),
       ('public.catalog_number_ledger_entry()',false,false),
-      ('public.catalog_eligible_sources(uuid,timestamptz,text[])',true,false),
+      ('public.catalog_eligible_sources(uuid,timestamptz,text[])',false,false),
       ('public.catalog_covered_models(uuid,timestamptz,text[])',false,false),
       ('public.catalog_set_mapping(uuid,uuid,text,boolean,boolean,text[])',false,true),
       ('public.catalog_publish_plan(uuid,bigint,integer,bigint,text,uuid[],uuid[])',false,true),

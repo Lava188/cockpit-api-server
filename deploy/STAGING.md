@@ -1,5 +1,7 @@
 # Task 0.2.6.4 — Oracle ARM64 private staging
 
+> Historical runbook. Task 1.5.1 freezes live AI execution and financial recovery. The old live smoke commands and remote test aliases below apply to their original checkpoint. The current repository uses the isolated local maintenance setup in [README.md](../README.md#task-151--current-maintenance-checkpoint).
+
 This kit is prepared locally. No agent command in this checkpoint installs software,
 transfers files, starts services, changes policies, or changes infrastructure remotely.
 Every mutating command below is for a later, explicitly operator-approved installation.

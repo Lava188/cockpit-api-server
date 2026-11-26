@@ -1,6 +1,6 @@
-import { Body, Controller, Get, Injectable, NotFoundException, ConflictException, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Controller, Get, Injectable, NotFoundException, ConflictException, Param, Post, Query, ServiceUnavailableException, UseGuards } from '@nestjs/common';
 import { AdminDatabase } from '../admin/database.js';
-import { AdminGuard, AdminTransportGuard, type AdminRequest } from '../admin/auth.js';
+import { AdminGuard, AdminTransportGuard } from '../admin/auth.js';
 import * as v from '../admin/validation.js';
 import { exactInteger } from '../catalog/credit.js';
 @Injectable()
@@ -40,5 +40,5 @@ export class BillingController {
  constructor(private readonly billing:BillingManagement) {}
  @Get() list(@Query() q:unknown) {return this.billing.list(q);}
  @Get(':requestId') detail(@Param('requestId') id:string) {return this.billing.detail(id);}
- @Post(':requestId/resolve') resolve(@Req() r:AdminRequest,@Param('requestId') id:string,@Body() b:unknown) {return this.billing.resolve(r.admin.id,id,b);}
+ @Post(':requestId/resolve') resolve(): never { throw new ServiceUnavailableException(); }
 }

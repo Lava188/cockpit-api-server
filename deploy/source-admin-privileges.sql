@@ -1,4 +1,4 @@
--- Apply as the trusted migration owner after migration 010. Standalone and repeatable.
+-- Apply as the database owner after migration 010, with old applications and workers stopped.
 BEGIN;
 
 DO $$
@@ -97,7 +97,6 @@ GRANT INSERT(product_id,code,name) ON public.plans TO source_admin;
 GRANT UPDATE(name,status,updated_at) ON public.plans TO source_admin;
 GRANT SELECT ON public.plan_versions TO source_admin;
 GRANT SELECT ON public.model_tariffs TO source_admin;
-GRANT INSERT(product_model_id,version,input_rate_units,output_rate_units) ON public.model_tariffs TO source_admin;
 GRANT SELECT ON public.plan_version_models TO source_admin;
 GRANT SELECT ON public.entitlements TO source_admin;
 GRANT SELECT ON public.credit_ledger TO source_admin;
@@ -106,19 +105,12 @@ GRANT EXECUTE ON FUNCTION public.issue_admin_session(uuid,uuid,text,timestamptz,
 GRANT EXECUTE ON FUNCTION public.catalog_eligible_sources(uuid,timestamptz,text[]) TO source_admin;
 GRANT EXECUTE ON FUNCTION public.catalog_covered_models(uuid,timestamptz,text[]) TO source_admin;
 GRANT EXECUTE ON FUNCTION public.catalog_set_mapping(uuid,uuid,text,boolean,boolean,text[]) TO source_admin;
-GRANT EXECUTE ON FUNCTION public.catalog_publish_plan(uuid,bigint,integer,bigint,text,uuid[],uuid[]) TO source_admin;
 GRANT EXECUTE ON FUNCTION public.catalog_retire_version(uuid,uuid) TO source_admin;
-GRANT EXECUTE ON FUNCTION public.catalog_activate(uuid,uuid,uuid,text[]) TO source_admin;
-GRANT EXECUTE ON FUNCTION public.catalog_grant(uuid,uuid,text,text,boolean,uuid,text[]) TO source_admin;
 GRANT EXECUTE ON FUNCTION public.catalog_revoke(uuid,uuid,text,uuid) TO source_admin;
-GRANT EXECUTE ON FUNCTION public.catalog_adjust(uuid,uuid,text,bigint,text,uuid) TO source_admin;
 
 GRANT SELECT ON public.request_billing TO source_admin;
 GRANT SELECT ON public.billing_evidence TO source_admin;
 GRANT SELECT ON public.billing_resolutions TO source_admin;
-GRANT EXECUTE ON FUNCTION public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint) TO source_admin;
-
-GRANT EXECUTE ON FUNCTION public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint,bigint,boolean) TO source_admin;
 
 -- Assert effective privileges, including grants that another grantor could leave behind.
 DO $$
@@ -163,7 +155,6 @@ BEGIN
       ('plans','UPDATE',ARRAY['name','status','updated_at']::text[]),
       ('plan_versions','SELECT',NULL::text[]),
       ('model_tariffs','SELECT',NULL::text[]),
-      ('model_tariffs','INSERT',ARRAY['product_model_id','version','input_rate_units','output_rate_units']::text[]),
       ('plan_version_models','SELECT',NULL::text[]),
       ('entitlements','SELECT',NULL::text[]),
       ('credit_ledger','SELECT',NULL::text[]),
@@ -188,7 +179,7 @@ BEGIN
     OR EXISTS(WITH expected(signature,allowed,definer) AS (VALUES
       ('public.billing_complete_evidence(uuid,uuid)',false,true),
       ('public.billing_observe_batch(uuid,uuid,text,bigint[],bigint[],text,boolean)',false,true),
-      ('public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint,bigint,boolean)',true,true),
+      ('public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint,bigint,boolean)',false,true),
 
       ('public.billing_guard_attribution()',false,false),
       ('public.billing_guard_exception()',false,false),
@@ -197,7 +188,7 @@ BEGIN
       ('public.billing_observe(uuid,uuid,text,bigint,bigint,text)',false,true),
       ('public.billing_finish(uuid,text,integer,integer,text)',false,true),
       ('public.billing_recover(integer)',false,true),
-      ('public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint)',true,true),
+      ('public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint)',false,true),
 
       ('public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid)',false,true),
       ('public.issue_admin_session(uuid,uuid,text,timestamptz,text,bigint)',true,true),
@@ -210,13 +201,13 @@ BEGIN
       ('public.catalog_eligible_sources(uuid,timestamptz,text[])',true,false),
       ('public.catalog_covered_models(uuid,timestamptz,text[])',true,false),
       ('public.catalog_set_mapping(uuid,uuid,text,boolean,boolean,text[])',true,true),
-      ('public.catalog_publish_plan(uuid,bigint,integer,bigint,text,uuid[],uuid[])',true,true),
+      ('public.catalog_publish_plan(uuid,bigint,integer,bigint,text,uuid[],uuid[])',false,true),
       ('public.catalog_retire_version(uuid,uuid)',true,true),
       ('public.catalog_audit(uuid,text,uuid,jsonb)',false,false),
-      ('public.catalog_activate(uuid,uuid,uuid,text[])',true,true),
-      ('public.catalog_grant(uuid,uuid,text,text,boolean,uuid,text[])',true,true),
+      ('public.catalog_activate(uuid,uuid,uuid,text[])',false,true),
+      ('public.catalog_grant(uuid,uuid,text,text,boolean,uuid,text[])',false,true),
       ('public.catalog_revoke(uuid,uuid,text,uuid)',true,true),
-      ('public.catalog_adjust(uuid,uuid,text,bigint,text,uuid)',true,true),
+      ('public.catalog_adjust(uuid,uuid,text,bigint,text,uuid)',false,true),
       ('public.catalog_reserve(uuid,text,uuid,uuid,bigint)',false,true),
       ('public.catalog_finish_reservation(text,text,bigint)',false,true))
       SELECT 1 FROM expected e JOIN pg_proc p ON p.oid=e.signature::regprocedure

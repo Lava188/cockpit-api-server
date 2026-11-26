@@ -1490,3 +1490,129 @@ Gửi 10 file delta ở mục7, kèm read-only context sau để đối chiếu 
 - `test/privileges.test.cjs`
 
 Không gửi .env/.env.admin, raw logs chứa content, real credentials, .git, node_modules hoặc build output. Lượt này không tạo lại ZIP vì chỉ yêu cầu correction và report.
+
+# Task 1.5.1 — Legacy Business Logic Audit & Deactivation
+
+## 1. Tổng quan và phạm vi
+
+Checkpoint trung gian an toàn trong phạm vi kiểm thử cục bộ. Gateway tạm thời không phục vụ lượt thực thi AI mới. Task 1.5.1A hoàn tất truy vết và ghi audit trước khi sửa mã. Task 1.5.1B khóa business flow tính Credit ở HTTP, CLI, lifecycle NestJS và quyền database. Độc lập với triển khai Subscription, người review cần xác nhận bản chuyển tiếp trước khi tiếp tục.
+
+## 2. Git checkpoint trước khi sửa
+
+HEAD sạch tại `2ffea73ff30c070d3c71f3d4241983a9ea150fca` với subject thực tế **Gateway Billing Integration**. `git status --short`, `git diff --stat`, `git diff --cached --stat` và `git ls-files --others --exclude-standard` đều rỗng. `git diff --check` thành công. Milestone được xác định theo tài liệu giao việc và migration 010 tại commit thực tế.
+
+## 3. Baseline trước deactivation
+
+Dùng `git archive HEAD` tại `D:/Shop_TNS_Task_1.5.1_Baseline`, ngoài working tree, với junction đến dependencies cục bộ. Snapshot giữ nguyên source và tests. Đã ghi SHA-256 cho `src/` và migrations tại checkpoint. `npm test` nguyên bản đạt **200/200 PASS**, 189 leaf và 11 parent, FAIL 0, CANCEL 0, SKIP 0. Chỉ dùng PostgreSQL loopback và mock tổng hợp.
+
+## 4. Quyết định nghiệp vụ Q1–Q8
+
+| Quyết định | Ranh giới của checkpoint |
+| --- | --- |
+| Q1 | MVP ưu tiên AI Agent API. Kiến trúc chưa mở thêm sản phẩm số. |
+| Q2 | Mỗi lần mua sau này có Source dedicated ở cấp Entitlement. Checkpoint giữ rào ownership cấp Customer hiện tại. |
+| Q3 | Mỗi lần mua có Entitlement độc lập, hỗ trợ thời điểm kích hoạt theo lựa chọn. Checkpoint khóa luồng grant cũ. |
+| Q4 | Giữ nhiều API Key, Universal/Restricted và preference. Việc phát key cho gói mới và thực thi policy thuộc milestone sau. |
+| Q5 | Quota và reset thuộc upstream. Không tự đổi Source do hết quota thông thường và không dùng Credit để điều tiết dịch vụ mới. |
+| Q6 | Thay thế tự động về sau cần lỗi được xác nhận và Source thay thế tương thích. Checkpoint giữ thao tác inventory thủ công. |
+| Q7 | Validity của gói tương lai bắt đầu sau activation có Source tương thích. Không dùng activation cũ tạo GRANT. |
+| Q8 | Giữ thao tác catalog metadata và mapping theo adapter đã hỗ trợ. Thiết kế service tier và adapter mới được hoãn. |
+
+## 5. Dependency audit matrix
+
+| Thành phần | Hành vi hiện tại | Phụ thuộc | Rủi ro khi tắt | Quyết định | Sửa đổi dự kiến | Xác minh |
+| --- | --- | --- | --- | --- | --- | --- |
+| `src/gateway/gateway.module.ts`, `GET /v1/models`, `POST /v1/responses` | Auth và rate guard rồi catalog/financial admission trước Provider | BillingService, Provider, SSE/parser | Bỏ admission rồi forward sẽ cho phép gọi upstream trái quyền và tạo response giả thành công | DEACTIVATE | Authenticated 503 cho cả hai, bỏ DI thực thi và giữ transport để tái sử dụng | HTTP thật, mock đếm POST, request/billing snapshot |
+| `src/billing/billing.ts`, `src/billing/contract.ts`, `src/catalog/selection.ts` | Ước lượng input theo UTF-8, giới hạn output, margin, tính tariff từng ứng viên, lọc Credit trước khi reserve và discover | Entitlement, Plan rights, tariff, API Key policy, Source coverage | Dùng lại trực tiếp sẽ áp commercial caps và lấy số dư thay quyền subscription | ISOLATE | Bỏ wiring live và config billing, giữ code cho đối chiếu lịch sử | Không có Billing/selection bên trong module graph, model discovery 503 |
+| `billing_admit`, `billing_claim` (008/009) | Chốt request + attribution + HELD nguyên tử, claim một lần theo deadline trước POST | FK ownership, lock, dispatch fence, approved URL | Bỏ fence hoặc quay về `admit_request` 003 khiến execution thiếu kiểm soát | ISOLATE | Cấm cả hai role và PUBLIC gọi admission/claim, tiếp tục cấm admission 003 | SQL 42501 và startup từ chối grant thừa |
+| `billing_observe`, `billing_observe_batch`, `billing_complete_evidence`, `billing_finish` (008–010), `GatewayService.forward` | JSON/SSE ghi Usage evidence, seal, debit/release hoặc giữ HELD khi mơ hồ, gắn header/request ID | Metering, exact arithmetic, immutable attribution và execution status | Tự động settle hoặc release làm đổi lịch sử và số dư khi state chưa rõ | ISOLATE | Không gọi từ HTTP, thu EXECUTE, giữ mã và dữ liệu | Không có X-Request-Id/billing header của execution, snapshot tài chính |
+| `BillingService.onModuleInit/recover`, `src/cli.ts billing-recover`, `billing_recover` 008–010 | Timer và CLI xử lý deadline, metadata và hold | Gateway role và environment batch/interval | Worker vẫn có thể đổi HELD hoặc settled sau khi cổng đóng | DEACTIVATE | Bỏ provider/timer khỏi lifecycle, CLI từ chối trước khi tạo pool, thu EXECUTE | NestJS thật không có provider, fixture stale giữ nguyên, CLI lỗi an toàn |
+| `src/billing/admin.ts`, `GET /admin/billing/reconciliation[/…]`, `POST …/resolve`, hai overload `billing_resolve` | Admin đọc evidence hoặc ghi quyết định, Audit, debit/waive/release | Admin auth, request billing, proof/ref và replay | Xử lý dư nợ cũ ngoài kế hoạch, mất lịch sử nếu bỏ read path | KEEP read / DEACTIVATE write | Giữ GET, POST chuẩn 503 sau guard, thu quyền cả hai overload | Admin auth, authorized GET và SQL denial, tài chính giữ nguyên |
+| `src/catalog/catalog.controller.ts`, `src/catalog/catalog.ts`, `model_tariffs`, `catalog_publish_plan` 006 | Tạo tariff; publish bắt buộc Credit dương và model rights có tariff cùng model/Product | Catalog Admin, immutable version/right triggers và FK | Tạo package legacy mới hoặc lách bằng balance/tariff giả | DEACTIVATE | POST tariff/publish trả 503, cấm INSERT tariff và EXECUTE publish | HTTP/SQL denial, không đổi audit/version/tariff |
+| `src/catalog/entitlements.ts`, `catalog_grant/activate/adjust` 006/007 | Grant pending hoặc activate ngay, kích hoạt tạo Ledger và validity, adjustment đổi số dư | Audit rows, plan duration, coverage và ledger lock | Grant mới hoặc đổi balances trường hợp restart/coincidence | DEACTIVATE | Chặn grant, activate, adjust sau Admin guard và thu EXECUTE | Test HTTP, SQL restricted và snapshot ledger |
+| `catalog_retire_version`, `catalog_revoke`, Source disable/end, API Key revoke, metadata/policy PATCH | Kiểm soát trạng thái và quyền truy cập, không ghi sổ Credit | Admin auth, ownership, audit, existing coverage | Bỏ khả năng bảo vệ tài khoản hoặc sửa inventory hợp lệ | KEEP | Giữ chức năng containment, ghi `live_gateway_policy_enforced=false` khi maintenance | Admin và auth regression, không tạo Credit |
+| `GET /api/usage`, Admin usage, ledger, plan/tariff/Entitlement detail | Lịch sử phân trang và scope; `EXHAUSTED`/credit availability là suy diễn của dữ liệu cũ | `api_requests`, `request_billing`, immutable versions, catalog and ledger | Mất khả năng đối soát, dùng nhầm field tài chính làm quyền mới | KEEP | Giữ schema và response đọc, runtime chỉ đọc cột thực dùng theo guard | Hai Customer, gọi GET có/không auth, số dư/entries giữ nguyên |
+| `src/catalog/credit.ts`, `catalog_reserve/finish_reservation`, ledger trigger 007, consistency checks | BigInt, owner-only reserve/settle, invariants và so sánh live attribution | Legacy financial review và test owner | Nới quyền hoặc mất khả năng kiểm chứng sổ | ISOLATE | Không provider công khai, tiếp tục cấm role ứng dụng; giữ SQL và kiểm thử lịch sử | SQL 42501, upgrade tests và migration checksums |
+| `src/admin/privileges.ts`, `deploy/least-privilege.sql`, `deploy/source-admin-privileges.sql`, preflight/verify | Synchronized allowlists, ownership, hardened function, PUBLIC/ACL và grant options | Startup validation cho hai pool | Role cũ vẫn có thể tạo Hold hoặc settlement dù HTTP đang bảo trì | KEEP / DEACTIVATE old grants | Thu quyền billing, giữ quyền Admin metadata và lịch sử, Gateway chỉ auth/usage | Apply scripts hai lần, role cũ fail startup rồi chính xác PASS |
+| `src/provider/*`, `src/sources/*`, `src/gateway/sse.ts`, auth/clients/usage modules, `src/application.ts` | Credential encryption/redaction, URL/DNS/IP/TLS, redirects/deadline, JSON/SSE, cancellation/backpressure, body/rate limits và isolation | Future execution và Admin inventory | Mất security hoặc parser do loại bỏ quá mức | KEEP | Giữ source; không cấp Gateway quyền đọc ciphertext trong checkpoint | Parser/sanitizer, loopback transport, test lịch sử JSON/SSE nguyên vẹn |
+| `src/config.ts`, env examples, `scripts/staging-smoke.cjs`, deployment/README | Billing env và runbook live health/JSON/SSE | Startup config, operator smoke, release | Người vận hành hiểu nhầm sẵn sàng, chạy probe trả tiền | DEACTIVATE old steps | Bỏ sáu setting và alias remote obsolete khỏi workflow hiện hành, smoke chỉ kiểm tra maintenance; tài liệu cũ làm lịch sử | Build/config/local smoke, secret scan, không chạy remote |
+| Migrations `001–010` | 001 clients/keys/usage; 002 sources/assignment/attribution; 003 legacy admission; 004–005 Admin/session; 006 catalog/credit; 007 ledger sequence/policy coverage; 008–010 live billing/evidence/recovery | Startup checks và historical data upgrade | Sửa migration sẽ phá checksum, đổi dữ liệu hoặc mất khả năng kiểm toán | KEEP | Dùng ACL scripts cập nhật, giữ toàn bộ byte; migration 011 không cần | SHA-256 và upgrade suite |
+| Quyền product mới | Schema cũ bắt buộc Credit dương, tariff model rights, Grant Ledger khi active và Source theo Customer | Subscription/Entitlement allocation chưa có | Giả tariff/credit sẽ làm sai quota và shared allowance | REPLACE_LATER | Giữ historical schema và chặn execution đến khi có thiết kế được duyệt | Không bảng/cột subscription và không đường chạy mới |
+
+## 6. Logic đã vô hiệu hóa
+
+Các dependent path được tách trước estimation, package selection, admission, dispatch, evidence, settlement và recovery. Không có env flag để bật lại. Quá trình không thêm Credit giả, tariff giả hoặc fallback unbilled.
+
+## 7. Logic giữ lại
+
+Giữ auth TNS, Admin/session, tenancy, policy metadata, Source encryption và dedicated historical ownership. URL allowlist, DNS/IP pinning, TLS/redirect, parser JSON/SSE, backpressure, cancellation và no-retry được giữ để review và tái sử dụng. Body bounds và rate guard tiếp tục bảo vệ HTTP trong maintenance. Trạng thái `EXHAUSTED` và thông tin Credit vẫn xuất hiện khi đọc lịch sử Entitlement.
+
+## 8. Hành vi Gateway
+
+`POST /v1/responses` (JSON hoặc SSE) và `GET /v1/models` trả 503 chung khi vượt qua các guard và request parser. Credential thiếu/sai vẫn 401, vượt rate limit vẫn 429. Không có model list theo Credit, POST upstream, request ID thực thi, Usage mới, reservation hoặc debit. `/health` và `/api/usage` vẫn hoạt động trong phạm vi được phép.
+
+## 9. HTTP và CLI bị ảnh hưởng
+
+Sáu Admin POST bị khóa sau Admin guard. Tạo tariff, publish Plan Version, grant Entitlement, activate, adjustment và resolve reconciliation. GET lịch sử giữ quyền scope. Retire version, revoke Entitlement/key, catalog metadata, Product/Model và inventory/mapping giữ chức năng kiểm soát. Issuance/listing/policy API biểu thị `live_gateway_policy_enforced=false`. CLI `billing-recover` dừng trước khi mở pool. Migration, bootstrap/revoke và `source-*` không thay hợp đồng.
+
+## 10. Background workers
+
+`BillingService` và `PackageSelectionService` không có trong NestJS provider graph đang chạy. Không có timer recovery hoặc batch tự động. Các hàm recovery, lịch sử triển khai và fixture còn nguyên để đối chiếu sau khi có kế hoạch riêng.
+
+## 11. Database permissions và migration
+
+Áp cả hai grants script với owner sau 010 và khi các tiến trình cũ đã dừng trong lần chuyển đổi được duyệt. `gateway_runtime` chỉ giữ quyền đọc cần cho auth, migration version và lịch sử Usage theo Customer. `source_admin` giữ historical reads, session/access control, catalog metadata, mapping và inventory. Thu cả hai overload resolve, admission/claim/evidence/finalize/recover, publish/grant/activate/adjust và quyền INSERT tariff. `admit_request` cũ vẫn bị cấm. Hai role và PUBLIC không được dùng các hàm trên. Trigger và owner giữ khả năng kiểm toán theo schema cũ. Startup validator và SQL allowlist đồng bộ, không dùng owner connection trong ứng dụng. Quản lý ACL đủ cho phạm vi này nên không thêm migration 011.
+
+## 12. Toàn vẹn lịch sử tài chính
+
+Snapshot đối chiếu toàn bộ rows trong Ledger, reservation, evidence, resolution, attribution, usage, audit, balances, Plan Versions và migration history sau các thao tác bị từ chối. Fixture đại diện cho settled, unresolved, từng waived và stale pre-intent HELD. Deactivation không settle, release, waive hoặc xóa bất kỳ khoản nào. Khi triển khai thực tế, cần phương án riêng cho các nghĩa vụ chưa xử lý. Không kết nối môi trường persistent trong nhiệm vụ.
+
+## 13. Phân loại test hồi quy
+
+- KEEP tại repo hiện hành: billing-migration, billing-readiness-upgrade, billing-review-upgrade (lịch sử migration độc lập), catalog-migration (historical Ledger GET), config, database, gateway-startup, release, sanitize, sse.
+- LEGACY hoặc hỗn hợp LEGACY/KEEP chạy toàn file tại snapshot nguyên bản: admin, admin-final-patch, billing-business, billing-evidence-readiness, billing-review, billing, catalog, final-patch, gateway, integration, mock-upstream, privileges, rate, sources, task13-final-patch. Những file hỗn hợp vẫn chứa assertion KEEP về admin/session, ownership, transport, inventory và rate limit. Chạy nguyên file ở snapshot bảo toàn cả fixture và assertion. Checkpoint hiện hành kiểm tra lại auth, ownership, transport và rate limit qua test transition.
+- TRANSITION: maintenance HTTP, ACL, invariant lịch sử, worker/CLI, loopback transport và checksum được kiểm chứng bằng suite mới.
+- FUTURE: Subscription access, quota upstream, package-specific Source, issuance/switching, auto replacement. Không có test baseline nào giả định tính năng tương lai.
+- `test/billing-worker.cjs` và `test/helpers.cjs` là fixture của baseline. `test/neon-smoke.cjs` và `test/neon-real-e2e.cjs` thuộc verification remote trước đây, ngoài glob baseline, không chạy.
+
+## 14. Transition tests
+
+`test/maintenance.test.cjs` dùng NestJS thật, hai role giới hạn và PostgreSQL cô lập. Bao phủ 503 JSON/SSE/discovery, không forward và không tạo ledger/usage, auth guards và Customer isolation, chặn sáu Admin POST và CLI, thu ACL còn sót qua hai lần apply, giữ snapshot tài chính, DI không có worker, smoke maintenance và rate guard. Test loopback mở transport trực tiếp để kiểm tra SSE và redirect/no second POST. `test/gateway-startup.test.cjs` hiện hành vẫn xác nhận fail-closed khi quyền role sai. Kiểm thử nâng cấp lịch sử chạy qua migration gốc.
+
+## 15. Kết quả xác minh
+
+| Lệnh / kiểm tra | Kết quả |
+| --- | --- |
+| `npm run build` | PASS |
+| `npm test` tại snapshot Task 1.4 | PASS 200/200, 189 leaf và 11 parent |
+| `npm test` tại checkpoint maintenance | PASS 43/43, 41 leaf và 2 parent. 33 mục baseline tương thích và 10 mục transition. |
+| `npm run test:integration` | PASS 10/10 transition, 9 leaf và 1 parent |
+| `npm run check:secrets` | PASS trên 120 file ứng viên |
+| `git diff --check` | PASS, gồm kiểm tra bổ sung file mới chưa tracked |
+| `git status --short`, `git diff --stat`, `git ls-files --others --exclude-standard` | Đã kiểm tra. 19 file tracked sửa và 3 file mới. |
+| SHA-256 migrations 001–010 | PASS, byte-for-byte khớp snapshot. Không có migration 011. |
+
+Các lượt suite cuối đều có FAIL 0, CANCEL 0, SKIP 0. Lượt thử đầu gặp lỗi thứ tự bootstrap fixture và lượt focused kế tiếp dừng do NestJS coi việc lấy provider không đăng ký là lỗi khởi tạo. Đã sửa cách dựng fixture và chuyển assertion sang kiểm tra provider graph. Không bỏ assertion nghiệp vụ. Môi trường local dùng Node 24.22.0, npm 11.19.1, PostgreSQL nhúng 18.6 trên Windows.
+
+## 16. File thay đổi
+
+- Mới gồm `src/gateway/legacy-forwarding.ts`, `scripts/test-maintenance.cjs` và `test/maintenance.test.cjs`.
+- Gateway, billing và Admin gồm `src/gateway/gateway.module.ts`, `src/billing/admin.ts`, `src/catalog/catalog.controller.ts`, `src/catalog/entitlements.ts`, `src/admin/admin.module.ts`, `src/admin/management.ts`, `src/admin/privileges.ts`, `src/cli.ts` và `src/config.ts`.
+- Cấu hình và vận hành gồm `.env.example`, `deploy/runtime.env.example`, `deploy/least-privilege.sql`, `deploy/source-admin-privileges.sql`, `scripts/staging-smoke.cjs`, `scripts/verify-runtime.cjs`, `package.json` và `deploy/STAGING.md`.
+- Tài liệu gồm `README.md` và `IMPLEMENTATION.md`. Không có file bị xóa.
+
+## 17. Logic legacy còn tồn tại
+
+Transport trong `src/gateway/legacy-forwarding.ts` được tách khỏi module phục vụ HTTP. `src/billing/billing.ts`, `contract.ts`, `src/catalog/selection.ts`, exact arithmetic, phần mutation legacy trong service và SQL lịch sử được giữ để review. Methods cũ không có route thực thi và role ứng dụng không có quyền cần để gọi mutation. Tắt alias cloud/real-provider của checkpoint hiện tại, giữ file kiểm thử lịch sử.
+
+## 18. Dependency của Subscription
+
+Milestone tiếp theo cần thiết kế quyền execution và model discovery dựa trên validity và adapter đã xác minh, Source dedicated theo Entitlement và quyền chuyển gói phù hợp với key policy. Cần xử lý ràng buộc schema Plan Version/Tariff/Credit và activation, phân biệt upstream allowance với lỗi thật, và tái sử dụng transport security kèm admission/dispatch fence thích hợp. Các thay đổi này chưa được triển khai.
+
+## 19. Giới hạn và blocker
+
+Sẵn sàng cho independent review về deactivation cục bộ. Gateway tạm ngưng thực thi AI và không có Subscription Authorization. Neon, staging, production, provider thật và deploy installer ở trạng thái NOT VERIFIED. Deployment cần phương án riêng được duyệt cho HELD và các record unresolved. Không commit, push, deploy hoặc bắt đầu Task 1.5.2.
+
+## 20. Hồ sơ review
+
+Gói `Shop_TNS_Task_1.5.1_Legacy_Deactivation_Review.zip` gồm mọi file thay đổi/mới và source, migration, test liên quan. `review/complete.diff` là diff đầy đủ từ checkpoint 1.4. Manifest ghi path, SHA-256, checkpoint và migration checksums. Validation summary chỉ chứa số liệu và trạng thái đã làm sạch. Đối chiếu ACL theo `src/admin/privileges.ts`, hai file `deploy/*-privilege*.sql`, và bằng chứng `test/maintenance.test.cjs` cùng `test/gateway-startup.test.cjs`. Không suy ra reviewer đã chấp nhận.

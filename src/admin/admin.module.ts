@@ -2,7 +2,6 @@ import { BillingController, BillingManagement } from '../billing/admin.js';
 import { CatalogController } from '../catalog/catalog.controller.js';
 import { CatalogManagement } from '../catalog/catalog.js';
 import { EntitlementManagement } from '../catalog/entitlements.js';
-import { PackageSelectionService } from '../catalog/selection.js';
 import { Body, Controller, Get, Module, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiKeysModule } from '../api-keys/api-keys.module.js';
 import { ClientsModule } from '../clients/clients.module.js';
@@ -35,5 +34,5 @@ export class AdminController {
   @Get('customers/:customerId/usage') customerUsage(@Param('customerId') id:string,@Query() q:unknown) { return this.service.usage(q,id); }
   @Get('audit-logs') audit(@Query() q:unknown) { return this.service.audits(q); }
 }
-@Module({imports:[ApiKeysModule,ClientsModule,ProviderModule],providers:[BillingManagement,AdminDatabase,AdminAuthService,AdminGuard,AdminTransportGuard,AdminManagement,CatalogManagement,EntitlementManagement,PackageSelectionService],controllers:[BillingController,AdminAuthController,AdminController,CatalogController]})
+@Module({imports:[ApiKeysModule,ClientsModule,ProviderModule],providers:[BillingManagement,AdminDatabase,AdminAuthService,AdminGuard,AdminTransportGuard,AdminManagement,CatalogManagement,EntitlementManagement],controllers:[BillingController,AdminAuthController,AdminController,CatalogController]})
 export class AdminModule {}

@@ -221,7 +221,7 @@ test('Task 1.3 isolated catalog, entitlement, selection and financial scenario',
       c2=await http('POST','/admin/customers',{name:'C002'});
       k1=await http('POST',customerPath(c1)+'/api-keys',{});
       k2=await http('POST',customerPath(c1)+'/api-keys',{});
-      assert.equal(k1.live_gateway_policy_enforced,false);
+      assert.equal(k1.live_gateway_policy_enforced,true);
       assert.equal(k1.policy_type,'UNIVERSAL');
       await http('GET','/admin/products',undefined,401,k1.apiKey);
       s1=await source('S001',['up-standard','up-advanced']);
@@ -279,7 +279,7 @@ test('Task 1.3 isolated catalog, entitlement, selection and financial scenario',
       await http('GET',entPath(c2,e1)+'/ledger',undefined,404);
     });
 
-    await t.test('selection honors model rights and the policy matrix without affecting live Gateway models',async()=>{
+    await t.test('selection and live discovery enforce model rights and the policy matrix',async()=>{
       assert.equal((await select(k1,m1)).entitlementId,e1.id);
       assert.equal((await select(k1,m2)).entitlementId,e2.id);
       assert.equal((await select(k1,m3)).entitlementId,e3.id);
@@ -295,7 +295,7 @@ test('Task 1.3 isolated catalog, entitlement, selection and financial scenario',
       await http('PATCH',policyPath(c2,k2),restricted,404);
       await assert.rejects(pool.query('UPDATE api_keys SET preferred_entitlement_id=$2 WHERE id=$1',[k2.id,c2e.id]),{code:'23503'});
       const result=await http('PATCH',policyPath(c1,k2),restricted);
-      assert.equal(result.live_gateway_policy_enforced,false);
+      assert.equal(result.live_gateway_policy_enforced,true);
       assert.equal((await select(k2,m1)).entitlementId,e2.id);
       assert.equal((await select(k2,m3)).reason,'NO_ELIGIBLE_PACKAGE');
       const preference={policyType:'UNIVERSAL',preferredEntitlementId:e2.id,autoSwitch:true};
@@ -306,10 +306,10 @@ test('Task 1.3 isolated catalog, entitlement, selection and financial scenario',
       assert.equal((await select(k1,m3)).reason,'NO_ELIGIBLE_PACKAGE');
       const keys=(await http('GET',customerPath(c1)+'/api-keys')).data;
       assert.equal(keys.find(row=>row.id===k1.id).preferred_entitlement_id,e2.id);
-      assert.ok(keys.every(row=>row.live_gateway_policy_enforced===false && !row.key_hash && !row.apiKey));
+      assert.ok(keys.every(row=>row.live_gateway_policy_enforced===true && !row.key_hash && !row.apiKey));
       await http('PATCH',policyPath(c1,k1),{policyType:'UNIVERSAL',autoSwitch:true});
       const live=await http('GET','/v1/models',undefined,200,k2.apiKey);
-      assert.deepEqual(live.data.map(m=>m.id),['up-advanced','up-other','up-standard']);
+      assert.deepEqual(live.data.map(m=>m.id),[m1.public_model_id,m2.public_model_id].sort());
       assert.equal((await pool.query('SELECT count(*) FROM api_requests')).rows[0].count,'0');
       await balances(e2,500n*M,0n);
     });
@@ -618,7 +618,8 @@ test('Task 1.3 isolated catalog, entitlement, selection and financial scenario',
       }
       await assert.rejects(adminPool.query('SELECT key_hash FROM api_keys'),{code:'42501'});
       await assert.rejects(adminPool.query('SELECT credential FROM sources'),{code:'42501'});
-      await assert.rejects(gatewayPool.query('SELECT * FROM products'),{code:'42501'});
+      await gatewayPool.query('SELECT * FROM products');
+      await assert.rejects(gatewayPool.query('UPDATE products SET status=status WHERE false'),{code:'42501'});
       await assert.rejects(gatewayPool.query('SELECT password_hash FROM admin_users'),{code:'42501'});
       await assert.rejects(gatewayPool.query('SELECT token_hash FROM admin_sessions'),{code:'42501'});
       await assert.rejects(gatewayPool.query('SELECT public.catalog_adjust(NULL,NULL,NULL,NULL,NULL,NULL)'),{code:'42501'});

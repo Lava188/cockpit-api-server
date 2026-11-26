@@ -5,8 +5,9 @@ const {randomBytes,randomUUID}=require('node:crypto');
 const {join}=require('node:path');
 const {execFile}=require('node:child_process');
 const {promisify}=require('node:util');
-const {database}=require('./helpers.cjs');
+const {database,billableFixture}=require('./helpers.cjs');
 test('restricted runtime supports repositories while administrative CLI uses the direct owner',async()=>{
+  process.env.UPSTREAM_BASE_URL='http://127.0.0.1:1/v1';
   const db=await database({provisionRuntime:false}),password=randomBytes(32).toString('hex');
   const {Pool}=require('pg');
   let runtime;
@@ -33,16 +34,24 @@ test('restricted runtime supports repositories while administrative CLI uses the
     const admin=new SourceAdminService(db.pool,new SourceCredentials(),new UpstreamPolicy({SOURCE_INTERNAL_ENDPOINTS:JSON.stringify([{baseUrl:'http://127.0.0.1:1/v1',addresses:['127.0.0.1']}])}));
     const source=await admin.importSource({name:'Runtime admission',provider:'mock',baseUrl:'http://127.0.0.1:1/v1',models:['test-model']},'synthetic-admission-secret');
     const assignment=await admin.assign(identity.clientId,source.id);
-    await usage.start(id,identity,'/v1/responses','test-model',{id:source.id,assignment_id:assignment.id});
+    await billableFixture(db.pool,identity.clientId,['test-model']);
+    const {BillingService}=await import('../dist/billing/billing.js');
+    const {ConfigService}=await import('@nestjs/config');
+    const {validateConfig}=await import('../dist/config.js');
+    const billing=new BillingService({pool:runtime},new UpstreamPolicy(),new ConfigService(validateConfig(env)));
+    const admitted=await billing.admit(identity,{model:'test-model',input:'Synthetic text'});
+    const requestId=admitted.admission.request_id;
+    await billing.claim(admitted.admission);
+    await billing.observe(admitted.admission,{input_tokens:2,output_tokens:1,total_tokens:3},'JSON');
     await db.pool.query('CREATE ROLE admission_untrusted NOLOGIN');
     assert.equal((await db.pool.query("SELECT has_function_privilege('admission_untrusted','public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid)','EXECUTE') AS allowed")).rows[0].allowed,false);
-    await usage.finish(id,'completed',200,1,{input_tokens:2,output_tokens:1,total_tokens:3});
+    await billing.finish(admitted.admission,'completed',200,1);
     assert.equal((await usage.list(identity.clientId,10,0)).data[0].total_tokens,'3');
     for(const sql of ['CREATE SCHEMA forbidden','CREATE TABLE public.forbidden(id int)','CREATE TEMP TABLE forbidden(id int)','UPDATE clients SET active=active WHERE false','UPDATE api_keys SET active=active WHERE false','DELETE FROM api_requests WHERE false','ALTER TABLE clients ADD COLUMN forbidden int','DROP TABLE api_requests','UPDATE sources SET status=status WHERE false','DELETE FROM sources WHERE false','INSERT INTO sources(id) VALUES(NULL)','UPDATE source_assignments SET ended_at=now() WHERE false','DELETE FROM source_assignments WHERE false']){
       await assert.rejects(runtime.query(sql),e=>e.code==='42501');
     }
     await promisify(execFile)(process.execPath,['dist/cli.js','revoke',key.apiKeyId],options);
     assert.equal(await keys.authenticate(key.apiKey),null);
-    assert.equal((await db.pool.query('SELECT count(*) FROM api_requests WHERE id=$1',[id])).rows[0].count,'1');
+    assert.equal((await db.pool.query('SELECT count(*) FROM api_requests WHERE id=$1',[requestId])).rows[0].count,'1');
   }finally{if(runtime)await runtime.end();await db.close();}
 });

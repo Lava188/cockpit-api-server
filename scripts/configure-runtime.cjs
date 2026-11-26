@@ -60,6 +60,8 @@ async function main(){
         pg_has_role(current_user,'neon_superuser','MEMBER') AS neon_admin`)).rows[0];
       if(Object.values(result).some(Boolean))throw new Error('Runtime privilege verification failed');
       await restricted.query('SELECT 1 FROM public.schema_migrations LIMIT 1');
+      const {validateGatewayPrivileges}=await import('../dist/admin/privileges.js');
+      await validateGatewayPrivileges(restricted);
     }finally{await restricted.end();}
     if(await fs.readFile(envPath,'utf8')!==original)throw new Error('Local env changed during setup; manual review required');
     const updated=original.replace(/^\s*DATABASE_URL\s*=.*$/m,'DATABASE_URL='+JSON.stringify(runtime.toString()))

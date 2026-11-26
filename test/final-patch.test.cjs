@@ -70,7 +70,7 @@ test('hostname connection pins approved DNS and exact public base paths',async t
   t.after(()=>new Promise(r=>{server.closeAllConnections();server.close(r);}));
   const base=`http://localhost:${server.address().port}/v1`;
   const policy=new UpstreamPolicy({SOURCE_INTERNAL_ENDPOINTS:JSON.stringify([{baseUrl:base,addresses:['127.0.0.1','::1']}])});
-  const response=await policy.request(base,'synthetic',new AbortController().signal,{model:'test'});
+  const response=await policy.request(base,'synthetic',new AbortController().signal,{input:'Synthetic text',model:'test'});
   assert.equal(response.status,200);await response.text();assert.equal(calls,1);
   await assert.rejects(policy.request(base,'synthetic',AbortSignal.abort(),{}));assert.equal(calls,1);
   const publicPolicy=new UpstreamPolicy({SOURCE_PUBLIC_BASE_URLS:'["https://provider.example/v1"]'});
@@ -103,54 +103,58 @@ test('atomic admission synchronizes revocation, disabling and failed insert',asy
   Object.assign(process.env,{UPSTREAM_BASE_URL:`http://127.0.0.1:${upstream.address().port}/v1`,UPSTREAM_API_KEY:'admission-fixture',ALLOWED_MODELS:'test-model',API_KEY_HASH_SECRET:'synthetic-hash-secret-at-least-32-characters',RATE_LIMIT_RPM:'1000'});
   const db=await database();
   const {createApp}=await import('../dist/application.js');
-  const {UsageRepository}=await import('../dist/usage/usage.module.js');
+  const {BillingService}=await import('../dist/billing/billing.js');
   const {SourceSelectionService,SourceAdminService}=await import('../dist/sources/sources.module.js');
   const {SourceCredentials}=await import('../dist/sources/credentials.js');
   const {UpstreamPolicy}=await import('../dist/sources/upstream-policy.js');
   const app=await createApp();await app.listen(0,'127.0.0.1');
   const customer=await provision(app, db.pool),url=await app.getUrl();
-  const selection=app.get(SourceSelectionService),usage=app.get(UsageRepository);
+  const billing=app.get(BillingService), selection=billing.selection;
   const admin=new SourceAdminService(db.pool,new SourceCredentials(),new UpstreamPolicy());
-  const post=()=>fetch(url+'/v1/responses',{method:'POST',headers:customer.headers,body:JSON.stringify({model:'test-model'})});
-  const original=usage.start.bind(usage);
+  const post=()=>fetch(url+'/v1/responses',{method:'POST',headers:customer.headers,body:JSON.stringify({input:'Synthetic text',model:'test-model'})});
+  const original=selection.select.bind(selection);
   try {
     await t.test('revocation committed after selection and before admission prevents forwarding',async()=>{
-      const selected=await selection.select(customer.clientId,'test-model');
-      usage.start=async(...args)=>{await admin.end(selected.assignment_id);return original(...args);};
+      const selected=await app.get(SourceSelectionService).select(customer.clientId,'test-model');
+      selection.select=async(...args)=>{const candidate=await original(...args);await admin.end(selected.assignment_id);return candidate;};
       const before=calls;assert.equal((await post()).status,503);assert.equal(calls,before);
       assert.equal((await db.pool.query('SELECT count(*) FROM api_requests')).rows[0].count,'0');
       await admin.assign(customer.clientId,selected.id);
     });
     await t.test('source disable committed before admission prevents forwarding',async()=>{
-      const selected=await selection.select(customer.clientId,'test-model');
-      usage.start=async(...args)=>{await admin.disable(selected.id);return original(...args);};
+      const selected=await app.get(SourceSelectionService).select(customer.clientId,'test-model');
+      selection.select=async(...args)=>{const candidate=await original(...args);await admin.disable(selected.id);return candidate;};
       const before=calls;assert.equal((await post()).status,503);assert.equal(calls,before);
       await db.pool.query("UPDATE sources SET status='ACTIVE' WHERE id=$1",[selected.id]);
     });
     await t.test('actual failed INSERT rolls back admission without upstream request',async()=>{
-      const selected=await selection.select(customer.clientId,'test-model');
-      const id=randomUUID();await original(id,{clientId:customer.clientId,apiKeyId:customer.id},'/v1/responses','test-model',selected);
-      usage.start=async(_id,...args)=>original(id,...args);
+      const selected=await app.get(SourceSelectionService).select(customer.clientId,'test-model');
+      selection.select=original;
+      await db.pool.query(`CREATE FUNCTION reject_billed_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic insertion failure'; END $$`);
+      await db.pool.query('CREATE TRIGGER reject_billed BEFORE INSERT ON api_requests FOR EACH ROW EXECUTE FUNCTION reject_billed_insert()');
       const before=calls;assert.equal((await post()).status,503);assert.equal(calls,before);
-      assert.equal((await db.pool.query('SELECT count(*) FROM api_requests')).rows[0].count,'1');
+      assert.equal((await db.pool.query('SELECT count(*) FROM api_requests')).rows[0].count,'0');
+      assert.equal((await db.pool.query('SELECT sum(reserved_units) AS held FROM entitlements')).rows[0].held,'0');
+      await db.pool.query('DROP TRIGGER reject_billed ON api_requests');
+      await db.pool.query('DROP FUNCTION reject_billed_insert()');
     });
     await t.test('row locks make admission wait and recheck an uncommitted revocation',async()=>{
-      const selected=await selection.select(customer.clientId,'test-model');
+      const selected=await app.get(SourceSelectionService).select(customer.clientId,'test-model');
       const blocker=await db.pool.connect();
       try {
         await blocker.query('BEGIN');
         await blocker.query("UPDATE source_assignments SET ended_at=now(),ended_by='test' WHERE id=$1",[selected.assignment_id]);
         let settled=false;
-        const pending=original(randomUUID(),{clientId:customer.clientId,apiKeyId:customer.id},'/v1/responses','test-model',selected).then(()=>{settled=true;return null;},e=>{settled=true;return e;});
+        const pending=post().then(r=>{settled=true;return r.status;});
         // Observe a real database lock wait rather than assuming scheduling from a delay.
         for(let i=0;i<200;i++){
-          const waits=await db.pool.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'SELECT public.admit_request%'");
+          const waits=await db.pool.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'SELECT * FROM public.billing_admit%'");
           if(waits.rowCount)break;
           if(i===199)assert.fail('Admission did not wait on assignment lock');
           await new Promise(r=>setTimeout(r,5));
         }
-        assert.equal(settled,false);await blocker.query('COMMIT');assert.ok(await pending);
+        assert.equal(settled,false);await blocker.query('COMMIT');assert.equal(await pending,503);
       } finally {await blocker.query('ROLLBACK');blocker.release();}
     });
-  } finally {usage.start=original;await app.close();await db.close();upstream.closeAllConnections();await new Promise(r=>upstream.close(r));}
+  } finally {selection.select=original;await app.close();await db.close();upstream.closeAllConnections();await new Promise(r=>upstream.close(r));}
 });

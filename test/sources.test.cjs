@@ -2,7 +2,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const http=require('node:http');
 const {randomUUID}=require('node:crypto');
-const {database,provision}=require('./helpers.cjs');
+const {database,provision,billableFixture,mapBillableSources}=require('./helpers.cjs');
 const {execFile,spawn}=require('node:child_process');
 const {promisify}=require('node:util');
 
@@ -34,10 +34,10 @@ test('source inventory, dedicated assignment, routing and security',async t=>{
   const app=await createApp();await app.listen(0,'127.0.0.1');const url=await app.getUrl();
   const a=await provision(app, db.pool,'A'),b=await provision(app, db.pool,'B');
   await db.pool.query("UPDATE source_assignments SET ended_at=now(),ended_by='test'");
-  const add=(name,models=['model-a'])=>admin.importSource({name,provider:'mock',baseUrl:base,models},'secret-'+name);
+  const add=async(name,models=['model-a'])=>{const source=await admin.importSource({name,provider:'mock',baseUrl:base,models},'secret-'+name);await mapBillableSources(db.pool);return source;};
   const one=await add('one'),two=await add('two',['model-b']),three=await add('three');
   let first;
-  const post=(key,model='model-a',stream=false)=>fetch(url+'/v1/responses',{method:'POST',headers:key.headers,body:JSON.stringify({model,stream})});
+  const post=(key,model='model-a',stream=false)=>fetch(url+'/v1/responses',{method:'POST',headers:key.headers,body:JSON.stringify({model,stream,input:'Synthetic text'})});
   try {
     await t.test('authenticated encryption, unique fingerprint and invalid keys',async()=>{
       const row=(await db.pool.query('SELECT * FROM sources WHERE id=$1',[one.id])).rows[0];
@@ -62,6 +62,7 @@ test('source inventory, dedicated assignment, routing and security',async t=>{
       assert.equal((await admin.assignments(a.clientId)).filter(r=>!r.ended_at).length,2);
     });
     await t.test('customer and model routing, JSON redaction and exact attribution',async()=>{
+      await billableFixture(db.pool,a.clientId,['model-a','model-b']);
       for(const [key,model,id,secret] of [[a,'model-a',one.id,'secret-one'],[a,'model-b',two.id,'secret-two'],[b,'model-a',three.id,'secret-three']]){
         const response=await post(key,model);assert.equal(response.status,200);
         assert.ok(!(await response.text()).includes(secret));assert.equal(seen.at(-1),'Bearer '+secret);

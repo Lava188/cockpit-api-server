@@ -20,8 +20,15 @@ async function main() {
   // Never fall back to Neon runtime credentials for these commands.
   const administrativeUrl = process.env.SOURCE_ADMIN_DATABASE_URL;
   if (command?.startsWith('source-') && !administrativeUrl) throw new Error('Configure source administrative database');
-  const pool = new Pool(command?.startsWith('source-') ? databaseOptions(administrativeUrl!, 'SOURCE_ADMIN_DATABASE_URL') : migrationOptions(process.env));
+  const pool = new Pool(command==='billing-recover' ? {...databaseOptions(config.getOrThrow<string>('DATABASE_URL')),statement_timeout:10000,lock_timeout:1000} : command?.startsWith('source-') ? databaseOptions(administrativeUrl!, 'SOURCE_ADMIN_DATABASE_URL') : migrationOptions(process.env));
   try {
+    if(command==='billing-recover') {
+      const {validateGatewayPrivileges}=await import('./admin/privileges.js');
+      await validateGatewayPrivileges(pool);
+      const batch=Number(argument ?? 25);
+      if(!Number.isInteger(batch) || batch<1 || batch>100) throw new Error('Invalid batch');
+      console.log(JSON.stringify((await pool.query('SELECT public.billing_recover($1) AS recovered',[batch])).rows[0]));return;
+    }
     if (command?.startsWith('source-')) {
       const admin = new SourceAdminService(pool, new SourceCredentials(), new UpstreamPolicy());
       const args = process.argv.slice(3);

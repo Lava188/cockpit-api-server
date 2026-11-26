@@ -1,3 +1,4 @@
+import { BillingController, BillingManagement } from '../billing/admin.js';
 import { CatalogController } from '../catalog/catalog.controller.js';
 import { CatalogManagement } from '../catalog/catalog.js';
 import { EntitlementManagement } from '../catalog/entitlements.js';
@@ -34,5 +35,5 @@ export class AdminController {
   @Get('customers/:customerId/usage') customerUsage(@Param('customerId') id:string,@Query() q:unknown) { return this.service.usage(q,id); }
   @Get('audit-logs') audit(@Query() q:unknown) { return this.service.audits(q); }
 }
-@Module({imports:[ApiKeysModule,ClientsModule,ProviderModule],providers:[AdminDatabase,AdminAuthService,AdminGuard,AdminTransportGuard,AdminManagement,CatalogManagement,EntitlementManagement,PackageSelectionService],controllers:[AdminAuthController,AdminController,CatalogController]})
+@Module({imports:[ApiKeysModule,ClientsModule,ProviderModule],providers:[BillingManagement,AdminDatabase,AdminAuthService,AdminGuard,AdminTransportGuard,AdminManagement,CatalogManagement,EntitlementManagement,PackageSelectionService],controllers:[BillingController,AdminAuthController,AdminController,CatalogController]})
 export class AdminModule {}

@@ -68,7 +68,35 @@ async function provision(app, ownerPool, name='Test client',expiresAt=null) {
     const rawSource = process.env.UPSTREAM_API_KEY + (existing.rowCount ? '-' + clientId : '');
     const source = await admin.importSource({name:'Fixture',provider:'mock',baseUrl:process.env.UPSTREAM_BASE_URL,models:process.env.ALLOWED_MODELS.split(',')},rawSource);
     await admin.assign(clientId,source.id);
+    await billableFixture(ownerPool,clientId,process.env.ALLOWED_MODELS.split(','));
     return {clientId,...key,headers:{Authorization:`Bearer ${key.raw}`,'Content-Type':'application/json'}};
   } finally { connection.release(); }
 }
 module.exports = {database, provision};
+
+// Owner-only synthetic commercial fixtures. Runtime always follows mandatory billing.
+async function billableFixture(pool,clientId,models) {
+  const {randomUUID}=require('node:crypto');
+  const actor=(await pool.query("INSERT INTO admin_users(id,login,password_hash,display_name) VALUES($1,'billing-fixture@example.test','unusable-synthetic-hash','Billing fixture') ON CONFLICT(login) DO UPDATE SET display_name=excluded.display_name RETURNING id",[randomUUID()])).rows[0].id;
+  const product=(await pool.query("INSERT INTO products(code,name) VALUES('BILLING_FIXTURE','Synthetic billing fixture') ON CONFLICT(code) DO UPDATE SET name=excluded.name RETURNING id")).rows[0].id;
+  const rights=[];
+  for(const model of models) {
+    const m=(await pool.query("INSERT INTO product_models(product_id,public_model_id,protocol) VALUES($1,$2,'OPENAI_RESPONSES') ON CONFLICT(public_model_id) DO UPDATE SET updated_at=product_models.updated_at RETURNING id",[product,model])).rows[0].id;
+    let tariff=(await pool.query('SELECT id FROM model_tariffs WHERE product_model_id=$1 ORDER BY version LIMIT 1',[m])).rows[0];
+    if(!tariff) tariff=(await pool.query('INSERT INTO model_tariffs(product_model_id,version,input_rate_units,output_rate_units) VALUES($1,1,1000000,1000000) RETURNING id',[m])).rows[0];
+    rights.push([m,tariff.id]);
+  }
+  await mapBillableSources(pool);
+  const plan=(await pool.query('INSERT INTO plans(product_id,code,name) VALUES($1,$2,\'Fixture\') RETURNING id',[product,'F'+randomUUID().replaceAll('-','').toUpperCase()])).rows[0].id;
+  const version=(await pool.query("SELECT public.catalog_publish_plan($1,1000000000,86400,0,'XTR',$2,$3) AS id",[plan,rights.map(r=>r[0]),rights.map(r=>r[1])])).rows[0].id;
+  const {UpstreamPolicy}=await import('../dist/sources/upstream-policy.js');
+  return (await pool.query("SELECT public.catalog_grant($1,$2,$3,'Synthetic billable fixture',true,$4,$5) AS id",[clientId,version,randomUUID(),actor,new UpstreamPolicy().approvedBaseUrls()])).rows[0].id;
+}
+async function mapBillableSources(pool) {
+  // Explicit fixture compatibility: public IDs intentionally equal mock upstream IDs.
+  await pool.query(`INSERT INTO source_model_mappings(source_id,product_model_id,upstream_model_id)
+    SELECT s.id,m.id,m.public_model_id FROM sources s CROSS JOIN product_models m
+    WHERE m.public_model_id=ANY(s.supported_models) ON CONFLICT DO NOTHING`);
+}
+module.exports.billableFixture=billableFixture;
+module.exports.mapBillableSources=mapBillableSources;

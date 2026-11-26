@@ -21,18 +21,46 @@ const adminPolicy: TablePolicy = {
   entitlements: {'SELECT':'*'},
   credit_ledger: {'SELECT':'*'},
   credit_reservations: {},
+  request_billing: {'SELECT':'*'},
+  billing_evidence: {'SELECT':'*'},
+  billing_resolutions: {'SELECT':'*'},
+
   catalog_source_coverage: {'SELECT':'*'},
 };
 const gatewayPolicy: TablePolicy = {
   clients: {'SELECT':['id','active']},
-  api_keys: {'SELECT':['id','client_id','key_hash','active','expires_at','revoked_at']},
+  api_keys: {'SELECT':['id','client_id','key_hash','active','expires_at','revoked_at','policy_type','preferred_entitlement_id','auto_switch']},
   sources: {'SELECT':'*'},
   source_assignments: {'SELECT':'*'},
-  api_requests: {'SELECT':'*','INSERT':['id','client_id','api_key_id','endpoint','requested_model','status'],'UPDATE':['status','http_status','duration_ms','input_tokens','output_tokens','total_tokens','completed_at']},
+  api_requests: {'SELECT':'*'},
   schema_migrations: {'SELECT':['version']},
+  request_billing: {'SELECT':['request_id', 'execution_id', 'execution_deadline', 'source_id', 'assignment_id', 'public_model_id', 'upstream_model_id', 'charged_units']},
+  billing_evidence: {},
+  billing_resolutions: {},
+  products: {'SELECT':'*'},
+  product_models: {'SELECT':'*'},
+  source_model_mappings: {'SELECT':'*'},
+  plan_version_models: {'SELECT':'*'},
+  model_tariffs: {'SELECT':'*'},
+  entitlements: {'SELECT':'*'},
+  catalog_source_coverage: {'SELECT':'*'},
+
 };
 const functions = [
-  ['public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid)','gateway',true],
+  ['public.billing_complete_evidence(uuid,uuid)','gateway',true],
+  ['public.billing_observe_batch(uuid,uuid,text,bigint[],bigint[],text,boolean)','gateway',true],
+  ['public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint,bigint,boolean)','admin',true],
+
+  ['public.billing_guard_attribution()',null,false],
+  ['public.billing_guard_exception()',null,false],
+  ['public.billing_admit(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,integer,uuid,integer,text[])','gateway',true],
+  ['public.billing_claim(uuid,uuid)','gateway',true],
+  ['public.billing_observe(uuid,uuid,text,bigint,bigint,text)','gateway',true],
+  ['public.billing_finish(uuid,text,integer,integer,text)','gateway',true],
+  ['public.billing_recover(integer)','gateway',true],
+  ['public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint)','admin',true],
+
+  ['public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid)',null,true],
   ['public.issue_admin_session(uuid,uuid,text,timestamptz,text,bigint)','admin',true],
   ['public.revoke_admin_sessions_on_disable()',null,true],
   ['public.catalog_forbid_history_change()',null,false],
@@ -40,7 +68,7 @@ const functions = [
   ['public.catalog_guard_plan_right()',null,false],
   ['public.catalog_guard_reservation()',null,false],
   ['public.catalog_number_ledger_entry()',null,false],
-  ['public.catalog_eligible_sources(uuid,timestamptz,text[])','admin',false],
+  ['public.catalog_eligible_sources(uuid,timestamptz,text[])','both',false],
   ['public.catalog_covered_models(uuid,timestamptz,text[])','admin',false],
   ['public.catalog_set_mapping(uuid,uuid,text,boolean,boolean,text[])','admin',true],
   ['public.catalog_publish_plan(uuid,bigint,integer,bigint,text,uuid[],uuid[])','admin',true],
@@ -87,7 +115,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
     CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES')) p(operation)
     WHERE n.nspname='public' AND c.relname=ANY($1) AND a.attnum>0 AND NOT a.attisdropped
   `,[tables])).rows;
-  if (new Set(rows.map(row=>row.relname)).size!==tables.length) throw new Error('Application privilege validation requires migration 007');
+  if (new Set(rows.map(row=>row.relname)).size!==tables.length) throw new Error('Application privilege validation requires migration 010');
   for (const row of rows) {
     const permitted=policy[row.relname]?.[row.operation];
     if (row.public_acl || row.grantable || row.allowed!==(permitted==='*' || (permitted?.includes(row.attname) ?? false))) {
@@ -119,6 +147,6 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
       OR p.proowner<>(SELECT relowner FROM pg_class WHERE oid='public.schema_migrations'::regclass)
       OR NOT EXISTS (SELECT 1 FROM unnest(p.proconfig) s WHERE replace(s,' ','')='search_path=pg_catalog,pg_temp')
     LIMIT 1
-  `,[functions.map(([signature])=>signature),functions.map(([,grant])=>grant===role),functions.map(([,,definer])=>definer)]);
+  `,[functions.map(([signature])=>signature),functions.map(([,grant])=>grant===role || grant==='both'),functions.map(([,,definer])=>definer)]);
   if (result.rowCount) throw new Error('Application database role must be restricted; function privileges mismatch');
 }

@@ -11,7 +11,7 @@ import { SourceCredentials } from '../sources/credentials.js';
 import { UpstreamPolicy } from '../sources/upstream-policy.js';
 import * as v from './validation.js';
 const customerColumns='id,name,active,created_at,updated_at';
-const keyColumns='id,client_id,label,active,expires_at,revoked_at,created_at,policy_type,preferred_entitlement_id,auto_switch,false AS live_gateway_policy_enforced';
+const keyColumns='id,client_id,label,active,expires_at,revoked_at,created_at,policy_type,preferred_entitlement_id,auto_switch,true AS live_gateway_policy_enforced';
 const sourceColumns=`s.id,s.name,s.provider,s.base_url,s.source_type,s.assignment_mode,s.supported_models,s.status,s.expires_at,s.created_at,s.updated_at,
   a.id AS assignment_id,a.client_id AS customer_id,c.name AS customer_name,
   ${inventoryState()}`;
@@ -80,7 +80,7 @@ export class AdminManagement {
     return this.mutate(admin,'api_key.issue','api_key',async c=>{
       await this.customer(c,id,true);const key=await this.keys.create(c,id,expires);
       await c.query('UPDATE public.api_keys SET label=$2 WHERE id=$1',[key.id,label]);
-      return {id:key.id,result:{id:key.id,customerId:id,apiKey:key.raw,label,expiresAt:expires,policy_type:'UNIVERSAL',preferred_entitlement_id:null,auto_switch:true,live_gateway_policy_enforced:false},metadata:{customerId:id}};
+      return {id:key.id,result:{id:key.id,customerId:id,apiKey:key.raw,label,expiresAt:expires,policy_type:'UNIVERSAL',preferred_entitlement_id:null,auto_switch:true,live_gateway_policy_enforced:true},metadata:{customerId:id}};
     });
   }
   async listKeys(id:string,query:unknown) {
@@ -171,8 +171,8 @@ export class AdminManagement {
     if(q.status!==undefined)f.add('r.status',v.enumeration(q.status,['started','completed','incomplete','failed','cancelled','timeout']));
     const {from,to}=v.range(q);if(from)f.add('r.created_at',from,'>=');if(to)f.add('r.created_at',to,'<=');
     return this.list(`SELECT r.id,r.client_id,c.name AS customer_name,r.api_key_id,k.label AS api_key_label,r.source_id,s.name AS source_name,s.provider AS source_provider,
-      r.source_assignment_id,r.requested_model,r.endpoint,r.status,r.http_status,r.input_tokens,r.output_tokens,r.total_tokens,r.duration_ms,r.created_at,r.completed_at
-      FROM public.api_requests r JOIN public.clients c ON c.id=r.client_id JOIN public.api_keys k ON k.id=r.api_key_id LEFT JOIN public.sources s ON s.id=r.source_id`,f,q,'r');
+      b.entitlement_id,b.product_model_id,b.tariff_id,b.estimated_input_tokens,b.output_cap,b.reserved_units,b.actual_charge_units,b.charged_units,b.reason AS reconciliation_reason,r.billing_status,r.source_assignment_id,r.requested_model,r.endpoint,r.status,r.http_status,r.input_tokens,r.output_tokens,r.total_tokens,r.duration_ms,r.created_at,r.completed_at
+      FROM public.api_requests r LEFT JOIN public.request_billing b ON b.request_id=r.id JOIN public.clients c ON c.id=r.client_id JOIN public.api_keys k ON k.id=r.api_key_id LEFT JOIN public.sources s ON s.id=r.source_id`,f,q,'r');
   }
   async audits(query:unknown) {
     const q=v.object(query,['action','adminId','targetType','targetId','from','to','limit','offset']);const f=new Filters();

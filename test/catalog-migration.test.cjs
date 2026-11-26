@@ -46,7 +46,9 @@ test('006 upgrades a Task 1.2 database without modifying the existing business d
     assert.deepEqual({policy_type,preferred_entitlement_id,auto_switch},{
       policy_type:'UNIVERSAL',preferred_entitlement_id:null,auto_switch:true
     });
-    assert.deepEqual({...after,api_keys:unchangedKey},before);
+    const {billing_status,...unchangedRequest}=after.api_requests;
+    assert.equal(billing_status,'LEGACY_UNBILLED');
+    assert.deepEqual({...after,api_keys:unchangedKey,api_requests:unchangedRequest},before);
     const recorded=(await pool.query('SELECT * FROM schema_migrations ORDER BY version')).rows;
     assert.deepEqual(recorded.slice(0,5),migrationRows);
     assert.deepEqual(recorded.map(r=>r.version),(await readdir('migrations')).filter(n=>/^\d+_/.test(n)).sort());

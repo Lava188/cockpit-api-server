@@ -57,8 +57,13 @@ test('real NestJS startup enforces Gateway ACLs with or without the Admin pool',
       finally { await db.pool.query('ALTER ROLE gateway_runtime NOCREATEDB'); }
     });
     const violations=[
+      ['billing evidence SELECT','GRANT SELECT ON billing_evidence TO gateway_runtime','REVOKE SELECT ON billing_evidence FROM gateway_runtime'],
+      ['billing resolution SELECT','GRANT SELECT ON billing_resolutions TO gateway_runtime','REVOKE SELECT ON billing_resolutions FROM gateway_runtime'],
+      ['unneeded billing column SELECT','GRANT SELECT(entitlement_id) ON request_billing TO gateway_runtime','REVOKE SELECT(entitlement_id) ON request_billing FROM gateway_runtime'],
+      ['old unbilled admission EXECUTE','GRANT EXECUTE ON FUNCTION public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid) TO gateway_runtime','REVOKE EXECUTE ON FUNCTION public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid) FROM gateway_runtime'],
+      ['direct unbilled request INSERT','GRANT INSERT(id) ON api_requests TO gateway_runtime','REVOKE INSERT(id) ON api_requests FROM gateway_runtime'],
       ['Credit Ledger table SELECT','GRANT SELECT ON credit_ledger TO gateway_runtime','REVOKE SELECT ON credit_ledger FROM gateway_runtime'],
-      ['API Key column SELECT','GRANT SELECT(policy_type) ON api_keys TO gateway_runtime','REVOKE SELECT(policy_type) ON api_keys FROM gateway_runtime'],
+      ['API Key column SELECT','GRANT SELECT(label) ON api_keys TO gateway_runtime','REVOKE SELECT(label) ON api_keys FROM gateway_runtime'],
       ['financial function EXECUTE',
         'GRANT EXECUTE ON FUNCTION public.catalog_finish_reservation(text,text,bigint) TO gateway_runtime',
         'REVOKE EXECUTE ON FUNCTION public.catalog_finish_reservation(text,text,bigint) FROM gateway_runtime']

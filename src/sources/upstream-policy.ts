@@ -77,9 +77,10 @@ export class UpstreamPolicy {
     if (!addresses.length || !addresses.every(a=>internal ? internal.addresses.includes(a.address) : publicAddress(a.address))) throw new Error('Unsafe upstream destination');
     return addresses[0];
   }
-  async request(base: string, credential: string, signal: AbortSignal, body: object): Promise<Response> {
+  async request(base: string, credential: string, signal: AbortSignal, body: object, executionDeadline?: number): Promise<Response> {
     const destination = await this.destination(base, signal);
     signal.throwIfAborted();
+    if(executionDeadline!==undefined && Date.now()>=executionDeadline) throw new Error('Upstream execution deadline expired');
     const url = new URL(`${base}/responses`);
     return new Promise((resolve,reject)=>{
       const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, {

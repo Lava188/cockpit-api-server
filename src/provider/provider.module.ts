@@ -6,8 +6,8 @@ import type { SelectedSource } from '../sources/sources.module.js';
 export class ProviderService {
   constructor(private readonly credentials: SourceCredentials, private readonly policy: UpstreamPolicy) {}
   credential(source: SelectedSource): string { return this.credentials.decrypt(source); }
-  request(source: SelectedSource, credential: string, signal: AbortSignal, body: object): Promise<Response> {
-    return this.policy.request(source.base_url, credential, signal, body);
+  request(source: SelectedSource, credential: string, signal: AbortSignal, body: object, executionDeadline?: number): Promise<Response> {
+    return this.policy.request(source.base_url, credential, signal, body, executionDeadline);
   }
 }
 @Module({

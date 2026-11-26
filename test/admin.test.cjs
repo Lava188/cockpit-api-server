@@ -4,7 +4,7 @@ const http=require('node:http');
 const {randomBytes,randomUUID}=require('node:crypto');
 const {readFile}=require('node:fs/promises');
 const {spawn}=require('node:child_process');
-const {database}=require('./helpers.cjs');
+const {database,billableFixture,mapBillableSources}=require('./helpers.cjs');
 const {Pool}=require('pg');
 
 test('Task 1.2 protected administration on restricted database pools',async t=>{
@@ -106,8 +106,9 @@ test('Task 1.2 protected administration on restricted database pools',async t=>{
     await t.test('two dedicated sources, same customer key, correct endpoint/credential and usage attribution',async()=>{
       assignmentA=await request(`/admin/customers/${customer.id}/sources`,'POST',{sourceId:sourceA.id,priority:50},token,201);
       assignmentB=await request(`/admin/customers/${customer.id}/sources`,'POST',{sourceId:sourceB.id},token,201);
+      await billableFixture(db.pool,customer.id,['codex-mock','antigravity-mock']);
       for(const [model,source,assignment,label,secret] of [['codex-mock',sourceA,assignmentA,'codex','synthetic-codex-source-a'],['antigravity-mock',sourceB,assignmentB,'antigravity','synthetic-antigravity-source']]){
-        const res=await fetch(url+'/v1/responses',{method:'POST',headers:{Authorization:'Bearer '+key.apiKey,'Content-Type':'application/json'},body:JSON.stringify({model})});assert.equal(res.status,200);await res.text();
+        const res=await fetch(url+'/v1/responses',{method:'POST',headers:{Authorization:'Bearer '+key.apiKey,'Content-Type':'application/json'},body:JSON.stringify({model,input:'Synthetic text'})});assert.equal(res.status,200);await res.text();
         assert.deepEqual(seen.at(-1),{label,key:'Bearer '+secret,model,path:'/v1/responses'});
         const usage=(await request('/admin/usage?sourceId='+source.id)).data[0];assert.equal(usage.client_id,customer.id);assert.equal(usage.api_key_id,key.id);assert.equal(usage.source_assignment_id,assignment.id);assert.equal(usage.total_tokens,'3');
       }
@@ -124,8 +125,9 @@ test('Task 1.2 protected administration on restricted database pools',async t=>{
       assert.equal(await count('admin_audit_logs'),auditCount);
       assert.equal((await db.pool.query('SELECT ended_at FROM source_assignments WHERE id=$1',[assignmentA.id])).rows[0].ended_at,null);
       replacement=await request('/admin/sources','POST',importBody('Codex Replacement','synthetic-codex-replacement'),token,201);
+      await mapBillableSources(db.pool);
       const next=await request(`/admin/customers/${customer.id}/sources/${assignmentA.id}/replace`,'POST',{sourceId:replacement.id},token,201);assignmentA=next;
-      await request('/v1/responses','POST',{model:'codex-mock'},key.apiKey,200);
+      await request('/v1/responses','POST',{input:'Synthetic text',model:'codex-mock'},key.apiKey,200);
       assert.equal(seen.at(-1).key,'Bearer synthetic-codex-replacement');
       const rows=(await request(`/admin/customers/${customer.id}/sources`)).data;assert.equal(rows.find(x=>x.id===assignmentB.id).ended_at,null);
       const exclusive=await request('/admin/sources','POST',importBody('Concurrent','synthetic-concurrent'),token,201);
@@ -156,9 +158,10 @@ test('Task 1.2 protected administration on restricted database pools',async t=>{
       assert.equal((await db.pool.query('SELECT ended_by FROM source_assignments WHERE id=$1',[direct.assignmentId])).rows[0].ended_by,'admin:'+adminId);
     });
     await t.test('already admitted SSE keeps original attribution while replacing source',async()=>{
-      const res=await fetch(url+'/v1/responses',{method:'POST',headers:{Authorization:'Bearer '+key.apiKey,'Content-Type':'application/json'},body:JSON.stringify({model:'antigravity-mock',stream:true})});assert.equal(res.status,200);const reader=res.body.getReader();await reader.read();
+      const res=await fetch(url+'/v1/responses',{method:'POST',headers:{Authorization:'Bearer '+key.apiKey,'Content-Type':'application/json'},body:JSON.stringify({input:'Synthetic text',model:'antigravity-mock',stream:true})});assert.equal(res.status,200);const reader=res.body.getReader();await reader.read();
       const next=await request(`/admin/customers/${customer.id}/sources/import-and-assign`,'POST',importBody('SSE next','synthetic-stream-next','antigravity-mock',anti.base),token,201);
       await request(`/admin/customers/${customer.id}/sources/${next.assignmentId}/end`,'POST',{},token,201);
+      await mapBillableSources(db.pool);
       await request(`/admin/customers/${customer.id}/sources/${assignmentB.id}/replace`,'POST',{sourceId:next.sourceId},token,201);
       releaseStream();while(!(await reader.read()).done){}
       const row=(await db.pool.query('SELECT * FROM api_requests WHERE id=$1',[res.headers.get('x-request-id')])).rows[0];assert.equal(row.source_id,sourceB.id);assert.equal(row.source_assignment_id,assignmentB.id);assert.equal(row.status,'completed');
@@ -170,7 +173,7 @@ test('Task 1.2 protected administration on restricted database pools',async t=>{
       // Other test sources can support codex-mock; end all matching assignments.
       const rows=(await request(`/admin/customers/${customer.id}/sources`)).data;
       for(const row of rows)if(!row.ended_at && row.supported_models.includes('codex-mock'))await request(`/admin/customers/${customer.id}/sources/${row.id}/end`,'POST',{},token,201);
-      const before=seen.length;await request('/v1/responses','POST',{model:'codex-mock'},key.apiKey,503);assert.equal(seen.length,before);
+      const before=seen.length;await request('/v1/responses','POST',{input:'Synthetic text',model:'codex-mock'},key.apiKey,503);assert.equal(seen.length,before);
       assert.equal((await request('/v1/models','GET',undefined,key.apiKey)).object,'list');
     });
     await t.test('customer disable, expired/revoked keys and atomic admission revalidation',async()=>{
@@ -179,7 +182,7 @@ test('Task 1.2 protected administration on restricted database pools',async t=>{
       const expired=await request(`/admin/customers/${customer.id}/api-keys`,'POST',{},token,201);
       await db.pool.query("UPDATE api_keys SET expires_at=now()-interval '1 second' WHERE id=$1",[expired.id]);await request('/v1/models','GET',undefined,expired.apiKey,401);
       const usable=await request(`/admin/customers/${customer.id}/sources/import-and-assign`,'POST',importBody('Admission','synthetic-admission','admission-model'),token,201);
-      const admit=()=>runtimePool.query("SELECT public.admit_request($1,$2,$3,'/v1/responses','admission-model',$4,$5)",[randomUUID(),customer.id,key.id,usable.sourceId,usable.assignmentId]);
+      const admit=()=>db.pool.query("SELECT public.admit_request($1,$2,$3,'/v1/responses','admission-model',$4,$5)",[randomUUID(),customer.id,key.id,usable.sourceId,usable.assignmentId]);
       await admit();
       await request('/admin/customers/'+customer.id,'PATCH',{active:false});
       await request('/v1/models','GET',undefined,key.apiKey,401);await request(`/admin/customers/${customer.id}/api-keys`,'POST',{},token,409);await assert.rejects(admit());

@@ -103,7 +103,7 @@ export class EntitlementManagement {
       }
       const row=await one(c,`UPDATE public.api_keys SET policy_type=$3,preferred_entitlement_id=$4,auto_switch=$5
         WHERE client_id=$1 AND id=$2
-        RETURNING id,client_id,policy_type,preferred_entitlement_id,auto_switch,false AS live_gateway_policy_enforced`,args);
+        RETURNING id,client_id,policy_type,preferred_entitlement_id,auto_switch,true AS live_gateway_policy_enforced`,args);
       return {id:key,result:row,metadata:{customerId:client,policyType:type,preferredEntitlementId:preferred,autoSwitch:auto}};
     });
   }

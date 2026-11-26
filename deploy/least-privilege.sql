@@ -1,4 +1,4 @@
--- Apply as the trusted migration owner after migration 007. Standalone and repeatable.
+-- Apply as the trusted migration owner after migration 010. Standalone and repeatable.
 BEGIN;
 
 DO $$
@@ -15,7 +15,7 @@ BEGIN
   -- Table REVOKE does not clear column ACLs. Reset both, including PUBLIC grants.
   FOR t IN SELECT c.relname,string_agg(quote_ident(a.attname),',' ORDER BY a.attnum) AS columns
     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
-    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage')
+    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions')
       AND a.attnum>0 AND NOT a.attisdropped
     GROUP BY c.relname LOOP
     EXECUTE format('REVOKE ALL ON TABLE public.%I FROM gateway_runtime,PUBLIC',t.relname);
@@ -34,6 +34,17 @@ GRANT USAGE ON SCHEMA public TO gateway_runtime;
 ALTER ROLE gateway_runtime SET search_path=public;
 
 REVOKE ALL ON FUNCTION
+  public.billing_complete_evidence(uuid,uuid),
+  public.billing_observe_batch(uuid,uuid,text,bigint[],bigint[],text,boolean),
+  public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint,bigint,boolean),
+  public.billing_guard_attribution(),
+  public.billing_guard_exception(),
+  public.billing_admit(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,integer,uuid,integer,text[]),
+  public.billing_claim(uuid,uuid),
+  public.billing_observe(uuid,uuid,text,bigint,bigint,text),
+  public.billing_finish(uuid,text,integer,integer,text),
+  public.billing_recover(integer),
+  public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint),
   public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid),
   public.issue_admin_session(uuid,uuid,text,timestamptz,text,bigint),
   public.revoke_admin_sessions_on_disable(),
@@ -57,14 +68,31 @@ REVOKE ALL ON FUNCTION
 FROM gateway_runtime,PUBLIC;
 
 GRANT SELECT(id,active) ON public.clients TO gateway_runtime;
-GRANT SELECT(id,client_id,key_hash,active,expires_at,revoked_at) ON public.api_keys TO gateway_runtime;
+GRANT SELECT(id,client_id,key_hash,active,expires_at,revoked_at,policy_type,preferred_entitlement_id,auto_switch) ON public.api_keys TO gateway_runtime;
 GRANT SELECT ON public.sources TO gateway_runtime;
 GRANT SELECT ON public.source_assignments TO gateway_runtime;
 GRANT SELECT ON public.api_requests TO gateway_runtime;
-GRANT INSERT(id,client_id,api_key_id,endpoint,requested_model,status) ON public.api_requests TO gateway_runtime;
-GRANT UPDATE(status,http_status,duration_ms,input_tokens,output_tokens,total_tokens,completed_at) ON public.api_requests TO gateway_runtime;
 GRANT SELECT(version) ON public.schema_migrations TO gateway_runtime;
-GRANT EXECUTE ON FUNCTION public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid) TO gateway_runtime;
+
+
+GRANT SELECT(request_id,execution_id,execution_deadline,source_id,assignment_id,public_model_id,upstream_model_id,charged_units) ON public.request_billing TO gateway_runtime;
+GRANT EXECUTE ON FUNCTION public.billing_admit(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,integer,uuid,integer,text[]) TO gateway_runtime;
+GRANT EXECUTE ON FUNCTION public.billing_claim(uuid,uuid) TO gateway_runtime;
+GRANT EXECUTE ON FUNCTION public.billing_observe(uuid,uuid,text,bigint,bigint,text) TO gateway_runtime;
+GRANT EXECUTE ON FUNCTION public.billing_finish(uuid,text,integer,integer,text) TO gateway_runtime;
+GRANT EXECUTE ON FUNCTION public.billing_recover(integer) TO gateway_runtime;
+
+GRANT SELECT ON public.products TO gateway_runtime;
+GRANT SELECT ON public.product_models TO gateway_runtime;
+GRANT SELECT ON public.source_model_mappings TO gateway_runtime;
+GRANT SELECT ON public.plan_version_models TO gateway_runtime;
+GRANT SELECT ON public.model_tariffs TO gateway_runtime;
+GRANT SELECT ON public.entitlements TO gateway_runtime;
+GRANT SELECT ON public.catalog_source_coverage TO gateway_runtime;
+GRANT EXECUTE ON FUNCTION public.catalog_eligible_sources(uuid,timestamptz,text[]) TO gateway_runtime;
+GRANT EXECUTE ON FUNCTION public.billing_observe_batch(uuid,uuid,text,bigint[],bigint[],text,boolean) TO gateway_runtime;
+
+GRANT EXECUTE ON FUNCTION public.billing_complete_evidence(uuid,uuid) TO gateway_runtime;
 
 -- Assert effective privileges, including grants that another grantor could leave behind.
 DO $$
@@ -76,24 +104,32 @@ BEGIN
 
   IF EXISTS(WITH allowed(relation,operation,columns) AS (VALUES
       ('clients','SELECT',ARRAY['id','active']::text[]),
-      ('api_keys','SELECT',ARRAY['id','client_id','key_hash','active','expires_at','revoked_at']::text[]),
+      ('api_keys','SELECT',ARRAY['id','client_id','key_hash','active','expires_at','revoked_at','policy_type','preferred_entitlement_id','auto_switch']::text[]),
       ('sources','SELECT',NULL::text[]),
+      ('products','SELECT',NULL::text[]),
+      ('product_models','SELECT',NULL::text[]),
+      ('source_model_mappings','SELECT',NULL::text[]),
+      ('plan_version_models','SELECT',NULL::text[]),
+      ('model_tariffs','SELECT',NULL::text[]),
+      ('entitlements','SELECT',NULL::text[]),
+      ('catalog_source_coverage','SELECT',NULL::text[]),
+
       ('source_assignments','SELECT',NULL::text[]),
       ('api_requests','SELECT',NULL::text[]),
-      ('api_requests','INSERT',ARRAY['id','client_id','api_key_id','endpoint','requested_model','status']::text[]),
-      ('api_requests','UPDATE',ARRAY['status','http_status','duration_ms','input_tokens','output_tokens','total_tokens','completed_at']::text[]),
+      ('request_billing','SELECT',ARRAY['request_id','execution_id','execution_deadline','source_id','assignment_id','public_model_id','upstream_model_id','charged_units']::text[]),
+
       ('schema_migrations','SELECT',ARRAY['version']::text[]))
     SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
     CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES')) p(operation)
     LEFT JOIN allowed g ON g.relation=c.relname AND g.operation=p.operation
-    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage')
+    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions')
       AND a.attnum>0 AND NOT a.attisdropped
       AND (has_column_privilege('gateway_runtime',c.oid,a.attnum,p.operation)
         IS DISTINCT FROM (g.relation IS NOT NULL AND (g.columns IS NULL OR a.attname=ANY(g.columns)))
         OR has_column_privilege('gateway_runtime',c.oid,a.attnum,p.operation||' WITH GRANT OPTION')
         OR EXISTS (SELECT 1 FROM aclexplode(a.attacl) WHERE grantee=0)))
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage')
+      WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions')
         AND (has_table_privilege('gateway_runtime',c.oid,'DELETE,TRUNCATE,TRIGGER')
           OR CASE WHEN current_setting('server_version_num')::integer>=170000
             THEN has_table_privilege('gateway_runtime',c.oid,'MAINTAIN') ELSE false END
@@ -101,7 +137,20 @@ BEGIN
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
       WHERE n.nspname='public' AND CASE WHEN c.relkind='S' THEN has_sequence_privilege('gateway_runtime',c.oid,'SELECT,USAGE,UPDATE') ELSE false END)
     OR EXISTS(WITH expected(signature,allowed,definer) AS (VALUES
-      ('public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid)',true,true),
+      ('public.billing_complete_evidence(uuid,uuid)',true,true),
+      ('public.billing_observe_batch(uuid,uuid,text,bigint[],bigint[],text,boolean)',true,true),
+      ('public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint,bigint,boolean)',false,true),
+
+      ('public.billing_guard_attribution()',false,false),
+      ('public.billing_guard_exception()',false,false),
+      ('public.billing_admit(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,integer,uuid,integer,text[])',true,true),
+      ('public.billing_claim(uuid,uuid)',true,true),
+      ('public.billing_observe(uuid,uuid,text,bigint,bigint,text)',true,true),
+      ('public.billing_finish(uuid,text,integer,integer,text)',true,true),
+      ('public.billing_recover(integer)',true,true),
+      ('public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint)',false,true),
+
+      ('public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid)',false,true),
       ('public.issue_admin_session(uuid,uuid,text,timestamptz,text,bigint)',false,true),
       ('public.revoke_admin_sessions_on_disable()',false,true),
       ('public.catalog_forbid_history_change()',false,false),
@@ -109,7 +158,7 @@ BEGIN
       ('public.catalog_guard_plan_right()',false,false),
       ('public.catalog_guard_reservation()',false,false),
       ('public.catalog_number_ledger_entry()',false,false),
-      ('public.catalog_eligible_sources(uuid,timestamptz,text[])',false,false),
+      ('public.catalog_eligible_sources(uuid,timestamptz,text[])',true,false),
       ('public.catalog_covered_models(uuid,timestamptz,text[])',false,false),
       ('public.catalog_set_mapping(uuid,uuid,text,boolean,boolean,text[])',false,true),
       ('public.catalog_publish_plan(uuid,bigint,integer,bigint,text,uuid[],uuid[])',false,true),

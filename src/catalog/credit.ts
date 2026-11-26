@@ -70,6 +70,25 @@ export class CreditEngine {
     return (await this.pool.query<CreditReservation>(sql,params)).rows[0];
   }
 
+  async checkLiveConsistency(entitlementId: string) {
+    return (await this.pool.query<{linkage_matches:boolean; billing_states_match:boolean}>(`
+      SELECT NOT EXISTS(SELECT 1 FROM public.api_requests a LEFT JOIN public.request_billing b ON b.request_id=a.id
+        WHERE a.billing_status<>'LEGACY_UNBILLED' AND b.request_id IS NULL AND a.client_id=(SELECT client_id FROM public.entitlements WHERE id=$1))
+        AND NOT EXISTS(SELECT 1 FROM public.request_billing b
+        LEFT JOIN public.credit_reservations r ON r.id=b.reservation_id
+        LEFT JOIN public.api_requests a ON a.id=b.request_id
+        WHERE b.entitlement_id=$1 AND (r.id IS NULL OR a.id IS NULL
+          OR (r.entitlement_id,r.product_model_id,r.tariff_id,r.reserved_units,r.request_reference)
+            IS DISTINCT FROM (b.entitlement_id,b.product_model_id,b.tariff_id,b.reserved_units,b.request_id::text))) AS linkage_matches,
+        NOT EXISTS(SELECT 1 FROM public.request_billing b JOIN public.api_requests a ON a.id=b.request_id
+          JOIN public.credit_reservations r ON r.id=b.reservation_id WHERE b.entitlement_id=$1 AND NOT coalesce((
+            (a.billing_status IN ('RESERVED','RECONCILIATION_REQUIRED') AND r.status='HELD' AND b.finalized_at IS NULL)
+            OR (a.billing_status='SETTLED' AND r.status='SETTLED' AND b.charged_units=r.settled_units AND b.finalized_at IS NOT NULL)
+            OR (a.billing_status='RELEASED' AND r.status='RELEASED' AND b.charged_units=0 AND b.finalized_at IS NOT NULL)
+          ),false)) AS billing_states_match
+    `,[v.uuid(entitlementId)])).rows[0];
+  }
+
   async checkConsistency(entitlementId: string) {
     return (await this.pool.query<{balance_matches:boolean; reservations_match:boolean}>(`
       SELECT e.balance_units=coalesce((SELECT sum(delta_units) FROM public.credit_ledger WHERE entitlement_id=e.id),0) AS balance_matches,

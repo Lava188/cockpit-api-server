@@ -757,3 +757,736 @@ Test `authenticated Ledger HTTP pages follow migrated accounting order when hist
 Ba file thay đổi là `src/catalog/entitlements.ts`, `test/catalog-migration.test.cjs` và `IMPLEMENTATION.md`. Gửi ba file này để review bản sửa, kèm `migrations/007_financial_integrity_source_policy.sql` để đối chiếu nguồn `entry_no`. Bằng chứng đối chiếu độc lập về startup và inventory nằm trong `test/gateway-startup.test.cjs`, `src/database/database.module.ts`, `src/sources/inventory.ts`, `src/sources/upstream-policy.ts`, `src/admin/management.ts`, `src/sources/sources.module.ts` và `test/task13-final-patch.test.cjs`.
 
 Neon, staging, production và upstream thật ở trạng thái **NOT VERIFIED**. Task 1.4 chưa bắt đầu. Thay đổi Git còn uncommitted và quyền phê duyệt thuộc Project Owner.
+
+# Task 1.4 — Gateway Billing Integration
+
+## Checkpoint and scope
+
+Accepted checkpoint: `18ecfc1` (`Product Catalog, Entitlements & Credit Engine`). Initial `git status --short`, `git diff --stat` and `git diff --check` were empty. The accepted tree was exported to `/tmp/shop-tns-task13-baseline` and tested independently with the installed dependencies: 135 PASS, 127 leaf and 8 parent, zero fail/cancel/skip. Migrations 001–007 are byte-for-byte unchanged; the supplied 005–007 hashes match. No commit, push, deployment, remote migration, paid provider call or later milestone work occurred.
+
+B1 is mandatory live authorization with no legacy fallback. B2 uses bounded text estimation, a finite output cap, per-candidate immutable tariff and basis-point margin. B3 settles only validated authoritative Usage, releases fenced non-dispatch, and retains unknown holds. B4 preserves overshoot without automatic extra debit, then allows controlled audited resolution. B5 uses durable PostgreSQL state, bounded recovery and manual ambiguity handling without provider retries. B6 makes public model discovery an authenticated, read-only eligibility snapshot. Q1–Q5 remain: key scope/preference, activation-based validity, immutable purchased terms, explicit compatibility and exact integer accounting. Ledger HTTP ordering remains `ORDER BY entry_no DESC`.
+
+## Database design and state machines
+
+Only additive migration `008_gateway_billing_integration.sql` is introduced. The existing migration runner applies it transactionally and retains checksum enforcement. Existing requests gain only `billing_status='LEGACY_UNBILLED'`; no balances, token counts, reservations or ledger entries are backfilled.
+
+```mermaid
+erDiagram
+  api_requests ||--o| request_billing : live_attribution
+  entitlements ||--o{ request_billing : original_package
+  plan_version_models ||--o{ request_billing : immutable_right_and_tariff
+  source_assignments ||--o{ request_billing : customer_source_snapshot
+  credit_reservations ||--o| request_billing : unique_live_link
+  request_billing ||--o{ billing_evidence : observations
+  request_billing ||--o| billing_resolutions : audited_decision
+```
+
+`request_billing` stores original Customer/key, Source/assignment, Entitlement/Plan Version, public/internal model, immutable tariff, mapping snapshot, reservation identity/amount, estimate/cap/margin, execution UUID/deadline, intent/observation/finalization times, actual/collected charge and bounded safe reason. Composite foreign keys enforce request attribution, key ownership, dedicated assignment ownership, purchased rights and reservation identity/amount/reference. Generated request reference links exactly to the request UUID string. One reservation cannot fund two live requests. Standalone Task 1.3 reservations remain valid and do not enter recovery scans. A mutation trigger protects original billing attribution; evidence/resolution history is append-only.
+
+`billing_evidence` stores bounded structured source, exact safe-integer input/output Usage, observation time and reference. Equivalent observations deduplicate. Up to eight runtime observations are retained, including conflicts. The first authoritative observation is stable; financial terminal state cannot be reopened by late evidence. Admin detail identifies late/conflicting observations. Raw bodies, prompts, outputs, credentials and provider errors are never stored.
+
+`billing_resolutions` stores original request, stable operation identity, authenticated actor, type/reason/reference, actual/collected charge, known merchant shortfall and exact submitted decision inputs for replay conflict checks. Unknown actual/shortfall remain NULL. Ordinary holds/collected values use BIGINT. Actual exceptional charge and known shortfall use exact `NUMERIC(40,0)` to preserve charges too large to collect without overflowing BIGINT; this is a deliberate representation extension, not floating-point accounting.
+
+New indexes cover unfinished execution deadlines/request IDs, customer request linkage and ordered evidence lookup. Existing request pagination and ledger sequence indexes remain. Existing constraint validation is not retroactively imposed on potentially inconsistent legacy request/key ownership; new writes are constrained.
+
+Persisted execution status remains `started/completed/incomplete/failed/cancelled/timeout`. Billing transitions are `RESERVED -> SETTLED`, `RESERVED -> RELEASED` (fenced no intent), or `RESERVED -> RECONCILIATION_REQUIRED`. Reconciliation may retry known durable Usage or reach a controlled terminal resolution. SETTLED/RELEASED are financial terminal states; they never reopen. Execution outcome and billing outcome are independent. An expired/resolved execution cannot claim dispatch. A recorded intent can remain externally ambiguous even when no actual POST reached the provider.
+
+## Transaction and locking contracts
+
+`billing_admit` revalidates Customer/key scope, owned active Entitlement, current model/product, immutable rights/tariff, active dedicated assignment/Source, ownership history, explicit mapping, approved base URL and time eligibility. It derives the exact hold in SQL, invokes the existing `catalog_reserve`, inserts the request and attribution, and commits all effects together. Failures roll back all effects. Application admission uses one server-generated request identity, resolving a lost reply through lookup of that identity; it never creates another reservation to resolve an uncertain commit. Client HTTP requests have no new idempotency contract.
+
+Admission lock order is shared coverage advisory lock `725190133`, Customer SHARE, key SHARE, Entitlement UPDATE, model SHARE, product SHARE, assignment SHARE, Source SHARE, mapping SHARE. The shared advisory lock allows concurrent admissions while excluding existing exclusive multi-row coverage mutations. Activation/replacement/mapping preserve the accepted exclusive coverage hierarchy; assignment creation retains Customer -> Source ordering. Key policy mutation takes key UPDATE without acquiring Entitlement UPDATE. Customer disable serializes through Customer locking; adjustments/revocation through Entitlement UPDATE. Expiry is checked using `clock_timestamp()` after lock waits.
+
+Financial terminal/resolution order is Entitlement UPDATE -> billing UPDATE -> reservation UPDATE. Ledger numbering reuses the already held Entitlement lock. Dispatch/observation take only the billing row and never acquire Entitlement afterwards, avoiding an inversion. Recovery has a separate transaction-scoped try-advisory lock `725190134` for bounded scan coordination, then the same financial hierarchy. No transaction remains open across DNS, provider execution, streaming, backpressure or cancellation.
+
+`billing_claim` is single-use, binds the admitted execution UUID and verifies deadline, live hold and no finalization. Its committed intent precedes network POST. A lost reply does not authorize retry. The caller checks the remaining deadline and full execution cancellation before connecting. Recovery never takes over execution or resets intent. At-most-one logical claim and idempotent financial effects do not establish exactly-once external execution across arbitrary failures.
+
+## Estimation, selection, forwarding and settlement
+
+The supported contract, exact formulas, trusted configuration bounds, failure matrix and operational examples are documented in README Task 1.4. The estimator counts UTF-8 bytes and fixed structural overhead for every accepted text field; this is a documented conservative heuristic, not a tokenizer proof. Unsupported expanding features are rejected. Default/max cap, input limit, safety basis points and recovery settings fail configuration validation when invalid. The effective dispatched request carries the cap and mapped upstream model.
+
+`PackageSelectionService` is reused with a typed read-only database dependency and optional trusted safety margin. It keeps preferred/expiry/creation/ID ordering and per-candidate tariff checks; fallback cannot merge balances or escape a locked key. Discovery requires a positive available minimum hold and compatible current policy coverage without contacting providers.
+
+JSON and recognized SSE terminal Usage validate nonnegative safe integers and optional exact totals. Nested detail fields are not charged again. Ordinary actual charge is calculated from the original tariff in SQL without the reservation margin. Valid Usage on failed execution still bills. Zero actual cost settles without an artificial zero ledger entry. Incremental SSE and transport security remain; protocol-level model metadata is normalized without touching generated text. Earlier content is not held until terminal Usage. Terminal evidence/finalization are attempted before forwarding terminal metadata.
+
+Evidence commits independently before a separately fallible financial transaction. Financial failure cannot erase that committed observation. A valid JSON result remains deliverable with `X-TNS-Billing-Status=PENDING`; SSE uses request correlation and Usage inspection once headers have been sent. Cleanup is bounded independently of the client socket by PostgreSQL statement timeout. Missing/invalid Usage, timeout/disconnect after intent and unknown external execution retain HELD reservations. If the process/database fails before evidence is durably stored, in-memory Usage can still be lost; recovery must treat that case as ambiguous.
+
+Ordinary finalization atomically mutates the existing reservation/Entitlement/ledger and request billing state. Actual charge above original hold remains HELD with exact evidence/charge and `ACTUAL_CHARGE_EXCEEDS_RESERVATION`. The existing ordinary primitive still rejects above-hold settlement. Exceptional settlement is guarded by a matching immutable overshoot resolution and requires the extra amount to fit currently unheld Credit. Other requests' holds cannot be consumed. Explicit known-shortfall collection cannot exceed the original hold or known actual charge. Unknown waivers preserve NULL actual/shortfall and acknowledge merchant risk.
+
+## Recovery, Admin API and observability
+
+Automatic recovery is configurable (default 30 seconds, batch 25, bounded 1–100) with process overlap prevention, cross-instance scan coordination, deadline/UUID order and safe shutdown. It releases expired pre-intent records under the same row fence as dispatch, retries durable Usage, and preserves post-intent ambiguity. Already classified unknown records are not rescanned indefinitely without new evidence. `node dist/cli.js billing-recover 25` validates and uses the restricted runtime pool; it does not open an owner connection.
+
+Three Admin routes (`GET /admin/billing/reconciliation`, `GET /admin/billing/reconciliation/:requestId`, `POST /admin/billing/reconciliation/:requestId/resolve`) raise the Admin count from 51 to 54. All reuse session and transport guards. Listing is bounded/filterable; detail exposes safe attribution/evidence/history. Manual resolution requires elapsed execution authority and unresolved billing. Resolution types are SETTLE_VERIFIED_USAGE, SETTLE_OVERSHOOT, ABSORB_KNOWN_SHORTFALL, RELEASE_PROVEN_NO_CHARGE and WAIVE_UNRESOLVED_CHARGE. Submitted Usage cannot overwrite accepted conflicting evidence. Financial effects, terminal request state, resolution and `BILLING_RESOLVE` Audit action commit together. Equivalent replay is harmless and conflicting payloads fail. Admin references attest operational verification, not cryptographic provider truth.
+
+Customer Usage adds billing state, string-or-NULL collected microcredits and pending indication with existing Customer isolation. Admin Usage adds safe Entitlement/model/tariff/estimate/hold/actual/collected/reason fields. Key metadata now reports `live_gateway_policy_enforced=true`. Errors retain existing safe generic HTTP semantics: unsupported contract 400, authentication 401, no eligible admission 503, controlled resolution conflicts 409; no raw database/provider errors are exposed. Structured runtime events carry safe request correlation for admission, dispatch, finalization and recovery. Failed cleanup logs bounded safe messages; original financial evidence and Audit remain the operational source of truth.
+
+`CreditEngine.checkLiveConsistency` extends read-only verification to live reservation identity and billing/reservation terminal correspondence. `checkConsistency` continues checking posted balance against ledger and reserved balance against HELD reservations. Neither method repairs data.
+
+## Security and deployment boundary
+
+Both restricted grants scripts and startup validators are synchronized with migration 008, all new tables, sequences, definer and trigger functions. Gateway gets safe selection/discovery reads and narrow admit/claim/observe/finish/recover functions; Admin gets safe reads and resolve only. Neither receives direct financial or billing mutation. Old unbilled admission and direct request INSERT/UPDATE are revoked and stale grants fail effective startup validation. SECURITY DEFINER owners/search paths/PUBLIC/grant options remain checked. Admin cannot read upstream credentials or impersonate execution. Authentication is enforced by backend guards; SQL trusts authenticated backend context and developer policy snapshots, as in the accepted architecture. The two pools share one application process, not a process security boundary.
+
+Runtime verification scripts now assert the new denied paths; configure-runtime validates complete effective ACLs before storing a configured runtime URL. These remote-capable scripts were edited but **not executed against any remote environment**. Local role behavior and actual Nest startup are tested instead.
+
+Future upgrade requires stopping/draining all old unbilled instances, reviewing/backing up data, owner application of 008, both grants scripts, effective privilege checks, coordinated restart and approved smoke validation. Mixed old/new rolling compatibility is not supported. Policy snapshots must agree across instances; restart all instances when changing them. No commercial rights, real-provider compatibility or deployment readiness is asserted. Production blockers include provider/cap/Usage contract verification, commercial authorization, operational policy approval, backups and approved cutover.
+
+## Test and regression evidence
+
+New tests cover the actual restricted-role NestJS path, the complete C001 two-product/three-model scenario, Universal/Restricted discovery and selection, original mapping/tariff attribution, exact 100/10/6/94 Credit accounting, live 80/80 contention against 100 Credit, shared keys, incremental SSE barriers, replacement and commercial publication. PostgreSQL row locks and observed lock waits coordinate admission contention; there are no blind deadlock retries.
+
+Billing tests exercise exact margins/rounding/overflow, unsupported shapes, per-candidate tariffs, malformed/zero/failed Usage, unknown holds, overshoot/insufficient extra funds/merchant shortfall, idempotent waiver and conflicting replay, Audit rollback, actual reservation/request rollback, lost admission/claim replies, single-use fencing, expiry after lock wait, policy/cross-Customer denial, durable evidence recovery and append-only restricted ACLs. SIGKILL tests interrupt real child processes after admission, intent and evidence (the evidence stage executes a real local mock POST), then prove recovery sends no extra POST. Other state/race tests use real SQL transactions; these are distinguished from process interruption tests.
+
+Migration tests upgrade representative populated 007 data, preserve exact ledger IDs/times/entry numbers and standalone holds, and prove recovery ignores them. Earlier migration/checksum/release/transport/authentication scenarios remain represented.
+
+Necessary regression changes: owner-only fixtures now create explicit catalog mappings, published terms and funded active Entitlements; transport-only requests include text input. Billing cannot be disabled. Expected live policy metadata changes from false to true. Gateway selection metadata SELECT is now required, while mutation stays forbidden. Startup ACL probes therefore use forbidden key label access instead of the newly required policy field. Historical owner-only admission tests remain historical foundation checks; actual runtime unbilled execution is separately denied. Admission barriers now target the billed function; a pending Entitlement must fail live authorization until activation completes. Existing security, routing, ownership, usage, cancellation, timeout, SSE and transport assertions are retained.
+
+The final executed validation totals and migration checksums are recorded below after completion of the full suite. Independent Technical Reviewer acceptance remains with the Project Owner.
+
+
+# BÁO CÁO IMPLEMENTATION — SHOP TNS TASK 1.4
+
+## 1. Tổng quan kết quả
+
+**PASS — implementation Task 1.4 hoàn tất trong repository, sẵn sàng static review.** Mandatory live Billing đã được nối vào Gateway; đây không phải xác nhận đã triển khai production. Build PASS; automated tests 173/173 PASS; migration 008 và nâng cấp dữ liệu cũ PASS trên PostgreSQL cô lập. Không còn blocker implementation được phát hiện qua validation đã chạy. Commercial authorization, provider thật và production deployment: NOT VERIFIED.
+
+## 2. Checkpoint trước implementation
+
+Commit thực tế: `18ecfc1 Product Catalog, Entitlements & Credit Engine`. Working tree ban đầu sạch; diff/stat/check không có nội dung. Baseline chạy riêng trên bản export commit: 135/135 PASS, 127 leaf, 8 parent, FAIL/CANCEL/SKIP đều 0. Hash migrations 005–007 khớp yêu cầu; toàn bộ 001–007 giữ nguyên. Không có checkpoint discrepancy.
+
+## 3. Các quyết định nghiệp vụ B1–B6
+
+| Decision | Implementation | Evidence | Status |
+| --- | --- | --- | --- |
+| B1 | Entitlement/key/model/source authorization bắt buộc trước dispatch | Gateway, `billing_admit`, tests live authorization | PASS |
+| B2 | Text estimate, finite cap, margin và tariff riêng từng candidate | `contract.ts`, selection, test hold 73/146 microcredits | PASS |
+| B3 | Usage hợp lệ mới settle; unknown giữ HELD | JSON/SSE, tests missing/invalid/failed Usage | PASS |
+| B4 | Overshoot giữ actual + hold; Admin resolution kiểm soát | SQL resolve và tests shortfall/overshoot | PASS |
+| B5 | Durable intent/evidence, bounded recovery, không resend | Recovery và ba SIGKILL barriers | PASS |
+| B6 | Models chỉ là public IDs được key/Entitlement cho phép | Discovery và C001/K001/K002 tests | PASS |
+
+Q1–Q5 được giữ: Universal/Restricted và preference/fallback; validity bắt đầu khi activation; immutable purchased Plan Version/tariff; explicit mapping; BigInt/exact SQL arithmetic. Ledger API vẫn `ORDER BY entry_no DESC`.
+
+## 4. Kiến trúc Gateway sau Task 1.4
+
+```mermaid
+flowchart LR
+ A[Authentication] --> V[Validation] --> E[Estimation] --> P[Package Selection]
+ P --> D[Atomic Admission + Reservation] --> I[Dispatch Intent] --> U[Upstream Execution]
+ U --> O[Durable Usage Evidence] --> F[Atomic Billing Finalization]
+ F --> R[Recovery / Admin Reconciliation]
+```
+
+Gateway dùng restricted pool; Admin dùng pool riêng. Không mở privileged hidden connection và không giữ transaction trong network/stream. Chi tiết sequence, lock hierarchy và transport nằm trong phần Task 1.4 tiếng Anh phía trên và README.
+
+## 5. Database Schema và Migration
+
+Một migration cộng thêm: `008_gateway_billing_integration.sql`. Bảng mới: `request_billing`, `billing_evidence`, `billing_resolutions`. `api_requests` thêm billing status. `api_keys`, assignments, requests và reservations thêm identity/ownership constraints phục vụ composite FKs. Reservation ordinary-settlement vẫn bị giới hạn bởi hold trong primitive; exceptional settlement phải có resolution phù hợp.
+
+Các hàm mới: `billing_admit`, `billing_claim`, `billing_observe`, `billing_finish`, `billing_recover`, `billing_resolve` và hai guard triggers. Index hỗ trợ unfinished deadline/UUID, Customer linkage và evidence ordering. ERD ở phần Database design phía trên. Request/reservation linkage là một-một cho live traffic; standalone foundation reservations không bị ép vào live requests. Legacy status là LEGACY_UNBILLED, không retroactive debit hay sửa token/source/ledger.
+
+## 6. Billing State Machine
+
+Persisted execution states: started, completed, incomplete, failed, cancelled, timeout. Billing: LEGACY_UNBILLED, RESERVED, SETTLED, RELEASED, RECONCILIATION_REQUIRED. RESERVED/reconciliation tương ứng HELD; terminal state tương ứng reservation terminal. Không reopen và không đổi attribution. Claim cần execution UUID đúng, hold còn hiệu lực, chưa dispatch/finalize và chưa hết deadline. Late/conflicting evidence được giữ để inspect, không tạo debit thứ hai; Admin detail có chỉ dấu late/conflict.
+
+## 7. Live Authorization và Model Discovery
+
+Revalidation trong SQL kiểm tra Customer/key, policy scope, Entitlement hiện tại, model/product, immutable tariff/right, assignment/source, lịch sử ownership, mapping và approved Base URL. Preferred ưu tiên khi eligible; Universal auto-switch mới fallback; Restricted/locked Universal không fallback. Discovery trả union public models theo key scope, trừ Entitlement pending/expired/revoked/không còn minimum available Credit hoặc không có coverage phù hợp. Không gọi upstream, reserve hay deduct.
+
+## 8. Reservation Estimation
+
+Chỉ text string hoặc bounded message/input_text forms và instructions được hỗ trợ. Tools/media/files/references/background/provider extensions bị từ chối. UTF-8 byte heuristic có structural overhead; không khẳng định upper bound mọi tokenizer. Config default cap 1024, max cap 8192, max estimate 100000, margin 1000 bps; README ghi đủ units/ranges. Tính exact ceiling ở cuối, minimum hold 1, overflow hold bị từ chối. Ví dụ đã test: `hi` estimate 50, cap 16, rates 1000000/1000000, margin 1000 => hold 73; actual 3+2 => charge 5 microcredits.
+
+## 9. Atomic Admission
+
+Một transaction revalidate, reserve, tăng reserved balance và insert request/attribution. Request UUID/execution UUID tạo phía server; lost admission reply lookup lại cùng identity. Equivalent replay có một reservation; conflicting replay bị từ chối. Lock order: shared coverage advisory -> Customer -> key -> Entitlement -> model -> product -> assignment -> Source -> mapping. Financial terminal order: Entitlement -> billing -> reservation. Expiry kiểm tra lại sau lock wait. Runtime không còn EXECUTE old unbilled admission hoặc direct request INSERT/UPDATE.
+
+## 10. JSON và SSE Billing
+
+Dispatch dùng upstream mapping snapshot và finite cap; protocol model metadata về public ID, generated text không bị replace. JSON valid Usage thường settle trước response; nếu DB cleanup lỗi vẫn giao kết quả upstream hợp lệ với header PENDING. SSE forward từng frame, chỉ xử lý settlement trước terminal frame; Usage terminal đã parse vẫn được cleanup nếu disconnect khi đang ghi frame trước đó. Duplicates không nhân debit. Timer theo durable deadline; transport kiểm tra deadline lại sau DNS trước mở connection. Không provider POST retry.
+
+## 11. Credit Settlement và Financial Integrity
+
+Evidence commit riêng trước financial finalization. Actual charge dùng tariff gốc, không margin. Reservation/Entitlement/ledger/request state commit hoặc rollback cùng nhau. Zero charge không tạo zero ledger entry. Unknown không thành zero và không thu full hold. Business test đã xác nhận 100 Credit posted, 10 held/90 available trước upstream; Usage tạo actual 6, sau settle còn 94 posted, 0 held/94 available, đúng một debit. `checkConsistency` và `checkLiveConsistency` kiểm tra balances, holds, linkage và billing states.
+
+## 12. Actual Charge Overshoot
+
+Test actual 2000 microcredits với hold 73 giữ HELD và actual thật. Controlled full settlement chỉ sử dụng phần unheld đủ bù chênh lệch. Insufficient funds vẫn unresolved; merchant resolution thu 10 và ghi shortfall 1990. Không lấy từ Entitlement khác hoặc hold khác. Unknown waiver giữ actual/shortfall NULL; collected 0 không có nghĩa upstream miễn phí. Resolution, reason/reference, actor và Audit được lưu nguyên tử.
+
+## 13. Crash Recovery
+
+Execution UUID, deadline và intent phân biệt trước/sau quyền dispatch. Batch mặc định 25, interval 30000 ms; configurable bounded, không overlap trong process, try-advisory lock phối hợp các instance. Lệnh restricted runtime: `node dist/cli.js billing-recover 25`. Expired pre-intent bị fence/release; post-intent unknown giữ hold; durable Usage retry financial operation, không POST lại. Ba test SIGKILL thực tế sau admission, intent và evidence; stage evidence có local mock POST thật. Các test race khác dùng real SQL lock/state, không được mô tả thành process crash.
+
+## 14. Admin API và Usage API
+
+| Method | Path | Purpose | Authentication | Audit Action |
+| --- | --- | --- | --- | --- |
+| GET | /admin/billing/reconciliation | Bounded unresolved listing | Admin session + transport guards | Read only |
+| GET | /admin/billing/reconciliation/:requestId | Safe attribution/evidence/history | Same | Read only |
+| POST | /admin/billing/reconciliation/:requestId/resolve | Controlled financial resolution | Same | BILLING_RESOLVE |
+| GET | /v1/models | Eligible public model discovery | Customer API Key | Read only |
+| POST | /v1/responses | Mandatory billed execution | Customer API Key | Financial evidence/ledger |
+| GET | /api/usage | Customer-safe billing state/charge | Customer API Key | Read only |
+| GET | /admin/usage, /admin/customers/:customerId/usage | Extended safe billing metadata | Admin session | Read only |
+
+Thêm 3 Admin endpoints; tổng thực tế 54. Safe request ví dụ: `{"operationReference":"review-example-1","resolutionType":"SETTLE_VERIFIED_USAGE","reason":"Verified synthetic Usage","evidenceReference":"synthetic-record","inputTokens":"3","outputTokens":"2"}`. Customer billing fields ví dụ: `{"billing_status":"SETTLED","charged_units":"5","billing_pending":false}`. Actor không lấy từ body; strings giữ exact integer values.
+
+## 15. Security và Database Privileges
+
+| Operation | Gateway | Admin | Trusted owner |
+| --- | --- | --- | --- |
+| Billed admit/claim/observe/finish/recover | Narrow EXECUTE | Denied | Provisioning/migration authority |
+| Discretionary resolve | Denied | Narrow EXECUTE | Trusted |
+| Direct financial/history mutation | Denied | Denied | Trusted boundary |
+| Admin password/session secrets | Denied | Existing auth-only access | Trusted |
+| Upstream credential decryption path | Existing trusted Gateway | No credential SELECT | Trusted provisioning |
+| Old unbilled admission | Denied | Denied | Historical owner-only |
+
+Definers có fixed search_path, qualified relations, trusted ownership và no PUBLIC EXECUTE. Startup validators kiểm tra effective ACLs, grant options, memberships, ownership, elevated flags và version-supported privileges. Stale old-admission/direct-insert grants bị actual startup tests từ chối. Backend là trust boundary xác thực HTTP/evidence; SQL không tự xác thực external session. Không tuyên bố process isolation giữa hai pools.
+
+## 16. Danh sách file thay đổi
+
+File mới:
+
+- `migrations/008_gateway_billing_integration.sql`
+- `src/billing/admin.ts`
+- `src/billing/billing.ts`
+- `src/billing/contract.ts`
+- `test/billing-business.test.cjs`
+- `test/billing-migration.test.cjs`
+- `test/billing-worker.cjs`
+- `test/billing.test.cjs`
+
+File sửa:
+
+- `.env.example`
+- `IMPLEMENTATION.md`
+- `README.md`
+- `deploy/least-privilege.sql`
+- `deploy/runtime.env.example`
+- `deploy/source-admin-privileges.sql`
+- `scripts/configure-runtime.cjs`
+- `scripts/verify-runtime.cjs`
+- `src/admin/admin.module.ts`
+- `src/admin/management.ts`
+- `src/admin/privileges.ts`
+- `src/catalog/credit.ts`
+- `src/catalog/entitlements.ts`
+- `src/catalog/selection.ts`
+- `src/cli.ts`
+- `src/config.ts`
+- `src/gateway/gateway.module.ts`
+- `src/gateway/sse.ts`
+- `src/provider/provider.module.ts`
+- `src/sources/upstream-policy.ts`
+- `src/usage/usage.module.ts`
+- `test/admin-final-patch.test.cjs`
+- `test/admin.test.cjs`
+- `test/catalog-migration.test.cjs`
+- `test/catalog.test.cjs`
+- `test/final-patch.test.cjs`
+- `test/gateway-startup.test.cjs`
+- `test/helpers.cjs`
+- `test/integration.test.cjs`
+- `test/privileges.test.cjs`
+- `test/sources.test.cjs`
+- `test/task13-final-patch.test.cjs`
+
+Không xóa file. Migration chịu trách nhiệm invariants; src/billing cho contract/orchestration/Admin; gateway/SSE/provider cho dispatch/evidence/transport; catalog cho selection/exact accounting/consistency; usage/Admin metadata cho safe inspection; grants/validators/scripts cho restricted roles; tests cho real local behavior; README/IMPLEMENTATION/env examples cho vận hành.
+
+## 17. Kết quả Automated Tests
+
+| Suite | Total | Leaf | Parent | PASS | FAIL | CANCEL | SKIP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Accepted baseline | 135 | 127 | 8 | 135 | 0 | 0 | 0 |
+| Final implementation | 173 | 163 | 10 | 173 | 0 | 0 | 0 |
+
+Tăng 38 tests. Coverage gồm live authorization/key policies/model discovery, exact estimates, atomic rollback/replay/lost replies, real lock contention/expiry, JSON/SSE/dedup/invalid/unknown Usage, overshoot/merchant shortfall, Audit rollback, process crash recovery, schema upgrade và restricted startup. Không dựa vào test count để suy ra thương mại/provider compatibility.
+
+## 18. Các thay đổi đối với regression fixtures
+
+Fixtures owner-only bổ sung Product/mappings/published terms/active funded Entitlements; transport requests có text input. Không có billing bypass hoặc owner HTTP pool. Assertions cũ về authentication, routing, Source ownership, transport, cancellation, timeout và redaction được giữ. Những expectation nghiệp vụ đổi có chủ đích: live policy metadata true; model discovery dùng public Entitlement scope thay raw upstream catalog; Gateway được đọc selection metadata nhưng vẫn không được mutate; pending Entitlement phải bị live Gateway từ chối trước activation. Lock barriers chuyển sang billed admission; historical owner-only function tests chỉ kiểm tra foundation cũ. Chi tiết theo file ở phần implementation tiếng Anh.
+
+## 19. Validation Commands và Migration Checksums
+
+| Command / environment | Result |
+| --- | --- |
+| npm run build | PASS |
+| npm test | PASS — 173/173 |
+| npm run check:secrets | PASS — 111 candidate files |
+| git diff --check | PASS |
+| git status/diff stat/untracked/log | PASS — inspected, changes uncommitted |
+| Node / npm | v24.22.0 / 11.19.1 |
+| OS | Linux 7.0.0-44-generic x86_64 |
+| PostgreSQL | 18.6 embedded local |
+| Clean migration / populated 007 upgrade / repeat grants | PASS |
+| Remote environment verification / deployment / real provider | NOT VERIFIED — ngoài phạm vi, không kết nối |
+
+SHA-256 before/after migrations 001–007 được tính trực tiếp từ HEAD và working tree:
+
+| Migration | Before | After |
+| --- | --- | --- |
+| 001_initial.sql | `b0e2fa94cc09122012c79ff05d07408b36bd5d1406ce6e37f5a4a808a8483ee2` | `b0e2fa94cc09122012c79ff05d07408b36bd5d1406ce6e37f5a4a808a8483ee2` |
+| 002_sources.sql | `76f1a37b96f175443b2de0e8b26a01de3dd03bcaa26fb392141bdd78bc19c463` | `76f1a37b96f175443b2de0e8b26a01de3dd03bcaa26fb392141bdd78bc19c463` |
+| 003_request_admission.sql | `bb96f1fe47b13333687696e9190a079b99298a2646918fcb3ed138131069a02a` | `bb96f1fe47b13333687696e9190a079b99298a2646918fcb3ed138131069a02a` |
+| 004_admin_management.sql | `139ef9b185cf91839459bfa300aabd4decefe0f47a63ddf9b9ecd43007c3967e` | `139ef9b185cf91839459bfa300aabd4decefe0f47a63ddf9b9ecd43007c3967e` |
+| 005_admin_session_safety.sql | `cb50076008f1e6f783a80e754a94a756f3061c0cf142045fd1a75472928274c3` | `cb50076008f1e6f783a80e754a94a756f3061c0cf142045fd1a75472928274c3` |
+| 006_product_catalog_credit_engine.sql | `4645fdaced0e74d48c310682fbb1ae0e790967134d46e1adb18c9f04eec18500` | `4645fdaced0e74d48c310682fbb1ae0e790967134d46e1adb18c9f04eec18500` |
+| 007_financial_integrity_source_policy.sql | `9b3b4a26de19a4e13a292e4d9d51203d0d4b75fde61738bfa095bbc9ab59ccc7` | `9b3b4a26de19a4e13a292e4d9d51203d0d4b75fde61738bfa095bbc9ab59ccc7` |
+
+Migration mới `008_gateway_billing_integration.sql`: `e34913c87f8e28b905c61c2a73af10db2fdde8294201bdc3735df065b8225fa8`.
+
+## 20. Acceptance Criteria
+
+| Acceptance Criterion | Evidence | Status |
+| --- | --- | --- |
+| AC-01 Checkpoint integrity | HEAD/hash 001–007 unchanged | PASS |
+| AC-02 Mandatory billing | Gateway + revoked old runtime paths | PASS |
+| AC-03 Key policy | Live Universal/Restricted/locked tests | PASS |
+| AC-04 Entitlement authorization | Live rejection matrix and expiry wait | PASS |
+| AC-05 Discovery | C001 public model scope, read-only tests | PASS |
+| AC-06 Estimation | Bounded contract, per-tariff exact tests | PASS |
+| AC-07 Atomic admission | Real insert failure and reservation rollback | PASS |
+| AC-08 Concurrency | Real shared Entitlement waits; 80/80 vs 100 Credit | PASS |
+| AC-09 Source compatibility | Mapping/ownership/policy and replacement tests | PASS |
+| AC-10 Durable dispatch | Single-use claim/deadline/fence tests | PASS |
+| AC-11 No unsafe retry | Lost claim, failures and recovery keep POST count | PASS |
+| AC-12 JSON settlement | Exact 100/10/6/94 business scenario | PASS |
+| AC-13 SSE settlement | Incremental barrier, duplicate and conflict tests | PASS |
+| AC-14 Immutable tariff | New publication/in-flight original tariff tests | PASS |
+| AC-15 Evidence integrity | Separate evidence commit, malformed/zero/late tests | PASS |
+| AC-16 Unknown outcome | Missing/invalid/timeout/disconnect retain hold | PASS |
+| AC-17 Overshoot | Exact actual preservation, no automatic extra debit | PASS |
+| AC-18 Recovery | SIGKILL x3, race and durable evidence retry | PASS |
+| AC-19 Reconciliation | Auth guards, replay, Audit rollback tests | PASS |
+| AC-20 Ledger integrity | Existing append-only sequence and consistency checks | PASS |
+| AC-21 Usage isolation | Customer scope and safe metadata tests | PASS |
+| AC-22 Least privilege | Restricted roles deny direct mutation/legacy admission | PASS |
+| AC-23 Startup security | Actual unsafe-grant startup rejection | PASS |
+| AC-24 Legacy preservation | Populated 007 upgrade snapshot | PASS |
+| AC-25 Regression integrity | Full suite, baseline scenarios retained/adapted | PASS |
+| AC-26 End-to-end | C001 two Products, three models, JSON/SSE/contention | PASS |
+| AC-27 Documentation | Current README + dedicated implementation/report | PASS |
+| AC-28 Scope boundary | No later milestone/commit/deployment/provider call | PASS |
+| AC-29 Validation | Executed build/test/secrets/diff checks | PASS |
+
+## 21. Sai khác, Blockers và Technical Backlog
+
+Không có blocker implementation được phát hiện. Dùng related billing table thay vì nhồi tất cả attribution vào api_requests; exact NUMERIC(40,0) chỉ cho actual/merchant shortfall có thể vượt BIGINT. No-charge release yêu cầu authoritative zero Usage; không suy từ HTTP error. Intent đã ghi mà outcome không rõ được giữ conservative. Có giới hạn tám runtime observations; conflicting evidence không có API sửa history, cần investigation. Pagination offset bounded có thể dịch chuyển khi concurrent inserts.
+
+Production còn NOT VERIFIED: commercial distribution rights, cap enforcement/tokenizer/Usage của provider thật, policy values thương mại, live provider behavior và môi trường deployment. Trước production cần review, backup và coordinated cutover dừng hết old unbilled instances; không hỗ trợ mixed-version rolling deployment. Không có exactly-once external execution guarantee. Không có Dashboard/payment/procurement/debt system. Chỉ Project Owner quyết định acceptance và phê duyệt production sau review.
+
+## 22. Files đề xuất gửi Reviewer
+
+1. Migration/schema: `migrations/008_gateway_billing_integration.sql`, tham chiếu 006/007 không đổi.
+2. Live admission: `src/gateway/gateway.module.ts`, `src/billing/billing.ts`, `src/catalog/selection.ts`.
+3. Billing/Credit: `src/billing/contract.ts`, `src/catalog/credit.ts`, SQL financial functions.
+4. JSON/SSE: `src/gateway/sse.ts`, `src/provider/provider.module.ts`, `src/sources/upstream-policy.ts`.
+5. Dispatch/recovery: `src/billing/billing.ts`, `src/cli.ts`, SQL claim/finish/recover.
+6. Admin reconciliation: `src/billing/admin.ts`, `src/admin/admin.module.ts`, `src/admin/management.ts`, `src/usage/usage.module.ts`.
+7. Database security: hai deploy grants scripts, `src/admin/privileges.ts`, `scripts/configure-runtime.cjs`, `scripts/verify-runtime.cjs`.
+8. Tests: `test/billing.test.cjs`, `test/billing-business.test.cjs`, `test/billing-migration.test.cjs`, `test/billing-worker.cjs`, `test/helpers.cjs` và các regression test files trong danh sách mục 16.
+
+Không gửi secret configuration files. README/IMPLEMENTATION và placeholder env examples cung cấp operational context.
+
+## 23. Kết luận
+
+Task 1.4 implementation-complete và sẵn sàng independent static review với phạm vi local đã xác minh. Không khẳng định Technical Reviewer đã chấp nhận hoặc production đã sẵn sàng. Changes giữ uncommitted; không push/deploy; Task 2.0 chưa bắt đầu. Quyền phê duyệt cuối cùng thuộc Project Owner.
+
+
+# Task 1.4 — Final Patch sau Independent Static Review
+
+Báo cáo bổ sung này mô tả trạng thái sau Final Patch và thay thế các mô tả hành vi hiện tại mâu thuẫn trong báo cáo Task 1.4 trước đó; các milestone cũ được giữ nguyên làm lịch sử.
+
+## 1. Tổng quan Final Patch
+
+Đã sửa F01–F09 trong phạm vi Gateway text-only và mô hình Credit hiện có. Giữ mandatory Entitlement, tariff bất biến, atomic admission, bảo vệ các hold khác, không retry upstream POST, không sửa Ledger đã ghi. Không triển khai Task 1.5/2.0, tool calling, Dashboard hoặc hệ thống debt mới. Chỉ dùng PostgreSQL local cô lập và mock upstream tổng hợp.
+
+## 2. Checkpoint và baseline trước sửa
+
+Checkpoint Git vẫn là `18ecfc1 Product Catalog, Entitlements & Credit Engine`. Trước sửa đã chạy `git status --short`, `git diff --stat`, `git diff --check`, `git log -1 --oneline`, `git ls-files --others --exclude-standard`: có 32 tracked files modified và 8 untracked entries của Task 1.4, diff check PASS. Chưa commit Task 1.4 không đồng nghĩa migration chưa chạy trong môi trường persistent.
+
+Snapshot byte-for-byte trước sửa tại `/tmp/shop-tns-task14-prepatch-ii9n_ajj`, manifest `prepatch-hashes.json`; node_modules dùng symlink. Baseline chạy độc lập từ snapshot bằng cùng lệnh npm test: **173/173 PASS; 163 leaf, 10 parent; FAIL 0, CANCEL 0, SKIP 0**. Log local: `/tmp/task14-finalpatch-baseline.log`. Mọi scenario cũ được giữ; test conflict cũ được tăng độ chặt thay vì bỏ.
+
+## 3. Finding matrix F01–F09
+
+Các vị trí dưới đây tính ở bản Final Patch. Test trong `test/billing-review.test.cjs` dùng PostgreSQL thật và các role Gateway/Admin bị giới hạn.
+
+| Finding | Nguyên nhân và sửa cụ thể | Source và bằng chứng tự động | Trạng thái local |
+| --- | --- | --- | --- |
+| F01 HIGH | Numeric division có thể làm tròn quotient trước ceil. Thay bằng div(n+d-1,d), kiểm tra bounds trước cast; actual/shortfall giữ NUMERIC. | 009:26 admission, :139 finish, :218 resolve. Test :67 “F01 SQL admission and settlement exactly match BigInt at all accounting boundaries”; :79 “F01 actual charge above BIGINT remains exact and Admin shortfall uses the original tariff”; upgrade test :6. | PASS |
+| F02 HIGH | Finalize terminal đầu khi chunk đã có evidence khác. Gom observations đã parse, persist batch atomic, sticky conflict/incomplete/overflow, NULL actual/tokens khi chưa xác minh. | Gateway :55–80; billing.ts:79 observeMany; 009:91/:139. Test :87 “F02 deterministic single parsed chunk duplicates settle once; known conflicts keep HELD with unknown actual”; :92 “F02 known candidate insert failure cannot settle a partial evidence set”; :97 “F02 late conflict and observation overflow remain bounded observable anomalies”; authenticated HTTP regression trong billing.test.cjs. | PASS |
+| F03 HIGH | Resolve cũ chặn mọi conflict. Thêm selectedEvidenceId hoặc attested Usage cùng explicit acknowledgement, immutable decision/replay, waiver NULL. | billing/admin.ts:29; 009:218. Test :101 “F03 investigated conflict selects immutable evidence, checks replay, Audit rollback and waiver”, gồm thiếu tiền/bảo vệ hold khác; F01 :79 kiểm tra resolution exact. | PASS |
+| F04 MEDIUM | Throw trên estimate overflow làm mất Universal fallback. Tách unrestricted estimate và bounds eligibility từng candidate. | contract.ts:33; selection.ts:90. Test :119 “F04 overflowing preferred estimate permits only Universal auto-switch fallback”. | PASS |
+| F05 MEDIUM | Predicate deadline cũ được đánh giá trước row-lock wait. Lock billing row trước, rồi kiểm tra DB clock/identity/HELD/single-use. | 009:77; app vẫn recheck deadline. Test :125 “F05 original and corrected claims are observed waiting before deadline and resumed after expiry”. | PASS, có tái hiện cũ |
+| F06 MEDIUM | Một record fail rollback cả batch; scan status có thể stale. Nested exception mỗi record, bounded retry/backoff, re-read dưới lock và thời gian scan hữu hạn. | 009:182; cli.ts billing-recover timeout. Test :138 “F06 failing recovery record has isolated rollback and backoff; later records recover exactly once”; :146 “F06 recovery refreshes execution metadata after its Entitlement lock wait”; :181 recovery/Admin race. | PASS |
+| F07 MEDIUM | Mọi JSON status không failed/incomplete bị coi completed. Tách authority classifier khỏi numeric validator, chỉ explicit terminal hoặc synchronous fixture được mô tả. | contract.ts:41; gateway.module.ts:43/:86. Test :152 “F07 authenticated JSON accepts only supported final or synchronous legacy Usage”. | PASS |
+| F08 MEDIUM | Gateway đọc toàn bảng evidence/resolution không cần thiết. Revoke, allowlist tám billing columns, đồng bộ grants/validator/verify. | admin/privileges.ts:37; hai deploy scripts; scripts/verify-runtime.cjs; 009 cuối file. Test :203 “F08 least privilege denies evidence/resolution reads and nonessential billing columns”; ba actual Nest startup probes trong gateway-startup.test.cjs. | PASS |
+| F09 LOW | role coercion, null cap, SETTLED reason sai và thiếu reverse linkage. Strict types, omitted khác null, SETTLED reason NULL, checker read-only kiểm tra hai chiều. | contract.ts:15/:28; 009 finish; credit.ts:73. Test :207 “F09 strict validation rejects coerced roles and explicit null caps before admission”; :212 “F09 consistency checker detects billed request missing reverse billing linkage”; F01 asserts reason NULL. | PASS |
+
+## 4. Exact SQL arithmetic before/after examples
+
+Ở PostgreSQL 18.6 thực chạy, input=100000, rate=9000000000000000001, output charge=0, margin=0:
+
+- Giá trị toán học: 900000000000000000.1.
+- 008: `ceil(numeric numerator / 1000000)` cho **900000000000000000** (thiếu một microcredit).
+- 009: `div(numerator + 999999,1000000)` cho **900000000000000001**, khớp TypeScript BigInt.
+- Hold: `greatest(1,div(combined_numerator*(10000+margin)+9999999999,10000000000))`; chỉ hold có margin, chỉ một lần làm tròn lên trên tổng.
+- Actual có thể bằng 0; hold vẫn tối thiểu 1. Reservation/collection phải vừa BIGINT; actual và merchant shortfall có thể vượt BIGINT dưới NUMERIC(40,0), không cast trước kiểm tra.
+
+Test thực gọi admission, finish, resolve; có zero, divisible, remainder, trên JS-safe, gần MAXBIGINT, overflow và margins khác nhau. Upgrade test tái hiện charge cũ, chứng minh record tài chính cũ giữ nguyên sau 009 và request mới tính đúng.
+
+## 5. SSE conflicting evidence handling
+
+Sau mỗi parser push, Gateway biết toàn bộ terminal observations đã parse trong chunk đó. Trước terminal frame đầu, persist tập này trong một SQL operation. Tối đa chín cặp khác nhau được gửi; chỉ giữ tối đa tám runtime evidence records. Cặp thứ chín và cờ overflow/incomplete/conflict đủ ngăn việc bỏ mất mọi dấu hiệu bất thường; không lưu raw provider content.
+
+Conflict biết trước finalization: HELD, RECONCILIATION_REQUIRED, CONFLICTING_USAGE, actual/tokens NULL, zero debit. Nếu INSERT candidate lỗi, nested block rollback cả batch evidence và giữ cờ incomplete/conflict ngoài block; Gateway không finalize dựa trên batch chưa durable. Nếu cả DB operation không thể commit thì không có bảo đảm durable flag; Gateway giữ PENDING, không giả định evidence đã lưu. Đây là giới hạn khi DB mất hoàn toàn.
+
+Duplicate tương đương idempotent. Evidence mới thật sự đến sau terminal financial commit chỉ thêm anomaly; không reopen hold, sửa Ledger hoặc debit lần hai. SQL kiểm tra flags lại dưới billing lock nên recovery cũng không tự chọn một observation tùy ý.
+
+Không buffer toàn response: content trước terminal vẫn forward incremental; UTF-8, CRLF, event size, backpressure, cancellation và deadline giữ nguyên. Test deterministic tạo Response body một chunk tại service/transport boundary, độc lập TCP; test HTTP SSE riêng vẫn được giữ. Prefix-content và disconnect regressions cũ tiếp tục chạy.
+
+## 6. Admin conflict-resolution semantics
+
+Endpoint resolve hiện có nhận thêm `selectedEvidenceId` (decimal string) và `acknowledgeConflict` (boolean). Với conflict/incomplete/overflow, acknowledgement phải true. Admin chọn evidence thuộc đúng request hoặc gửi inputTokens/outputTokens đã xác minh riêng; không gửi cả hai. Không cho thay evidence trực tiếp.
+
+Actor lấy từ Admin session, bắt buộc operationReference/reason/evidenceReference như cũ. Resolution lưu selected identity, requested identity, acknowledgement và financial decision; cùng operation payload replay không tạo thêm debit/Audit, đổi selected ID cùng operation reference bị conflict. Admin-attested Usage bổ sung observation nguồn ADMIN, giữ nguyên observations gốc. Charge luôn tính bằng tariff tại admission.
+
+Các quy tắc within-hold, overshoot chỉ dùng available ngoài mọi hold, merchant shortfall và zero-cost proof giữ nguyên. WAIVE_UNRESOLVED_CHARGE khi conflict chấp nhận rủi ro không xác định, không chọn/khẳng định Usage, actual/shortfall NULL; không phải bằng chứng provider miễn phí. Mọi financial mutation/resolution/Audit nằm cùng transaction. Terminal không reopen. Old nine-argument SQL wrapper vẫn an toàn, không tự acknowledgement.
+
+Trust boundary: Admin được tin cậy về việc điều tra và xác nhận nghiệp vụ; reference không phải chữ ký/provider proof. Gateway không được execute discretionary resolve.
+
+## 7. Universal fallback and overflow handling
+
+reservationEstimate dùng BigInt không giới hạn trung gian. Candidate có hold > MAXBIGINT hoặc thiếu available bị loại, không catch exception validation/DB tùy ý. Universal auto-switch thử candidate hợp lệ kế tiếp theo ordering cũ. Restricted/locked Universal vẫn ở preferred Entitlement, không gộp balance. Test thực HTTP chứng minh fallback dispatch đúng một POST, locked/restricted denial không POST.
+
+## 8. Dispatch deadline lock-wait evidence
+
+Hai PostgreSQL connections: blocker giữ billing row; claimant bắt đầu khi deadline còn hiệu lực; quan sát wait_event_type Lock; đợi DB clock qua deadline rồi commit blocker.
+
+Trên 008 nguyên bản tạm nạp trong DB test cô lập, kết quả **claimed=true, intent=true**. Trên 009: **claimed=false, intent=false**. Safe recovery sau đó RELEASED và zero upstream POST. Không sửa 008 trên filesystem để làm thử nghiệm.
+
+DB clock sau lock là authority cho intent. Application clock vẫn quyết định thời gian transport còn lại, nên DB/host phải đồng bộ thời gian vận hành. Patch không tạo distributed clock protocol; app-side deadline rechecks không bị bỏ.
+
+## 9. Recovery failure isolation and concurrency
+
+Một transaction advisory lock điều phối instances. Mỗi candidate chạy trong nested exception/subtransaction: financial failure rollback request đó, không hủy tiến độ các request khác nếu outer batch commit. Safe SQLSTATE, attempts (bounded) và retry_at+30s tránh bad record luôn chiếm vị trí đầu.
+
+Lock order Entitlement rồi billing; đọc lại execution status sau lock và kiểm tra finalized/deadline, không truyền snapshot status cũ. Test thật cho live finish status failed commit trong lúc recovery chờ và kiểm tra không bị ghi đè. Ba records, trigger fail riêng một record, batch nhỏ/backoff, hai recovery instances, bỏ trigger/retry và at-most-one debit đều được kiểm tra.
+
+Scan LIMIT 1–100, budget 5s kiểm tra giữa records; lock_timeout 1s trong function, statement_timeout 10s cho automatic DB pool và CLI. CLI vẫn restricted runtime, không dùng owner. Mỗi record có thể có lock wait sau mốc 5s; đây không phải hard wall-clock SLA 5s. Nếu retry metadata cũng bị lock thì log UUID an toàn; không bảo đảm luôn persist backoff khi DB/row unavailable. Statement cancellation/outer transaction failure vẫn rollback batch, không có autonomous transaction PostgreSQL.
+
+Không retry POST; unknown outcome giữ HELD; standalone Task1.3 reservation không bị quét. SIGKILL thật xảy ra khi worker có upstream SSE đang mở, không chỉ dựng trạng thái trong DB. Recovery/Admin race dùng row-lock contention thật, không sửa terminal lịch sử.
+
+## 10. JSON authoritative Usage contract
+
+Classifier riêng chấp nhận explicit completed/failed/incomplete trên response object tương thích; nếu object field có mặt phải là response. Numeric Usage validator vẫn bắt nonnegative safe integer input/output, total chính xác.
+
+in_progress/queued, cấu trúc không tương thích, usage partial/malformed không dẫn đến ordinary debit. HTTP lỗi không chứng minh no-charge: explicit terminal Usage hợp lệ vẫn có thể settle. HTTP lỗi không có terminal authority giữ unknown/HELD.
+
+Compatibility fixture status-less chỉ được hỗ trợ khi HTTP success, id bắt đầu resp_ và output là array (synchronous legacy response contract đã dùng trong regression). Đây là quyết định compatibility có giới hạn, không suy mọi response status-less là final. Delivery không bị bịa successful terminal; provider JSON content giữ nguyên ngoài public-model metadata normalization.
+
+## 11. Database privilege corrections
+
+Gateway không SELECT billing_evidence/billing_resolutions; persistence qua SECURITY DEFINER function. request_billing chỉ SELECT tám cột phục vụ uncertain admission lookup và billing amount read: request_id, execution_id, execution_deadline, source_id, assignment_id, public_model_id, upstream_model_id, charged_units. Lookup bỏ SELECT *.
+
+Admin giữ SELECT phục vụ reconciliation. Sync cả hai deploy scripts, effective privilege allowlist, verify-runtime và function signatures. configure-runtime/preflight dùng chung validator nên không cần thêm logic song song. Migration 009 revoke stale table/column reads trước khi chạy grants scripts; startup fail closed nếu deploy thiếu bước này.
+
+Thử actual restricted role bị 42501 khi đọc evidence/resolution hoặc entitlement_id. Ba unsafe grants được kiểm tra bằng actual Nest startup, không chỉ mock validator. Các scripts repeatability và denies execute Admin resolve được giữ trong suite.
+
+## 12. Validation and consistency corrections
+
+Role phải supported string thật; array/toString coercion bị 400. max_output_tokens bỏ trống dùng default; null explicit bị 400 trước admission/POST. Các limits text-only cũ giữ nguyên. SETTLED bình thường có reason NULL, không USAGE_UNAVAILABLE.
+
+checkLiveConsistency bổ sung reverse lookup api_requests billed live thiếu billing record theo Entitlement, giữ các checks reservation/request/state cũ, xử lý NULL an toàn bằng coalesce. Chỉ SELECT, không repair; test corruption dùng owner fixture trong DB cô lập và cleanup sau assertion.
+
+README sửa các mô tả hiện hành về lock, exact div, evidence batch/overflow, Admin investigation, recovery và ACL. Báo cáo milestone trước được giữ làm lịch sử.
+
+## 13. Added and preserved automated tests
+
+Hai test files mới: billing-review.test.cjs gồm 20 leaf và một parent; billing-review-upgrade.test.cjs gồm một standalone leaf. Ba Nest startup probes thêm vào gateway-startup.test.cjs. Tổng thêm 25 test entries, gồm 24 leaf và một parent; baseline 173 entries vẫn được đại diện.
+
+Targeted additions trong billing-review.test.cjs:
+
+- :158 “targeted rollback: reservation INSERT, request billing settlement UPDATE and release UPDATE fail atomically”: trigger PostgreSQL thật, rollback reservation/balance/Ledger/billing và retry.
+- :169 “lost settlement acknowledgement is harmless on retry and Customer Usage remains isolated”: commit SQL thật rồi wrapper giả mất acknowledgement, sau đó idempotent retry; hai Customer HTTP Usage scopes.
+- :176 “real SIGKILL interrupts an open upstream stream; recovery never resends it”: subprocess thật, mock SSE mở và upstream POST count.
+- :181 “recovery and Admin resolution contend safely and commit at most one debit”: contention thực.
+- :188 “admission rechecks key policy, Entitlement, Source and mapping mutations after real lock waits”: hai connections và cập nhật/revoke thực.
+- :198 “Source expiration after admission lock wait is rejected without a reservation or POST”: wait qua DB timestamp, không chỉ update expiry trong fixture.
+- Evidence INSERT failure: :92, nested atomic batch và sticky flag; Audit failure :101, full rollback.
+
+Historical tests cho clean migrate, populated 007 upgrade, grants repeatable, incremental SSE/UTF-8/CRLF/cancel và contract validation vẫn chạy. Test conflict cũ tăng yêu cầu HELD/NULL actual/zero debit. Test worker chỉ bổ sung stage mở stream; không bỏ các stage crash cũ.
+
+## 14. Actual validation commands and test counts
+
+| Lệnh thực chạy | Kết quả |
+| --- | --- |
+| `npm run build` | PASS; TypeScript compile thành công |
+| `npm test` | **198/198 PASS**, 187 leaf, 11 parent; FAIL 0, CANCEL 0, SKIP 0, TODO 0; 454856.451235 ms |
+| `npm run check:secrets` | PASS; 114 candidate files trong phạm vi scanner |
+| `git diff --check` | PASS |
+| `git status --short` | Đã kiểm tra; working tree giữ uncommitted Task1.4 và Final Patch |
+| `git diff --stat` | Đã kiểm tra; tracked diff vẫn chứa cả Task1.4 trước patch |
+| `git ls-files --others --exclude-standard` | Đã kiểm tra; 11 untracked files (gồm các files Task1.4 trước patch và 009/hai review tests mới) |
+
+Log full run cuối: `/tmp/task14-finalpatch-validation.log`. Một lượt full run trước đó cũng 198/198 PASS; số liệu ở bảng lấy từ lượt cuối sau mọi chỉnh sửa code/test. Build log: `/tmp/task14-finalpatch-build.log`. SHA-256 001–008 đối chiếu manifest trước sửa PASS; checksum009 ghi ở mục15. Các checks secrets/diff/status được chạy lại sau khi hoàn tất báo cáo.
+
+Baseline: npm test trên snapshot trước patch — 173 PASS (163 leaf, 10 parent), FAIL/CANCEL/SKIP đều 0. Các lần tập trung sau sửa: billing.test.cjs 27/27 PASS; review+upgrade 22/22 PASS; sau strengthening thêm assertions và SQL flags, review riêng 21/21 PASS. Kết quả toàn suite cuối là authority cho bản giao.
+
+Local logs là artifacts kiểm chứng tạm thời, không nằm trong source/review package. Không chạy Neon, staging, production, paid provider hoặc smoke test dùng secret config.
+
+## 15. Migration checksums and migration strategy evidence
+
+Lịch sử áp dụng 008 vào persistent environment không được xác minh chắc chắn từ working tree/local evidence. Vì vậy chọn additive 009 theo yêu cầu; không suy uncommitted nghĩa là an toàn sửa 008. Không tắt migration checksum verification.
+
+| File | SHA-256 |
+| --- | --- |
+| 001_initial.sql | b0e2fa94cc09122012c79ff05d07408b36bd5d1406ce6e37f5a4a808a8483ee2 |
+| 002_sources.sql | 76f1a37b96f175443b2de0e8b26a01de3dd03bcaa26fb392141bdd78bc19c463 |
+| 003_request_admission.sql | bb96f1fe47b13333687696e9190a079b99298a2646918fcb3ed138131069a02a |
+| 004_admin_management.sql | 139ef9b185cf91839459bfa300aabd4decefe0f47a63ddf9b9ecd43007c3967e |
+| 005_admin_session_safety.sql | cb50076008f1e6f783a80e754a94a756f3061c0cf142045fd1a75472928274c3 |
+| 006_product_catalog_credit_engine.sql | 4645fdaced0e74d48c310682fbb1ae0e790967134d46e1adb18c9f04eec18500 |
+| 007_financial_integrity_source_policy.sql | 9b3b4a26de19a4e13a292e4d9d51203d0d4b75fde61738bfa095bbc9ab59ccc7 |
+| 008_gateway_billing_integration.sql | e34913c87f8e28b905c61c2a73af10db2fdde8294201bdc3735df065b8225fa8 |
+| 009_gateway_billing_review_corrections.sql | fdf4154dc6a7e885f6e405a3db6f960fcae9b8d435a1f276ba0da11cf44b266d |
+
+001–008 được so sánh byte-for-byte với snapshot trước patch; 008 khớp checksum independent review. Các migration trước không thay đổi. Test clean migrations chạy đến 009; populated007 upgrade từ regression cũ tiếp tục chạy; test billing-review-upgrade mới apply001–008 với checksums thật, tạo settled và HELD attribution/evidence, snapshot Ledger/reservations, chạy migration runner tới009 và chạy lại. Ledger/reservation/old attribution giữ nguyên; admission/finish/resolve mới dùng exact division. Không tự sửa charge lịch sử dưới-thu của008: cần nghiệp vụ review riêng nếu có thực.
+
+## 16. Changed file list
+
+Danh sách dưới đây là delta Final Patch so với snapshot Task1.4 trước sửa, không nhầm với toàn bộ git diff so với Task1.3:
+
+- `IMPLEMENTATION.md`
+- `README.md`
+- `deploy/least-privilege.sql`
+- `deploy/source-admin-privileges.sql`
+- `scripts/verify-runtime.cjs`
+- `src/admin/privileges.ts`
+- `src/billing/admin.ts`
+- `src/billing/billing.ts`
+- `src/billing/contract.ts`
+- `src/catalog/credit.ts`
+- `src/catalog/selection.ts`
+- `src/cli.ts`
+- `src/gateway/gateway.module.ts`
+- `test/billing-worker.cjs`
+- `test/billing.test.cjs`
+- `test/gateway-startup.test.cjs`
+- `migrations/009_gateway_billing_review_corrections.sql`
+- `test/billing-review.test.cjs`
+- `test/billing-review-upgrade.test.cjs`
+
+Các source/test/config khác vốn modified của Task1.4 giữ nguyên byte-for-byte so với snapshot. node_modules/build output không phải phần source patch. Không commit/push/deploy.
+
+## 17. Remaining limitations and deviations
+
+- Native Codex/Agent/tool calling, commercial tiers/provider adapters vẫn ngoài Task1.4. Chưa gọi provider thật hoặc xác minh cap/tokenizer/Usage semantics ngoài mock.
+- DB outage/process chết trước evidence durable có thể mất Usage trong bộ nhớ; giữ hold để điều tra, không bảo đảm exactly-once external execution.
+- Batch evidence bounded tám records, overflow/conflict flag không giữ mọi candidate vô hạn. Conflict đến sau committed debit chỉ anomaly, không tự refund/reverse Ledger.
+- Admin attestation là trust boundary; synchronous status-less JSON là compatibility contract hữu hạn.
+- Recovery dùng subtransactions trong cùng outer transaction, không phải mỗi record independent commit. Lock/statement budget và metadata limitation mô tả ở mục9; không thêm queues/Redis.
+- Migration009 cần deployment review, checksum verification và chạy lại cả hai role scripts; tất cả old unbilled instances phải drain trước cutover theo Task1.4.
+- Không có chấp nhận independent reviewer hay production readiness được suy ra từ automated PASS.
+
+## 18. Exact files to send for final review
+
+Danh sách review là 27 files của package cũ cộng 009, hai test files mới, runtime verifier và IMPLEMENTATION (startup test đã nằm trong 27 files gốc), tổng 32 files. Các phần cần review giữ nguyên cấu trúc đường dẫn:
+
+- `migrations/008_gateway_billing_integration.sql`
+- `migrations/009_gateway_billing_review_corrections.sql`
+- `src/billing/billing.ts`
+- `src/billing/contract.ts`
+- `src/billing/admin.ts`
+- `src/catalog/credit.ts`
+- `src/catalog/selection.ts`
+- `src/gateway/gateway.module.ts`
+- `src/gateway/sse.ts`
+- `src/provider/provider.module.ts`
+- `src/sources/upstream-policy.ts`
+- `src/config.ts`
+- `src/cli.ts`
+- `deploy/least-privilege.sql`
+- `deploy/source-admin-privileges.sql`
+- `src/admin/privileges.ts`
+- `src/admin/admin.module.ts`
+- `src/admin/management.ts`
+- `src/catalog/entitlements.ts`
+- `src/usage/usage.module.ts`
+- `test/billing.test.cjs`
+- `test/billing-business.test.cjs`
+- `test/billing-migration.test.cjs`
+- `test/billing-review.test.cjs`
+- `test/billing-review-upgrade.test.cjs`
+- `test/billing-worker.cjs`
+- `test/helpers.cjs`
+- `test/gateway-startup.test.cjs`
+- `test/privileges.test.cjs`
+- `scripts/verify-runtime.cjs`
+- `README.md`
+- `IMPLEMENTATION.md`
+
+Không gửi .env/.env.admin, secrets, database dump, node_modules, .git hoặc generated build. Không tạo/ghi đè ZIP trong lượt Final Patch này vì yêu cầu hiện tại là sửa và báo cáo, không yêu cầu đóng gói lại.
+
+## 19. Acceptance recommendation
+
+Đề xuất Project Owner chuyển Final Patch sang independent static re-review dựa trên code, migration additive và bằng chứng local nêu trên. **Project Owner approval remains pending.** Không tuyên bố reviewer đã accept. Không commit, push, deploy, bắt đầu Task1.5 hoặc Task2.0.
+
+
+# Task 1.4 — Acceptance Correction: F02 evidence/recovery readiness
+
+Phần này bổ sung và cập nhật contract recovery của Final Patch phía trên. F01 và F03–F09 giữ nguyên phạm vi đã được review; không lặp general audit. Project Owner/independent reviewer chưa phê duyệt correction này.
+
+## 1. Kết quả tái hiện finding còn lại
+
+Đã tái hiện **đúng kịch bản** trước khi sửa implementation, bằng actual GatewayService và PostgreSQL local với Gateway/Admin restricted roles. ReadableStream highWaterMark=0 điều khiển hai parsed chunks riêng, không phụ thuộc TCP chunking:
+
+1. A có Usage 3 input + 2 output được commit trong billing_evidence.
+2. Trigger thật trên credit_ledger làm financial settlement rollback; test kiểm tra PENDING trước khi phát B.
+3. B có Usage 4 input + 2 output đến trong chunk kế tiếp.
+4. Trigger thật trên outer request_billing UPDATE ném exception khi bắt đầu ghi conflict, trước nested evidence INSERT block: **toàn bộ operation B rollback**, không có evidence B hoặc cờ conflict/incomplete durable.
+5. Sau bỏ các trigger và đợi DB deadline, actual billing_recover() của bản 009 trả **SETTLED / charged=5** từ A.
+
+Regression trước sửa FAIL đúng assertion “recovery must not settle A after B was lost”: SETTLED thay vì HELD. Log: `/tmp/task14-acceptance-before.log`, 1 test, PASS0/FAIL1, không cancel/skip. Không dùng fake billing service hoặc chỉ mock return false để chứng minh lỗi này.
+
+## 2. Root cause
+
+Persisted evidence và durable authorization cho automatic recovery trước đây là cùng một điều kiện ngầm. evidenceReady chỉ nằm trong process, nên không thể ngăn một process recovery khác dùng A khi B đã được quan sát nhưng toàn operation B không commit. Không có durable chứng cứ rằng vòng đời observation đã đóng.
+
+Lỗi này xảy ra trước financial commit; không phải late anomaly sau một debit đã commit.
+
+## 3. Correction và transaction/state contract
+
+Migration010 thêm `request_billing.recovery_evidence_ready boolean NOT NULL DEFAULT false`. Marker này là **quyền cho automatic recovery dùng evidence**, không phải assertion rằng mọi live terminal settlement phải chờ EOF.
+
+- Admission mới mặc định false.
+- JSON: Gateway đã đọc toàn bộ response và qua authoritative classifier trước observe. billing_observe_batch ghi evidence và chuyển readiness=true trong **cùng transaction**, chỉ khi có Usage hợp lệ, không conflict/incomplete/overflow và batch thành công.
+- SSE: observe_batch của request chưa finalized luôn giữ readiness=false; giữa các chunks vẫn có thể xuất hiện observation khác.
+- Live terminal finalization giữ nguyên: xét hết candidates đã parse trước terminal delivery, finance transaction atomic. Nếu commit thành công, observations tới sau là late; nếu rollback, không tạo readiness durable.
+- Sau **normal upstream EOF**, chỉ khi mọi observation operation thành công và abort signal chưa bị hủy, Gateway gọi `billing_complete_evidence(requestId,executionId)`. Function lock billing row, kiểm tra identity, dispatch intent, evidence tồn tại và không có conflict/incomplete/overflow, rồi commit readiness=true độc lập với transaction tài chính.
+- Khi financial transaction sau đó fail, readiness của completed lifecycle vẫn durable để recovery dùng. Process chết trước completion commit thì conservative HELD; sau completion commit có thể recover.
+- Seal operation lỗi hoặc observation operation lỗi: không có readiness mới; không thử ghi một marker “best effort” sau lỗi rồi coi đó là crash safety.
+- Terminal rows không bị reopen; function completion với đúng identity trên terminal chỉ no-op success. Late evidence giữ anomaly và không có debit lần hai.
+
+Seal readiness không thay thế execution finalization: normal EOF không có terminal Usage vẫn được cập nhật incomplete và giữ uncertain hold. Nếu seal operation không thành công nhưng mọi observations đã durable, live finish vẫn dùng contract tài chính cũ; automatic recovery chưa được cấp readiness.
+
+Không buffer whole SSE; giữ per-chunk processing, incremental frame delivery, backpressure, deadline và cancellation. Test bổ sung trường hợp aborted iterator kết thúc bằng EOF nhẹ nhàng: không seal dù for-await không throw.
+
+## 4. Cơ chế chặn recovery settle từ incomplete evidence
+
+billing_recover lock Entitlement rồi billing và đọc lại marker dưới lock như các state khác. Nếu có stored evidence nhưng marker=false và chưa có sticky anomaly khác, recovery **không gọi billing_finish** để thu tiền. Thay vào đó giữ reservation HELD, chuyển RECONCILIATION_REQUIRED, reason EVIDENCE_NOT_SEALED, evidence_incomplete=true, actual/tokens NULL. Không tạo Ledger debit, không thu hold mặc định và không release uncertain execution.
+
+Nếu conflict/incomplete/overflow đã được biết durable, nhánh billing_finish cũ tiếp tục giữ HELD với reason tương ứng; marker không vượt qua các safety checks đó. Nếu không có evidence thì giữ xử lý pre-intent release/post-intent unknown như cũ.
+
+Marker=false được commit từ admission/observation A **trước khi B có thể đến**, nên operation B có fail toàn bộ cũng không cần ghi thêm gì để ngăn automatic debit. Nếu quarantine metadata transaction cũng fail thì marker vẫn false và lần retry vẫn không được settle. Có durable completion thì stream đã đóng, Gateway không thể nhận thêm pre-finalization candidate trong lifecycle đó.
+
+Incomplete evidence được Admin inspect qua reconciliation detail như cũ. Admin phải acknowledgement và lựa chọn/attest Usage theo contract F03; không thay observations gốc hoặc tariff.
+
+## 5. Regression trước và sau sửa
+
+`test/billing-evidence-readiness.test.cjs` — “F02 readiness fences recovery after cross-chunk conflict operation fails completely”:
+
+- Chính regression trước sửa: FAIL với debit5.
+- Sau sửa: recovery trả RECONCILIATION_REQUIRED / HELD / charged NULL, zero automatic debit; stored A còn nguyên, B và conflict flag thực sự không commit.
+- Admin detail trả200; authenticated Admin acknowledgement + separately verified Usage4+2 resolve thành6 microcredits bằng tariff gốc. Đây là explicit investigation, không auto chọn A.
+- Provider mock request count đúng1, terminal frames vẫn chuyển incremental theo chunks.
+- Kiểm tra posted balance/reserved balance/Ledger bằng CreditEngine.checkConsistency.
+- Các assertions bổ sung trong cùng test: normal EOF + settlement failure có markertrue và recovery debit9 đúng một lần; late conflict không thêm debit; wrong execution không seal; Gateway không UPDATE marker trực tiếp; source_admin không EXECUTE completion.
+- Graceful EOF sau cancellation không seal, recovery giữ HELD và không có POST mới.
+
+`test/billing-readiness-upgrade.test.cjs` — “010 preserves populated 009 financial history and conservatively fences unfinished evidence”: tạo dữ liệu009 gồm settled request, unresolved SSE, unresolved JSON và terminal merchant-risk waiver. Apply010 bằng runner thật, chạy lại migrate, đối chiếu dữ liệu và recovery conservative.
+
+Trong quá trình viết upgrade fixture có hai lỗi test setup (parameter type inference và tên cột sort); đã sửa fixture mới, không sửa code cũ để bỏ assertion. Upgrade test sau sửa PASS. Các assertions meaningful của 198-test baseline không bị đổi. Lượt full đầu sau correction ghi200 total /198 PASS /2 FAIL: một leaf “incomplete streams keep token counts unknown” và parent integration của nó. Nguyên nhân là dùng false từ completion để skip execution finalization khi không có terminal Usage. Đã sửa nhánh Gateway để vẫn finalize metadata trong trường hợp này; không sửa assertion cũ. Kết quả full chạy lại và focused cuối ghi ở mục9.
+
+## 6. Complete durable evidence vẫn tự recovery
+
+- JSON completion và evidence commit atomic; regression cũ “durable evidence survives financial transaction failure and recovers without execution” và SIGKILL thật sau durable JSON evidence tiếp tục được giữ nguyên.
+- SSE normal EOF: test mới inject settlement failure cả trước và sau seal, bỏ lỗi và chạy actual recovery hai lần; đúng một USAGE_DEBIT=9, không gọi provider lại.
+- Same-chunk conflict, equivalent duplicates, late conflicts, UTF-8/CRLF, bounded streaming, disconnect và deadline regressions cũ được giữ trong full suite.
+- Chết trước durable EOF/seal của SSE không chứng minh lifecycle đã xong nên intentionally không tự thu, dù có A hợp lệ. Có thể cần Admin reconciliation. Đây là giới hạn conservative được yêu cầu, không mất khả năng recovery của evidence đã complete durable.
+
+## 7. Danh sách file thay đổi
+
+Delta correction so với snapshot198 trước sửa tại `/tmp/shop-tns-before-acceptance-_xt45o1n`, không phải toàn bộ Git diff so với Task1.3:
+
+- `IMPLEMENTATION.md`
+- `README.md`
+- `deploy/least-privilege.sql`
+- `deploy/source-admin-privileges.sql`
+- `migrations/010_billing_evidence_readiness.sql`
+- `src/admin/privileges.ts`
+- `src/billing/billing.ts`
+- `src/gateway/gateway.module.ts`
+- `test/billing-evidence-readiness.test.cjs`
+- `test/billing-readiness-upgrade.test.cjs`
+
+Không thay các test/source đã được chấp nhận khác. Hai role scripts thêm đúng completion EXECUTE: Gateway allowed, Admin denied, PUBLIC revoked. Effective validator thêm signature cùng allowlist. configure-runtime và verify-runtime đã gọi shared validator nên không thêm security path song song hoặc cần đổi script. Gateway không có thêm SELECT hay direct financial/Admin powers.
+
+## 8. Migration strategy và checksums
+
+Schema cần persisted marker và functions nên thêm additive `010_billing_evidence_readiness.sql`. Migrations001–009 đối chiếu snapshot và checksum được giữ byte-for-byte; không sửa009 hoặc tắt verification.
+
+010 defaultfalse cho **mọi** old row, không infer ready từ JSON evidence cũ vì provenance009 không chứng minh lifecycle đã hoàn tất. Terminal outcome, resolution và original attribution không thay đổi; không rewrite Ledger. Unfinished009 evidence cần investigation. Clean migrations chạy đến010 trong suite; populated009 upgrade test đối chiếu nguyên dữ liệu cũ trước/sau migration, rồi xác nhận recovery không tự debit unfinished records. Hai grants scripts yêu cầu010 và tiếp tục repeatable.
+
+| Migration | SHA-256 thực tế |
+| --- | --- |
+| 001_initial.sql | b0e2fa94cc09122012c79ff05d07408b36bd5d1406ce6e37f5a4a808a8483ee2 |
+| 002_sources.sql | 76f1a37b96f175443b2de0e8b26a01de3dd03bcaa26fb392141bdd78bc19c463 |
+| 003_request_admission.sql | bb96f1fe47b13333687696e9190a079b99298a2646918fcb3ed138131069a02a |
+| 004_admin_management.sql | 139ef9b185cf91839459bfa300aabd4decefe0f47a63ddf9b9ecd43007c3967e |
+| 005_admin_session_safety.sql | cb50076008f1e6f783a80e754a94a756f3061c0cf142045fd1a75472928274c3 |
+| 006_product_catalog_credit_engine.sql | 4645fdaced0e74d48c310682fbb1ae0e790967134d46e1adb18c9f04eec18500 |
+| 007_financial_integrity_source_policy.sql | 9b3b4a26de19a4e13a292e4d9d51203d0d4b75fde61738bfa095bbc9ab59ccc7 |
+| 008_gateway_billing_integration.sql | e34913c87f8e28b905c61c2a73af10db2fdde8294201bdc3735df065b8225fa8 |
+| 009_gateway_billing_review_corrections.sql | fdf4154dc6a7e885f6e405a3db6f960fcae9b8d435a1f276ba0da11cf44b266d |
+| 010_billing_evidence_readiness.sql | a891ede6c2ff6bbb6a656945a0462a1fa58bf85a724e4beb5c4662760424edcf |
+
+## 9. Actual validation results
+
+| Lệnh thực chạy | Kết quả cuối |
+| --- | --- |
+| `npm run build` | PASS; log `/tmp/task14-acceptance-build.log` |
+| `npm test` | **200/200 PASS**, 189 leaf, 11 parent; FAIL0/CANCEL0/SKIP0/TODO0; 438158.49606 ms |
+| `npm run check:secrets` | PASS; 117 candidate files; log `/tmp/task14-acceptance-secrets.log` |
+| `git diff --check` | PASS |
+| `git status --short` | Đã kiểm tra; Task1.4 và correction vẫn uncommitted |
+
+Full log cuối: `/tmp/task14-acceptance-full-final.log`. Thêm **hai standalone leaf tests**, giữ nguyên toàn bộ nội dung các test files của baseline198 (đã đối chiếu SHA-256 với snapshot). Parent count tính từ test runner; leaf=total-parent.
+
+Focused cuối sau sửa execution metadata: `node --test --test-concurrency=1 test/billing-evidence-readiness.test.cjs test/integration.test.cjs` — **18/18 PASS**, fail/cancel/skip0, log `/tmp/task14-acceptance-integration-final.log`. Hai readiness/upgrade tests cũng đã chạy riêng 2/2 PASS, log `/tmp/task14-acceptance-readiness-final.log`. Lượt focused49/49 trước đó chưa bao gồm sửa metadata cuối; full suite cuối là kết quả giao.
+
+Đã đối chiếu lại SHA-256 migrations001–009 byte-for-byte, checksum010, historical IMPLEMENTATION prefix và danh sách đúng10 files delta. Secrets/diff/status kiểm tra lại sau khi hoàn tất báo cáo. Không chạy provider thật hay remote database.
+
+Baseline đã được xác minh trước đó: `/tmp/task14-finalpatch-validation.log` ghi198/198 PASS (187 leaf,11 parent; fail/cancel/skip0). Snapshot trước correction và final review ZIP cũ vẫn giữ nguyên. Chạy full suite hiện tại để xác nhận mọi scenario đó còn hoạt động, không chỉ dựa vào báo cáo.
+
+## 10. Giới hạn còn lại
+
+Không khôi phục được B chỉ nằm trong volatile memory khi toàn DB operation thất bại; correction **ngăn automatic collection** bằng authorization conservative đã durable trước đó. Admin vẫn là trust boundary cho investigation/attestation, không có provider signature proof.
+
+SSE EOF không được seal durable (outage, process crash hoặc cancellation) có thể đưa request thực tế đã xong vào manual reconciliation. Không suy no-charge và không giải phóng hold. Runtime Gateway được tin cậy báo completion tại đúng contract; function không thể tự chứng minh protocol EOF từ PostgreSQL.
+
+Live financial settlement thành công trước later chunk vẫn là terminal boundary hợp lệ; late evidence không đảo Ledger. Recovery tiếp tục dùng bounded SQL subtransactions, backoff và timeout của F06; không thêm autonomous transactions/queue. Không tuyên bố arbitrary external exactly-once execution.
+
+Chỉ PostgreSQL local cô lập, mock/synthetic provider; không Neon/staging/production/paid provider. Không commit/push/deploy, không Task1.5/2.0. Independent reviewer acceptance và Project Owner approval vẫn pending cho correction này.
+
+## 11. Exact files cho final reviewer verification
+
+Gửi 10 file delta ở mục7, kèm read-only context sau để đối chiếu accepted contract và các regression cũ:
+
+- `migrations/008_gateway_billing_integration.sql`
+- `migrations/009_gateway_billing_review_corrections.sql`
+- `src/billing/contract.ts`
+- `src/billing/admin.ts`
+- `src/gateway/sse.ts`
+- `scripts/configure-runtime.cjs`
+- `scripts/verify-runtime.cjs`
+- `test/helpers.cjs`
+- `test/billing.test.cjs`
+- `test/billing-review.test.cjs`
+- `test/billing-review-upgrade.test.cjs`
+- `test/billing-worker.cjs`
+- `test/gateway-startup.test.cjs`
+- `test/privileges.test.cjs`
+
+Không gửi .env/.env.admin, raw logs chứa content, real credentials, .git, node_modules hoặc build output. Lượt này không tạo lại ZIP vì chỉ yêu cầu correction và report.

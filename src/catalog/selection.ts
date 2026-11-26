@@ -1,10 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { reservationEstimate } from '../billing/contract.js';
+import { Inject, Injectable } from '@nestjs/common';
 import { UpstreamPolicy } from '../sources/upstream-policy.js';
 import { AdminDatabase } from '../admin/database.js';
 import * as v from '../admin/validation.js';
-import { chargeUnits, exactInteger, type TokenCounts } from './credit.js';
+import { chargeUnits, exactInteger, MAX_CREDIT_UNITS, type TokenCounts } from './credit.js';
 
-type SelectionCost = {requiredUnits: bigint | string} | {tokens: TokenCounts};
+type SelectionCost = {requiredUnits: bigint | string} | {tokens: TokenCounts; safetyMarginBps?: number};
 export interface PackageSelectionInput {
   customerId: string;
   apiKeyId: string;
@@ -36,7 +37,7 @@ export function modelIdentifier(value: unknown): string {
 
 @Injectable()
 export class PackageSelectionService {
-  constructor(private readonly db: AdminDatabase, private readonly policy: UpstreamPolicy) {}
+  constructor(@Inject(AdminDatabase) private readonly db: Pick<AdminDatabase,'pool'>, private readonly policy: UpstreamPolicy) {}
 
   async select(input: PackageSelectionInput) {
     const customer=v.uuid(input.customerId);
@@ -85,11 +86,11 @@ export class PackageSelectionService {
 
     for (const candidate of rows) {
       if (!candidate.entitlement_id) break;
-      const estimate=tokens ? chargeUnits(tokens,{
-        inputRateUnits:candidate.input_rate_units,outputRateUnits:candidate.output_rate_units
-      }) : fixed!;
+      const estimate=tokens ? ('tokens' in input.cost && input.cost.safetyMarginBps!==undefined
+        ? reservationEstimate(tokens.inputTokens,tokens.outputTokens,candidate.input_rate_units,candidate.output_rate_units,input.cost.safetyMarginBps)
+        : chargeUnits(tokens,{inputRateUnits:candidate.input_rate_units,outputRateUnits:candidate.output_rate_units})) : fixed!;
       const requiredUnits=estimate===0n ? 1n : estimate;
-      if (requiredUnits>BigInt(candidate.available_units)) continue;
+      if (requiredUnits>MAX_CREDIT_UNITS || requiredUnits>BigInt(candidate.available_units)) continue;
       return {ok:true,entitlementId:candidate.entitlement_id,planVersionId:candidate.plan_version_id,
         productId:candidate.product_id,productModelId:candidate.product_model_id,tariffId:candidate.tariff_id,
         sourceId:candidate.source_id,assignmentId:candidate.assignment_id,upstreamModelId:candidate.upstream_model_id,

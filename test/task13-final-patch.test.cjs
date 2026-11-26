@@ -395,7 +395,7 @@ test('Task 1.3 Final Patch financial integrity, policy and lock coordination',as
     });
   });
 
-  await t.test('live Gateway admission and activation can both wait on the Source and complete',async()=>{
+  await t.test('pending Entitlement denies Gateway while activation waits, then permits billed admission',async()=>{
     const client=await customer('Gateway overlap');
     const src=await source('gateway-overlap');
     await map(src);
@@ -405,11 +405,13 @@ test('Task 1.3 Final Patch financial integrity, policy and lock coordination',as
     const calls=upstreamCalls;
     await barrier(sourceLock,[src.id],async blocker=>{
       const activated=request('POST',entPath(client,pending)+'/activate',{});
-      const admitted=request('POST','/v1/responses',{model:'up-model'},key.apiKey);
+      const admitted=request('POST','/v1/responses',{input:'Synthetic text',model:'up-model'},key.apiKey);
       await waits('SELECT public.catalog_activate%');
-      await waits('SELECT public.admit_request%');
+      assert.equal((await admitted).status,503);
       await blocker.query('COMMIT');
-      assert.deepEqual((await Promise.all([activated,admitted])).map(r=>r.status),[201,200]);
+      assert.equal((await activated).status,201);
+      assert.equal((await request('POST','/v1/responses',{model:'up-model',input:'Synthetic text'},key.apiKey)).status,503); // Public model identity is mandatory.
+      assert.equal((await request('POST','/v1/responses',{model:model.public_model_id,input:'Synthetic text'},key.apiKey)).status,200);
     });
     assert.equal(upstreamCalls,calls+1);
     assert.deepEqual((await ledger(client,pending)).data.map(row=>row.event_type),['GRANT']);

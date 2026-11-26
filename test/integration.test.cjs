@@ -33,7 +33,7 @@ test('gateway integration with real PostgreSQL', async t => {
   const {createApp}=await import('../dist/application.js');
   let app=await createApp();await app.listen(0,'127.0.0.1');let url=await app.getUrl();
   const a=await provision(app, db.pool,'Alice'),b=await provision(app, db.pool,'Bob');
-  const post=(body={model:'test-model',input:'private prompt'},headers=a.headers)=>fetch(`${url}/v1/responses`,{method:'POST',headers,body:JSON.stringify(body)});
+  const post=(body={input:'Synthetic text',model:'test-model',input:'private prompt'},headers=a.headers)=>fetch(`${url}/v1/responses`,{method:'POST',headers,body:JSON.stringify(body)});
   try {
     await t.test('missing and invalid API keys return 401',async()=>{
       assert.equal((await fetch(`${url}/v1/models`)).status,401);
@@ -89,31 +89,31 @@ test('gateway integration with real PostgreSQL', async t => {
       assert.equal(calls,before);
     });
     await t.test('usage start persistence failure prevents upstream call',async()=>{
-      const {UsageRepository}=await import('../dist/usage/usage.module.js');
-      const repository=app.get(UsageRepository),original=repository.start,before=calls;
-      repository.start=async()=>{throw new Error('synthetic sensitive database error');};
+      const {BillingService:UsageRepository}=await import('../dist/billing/billing.js');
+      const repository=app.get(UsageRepository),original=repository.admit,before=calls;
+      repository.admit=async()=>{throw new Error('synthetic sensitive database error');};
       try {const res=await post();assert.equal(res.status,503);assert.ok(!(await res.text()).includes('synthetic sensitive'));assert.equal(calls,before);}
-      finally{repository.start=original;}
+      finally{repository.admit=original;}
     });
     await t.test('incomplete streams keep token counts unknown',async()=>{
-      mode='incomplete';const res=await post({model:'test-model',stream:true});await res.text();const row=(await db.pool.query('SELECT * FROM api_requests WHERE id=$1',[res.headers.get('x-request-id')])).rows[0];assert.equal(row.status,'incomplete');assert.equal(row.total_tokens,null);mode='json';
+      mode='incomplete';const res=await post({input:'Synthetic text',model:'test-model',stream:true});await res.text();const row=(await db.pool.query('SELECT * FROM api_requests WHERE id=$1',[res.headers.get('x-request-id')])).rows[0];assert.equal(row.status,'incomplete');assert.equal(row.total_tokens,null);mode='json';
     });
     await t.test('client disconnect cancels upstream and finalizes usage',async()=>{
-      mode='disconnect';disconnected=false;const controller=new AbortController();const res=await fetch(`${url}/v1/responses`,{method:'POST',headers:a.headers,body:JSON.stringify({model:'test-model',stream:true}),signal:controller.signal});
+      mode='disconnect';disconnected=false;const controller=new AbortController();const res=await fetch(`${url}/v1/responses`,{method:'POST',headers:a.headers,body:JSON.stringify({input:'Synthetic text',model:'test-model',stream:true}),signal:controller.signal});
       await res.body.getReader().read();controller.abort();
       for(let i=0;i<100;i++){const row=(await db.pool.query('SELECT status FROM api_requests WHERE id=$1',[res.headers.get('x-request-id')])).rows[0];if(disconnected&&row.status==='cancelled')break;await pause(10);}
       assert.equal(disconnected,true);assert.equal((await db.pool.query('SELECT status FROM api_requests WHERE id=$1',[res.headers.get('x-request-id')])).rows[0].status,'cancelled');mode='json';
     });
     await t.test('timeout cancels upstream',async()=>{mode='delay';const res=await post();assert.equal(res.status,504);await res.text();mode='json';});
     await t.test('deadline also cancels a stalled stream after headers',async()=>{
-      mode='disconnect';const res=await post({model:'test-model',stream:true});assert.equal(res.status,200);await assert.rejects(res.text());
+      mode='disconnect';const res=await post({input:'Synthetic text',model:'test-model',stream:true});assert.equal(res.status,200);await assert.rejects(res.text());
       const row=(await db.pool.query('SELECT status,total_tokens FROM api_requests WHERE id=$1',[res.headers.get('x-request-id')])).rows[0];assert.equal(row.status,'timeout');assert.equal(row.total_tokens,null);mode='json';
     });
     await t.test('invalid models, oversized bodies, malformed JSON and arbitrary routes are rejected',async()=>{
       const before=calls;
-      assert.equal((await post({model:'not-allowed',input:'Hi'})).status,503);
-      assert.equal((await post({model:'test-model',stream:'true'})).status,400);
-      assert.equal((await post({model:'test-model',input:'x'.repeat(1048576)})).status,413);
+      assert.equal((await post({input:'Synthetic text',model:'not-allowed',input:'Hi'})).status,503);
+      assert.equal((await post({input:'Synthetic text',model:'test-model',stream:'true'})).status,400);
+      assert.equal((await post({input:'Synthetic text',model:'test-model',input:'x'.repeat(1048576)})).status,413);
       assert.equal((await fetch(`${url}/v1/responses`,{method:'POST',headers:a.headers,body:'{bad json'})).status,400);
       assert.equal((await fetch(`${url}/v1/chat/completions`,{method:'POST',headers:a.headers,body:'{}'})).status,404);
       const health=await fetch(`${url}/health`,{headers:{Origin:'https://untrusted.example'}});assert.equal(health.status,200);assert.equal(health.headers.get('access-control-allow-origin'),null);
@@ -124,7 +124,7 @@ test('gateway integration with real PostgreSQL', async t => {
       console.error=(...args)=>logs.push(args.join(' '));console.log=console.error;console.warn=console.error;
       try {
         for(const m of ['http-error','sse-error','echo-secret','echo-secret-key','bad-json']){
-          mode=m;const res=await post({model:'test-model',stream:m==='sse-error'});const text=await res.text();assert.ok(!text.includes(secret));assert.ok(!text.includes('other sensitive provider details'));assert.ok(!JSON.stringify([...res.headers]).includes(secret));
+          mode=m;const res=await post({input:'Synthetic text',model:'test-model',stream:m==='sse-error'});const text=await res.text();assert.ok(!text.includes(secret));assert.ok(!text.includes('other sensitive provider details'));assert.ok(!JSON.stringify([...res.headers]).includes(secret));
         }
         assert.ok(!logs.join('\n').includes(secret));
       } finally {console.error=originalError;console.log=originalLog;console.warn=originalWarn;mode='json';}

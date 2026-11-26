@@ -1,4 +1,4 @@
--- Apply as the trusted migration owner after migration 007. Standalone and repeatable.
+-- Apply as the trusted migration owner after migration 010. Standalone and repeatable.
 BEGIN;
 
 DO $$
@@ -15,7 +15,7 @@ BEGIN
   -- Table REVOKE does not clear column ACLs. Reset both, including PUBLIC grants.
   FOR t IN SELECT c.relname,string_agg(quote_ident(a.attname),',' ORDER BY a.attnum) AS columns
     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
-    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage')
+    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions')
       AND a.attnum>0 AND NOT a.attisdropped
     GROUP BY c.relname LOOP
     EXECUTE format('REVOKE ALL ON TABLE public.%I FROM source_admin,PUBLIC',t.relname);
@@ -34,6 +34,17 @@ GRANT USAGE ON SCHEMA public TO source_admin;
 ALTER ROLE source_admin SET search_path=public;
 
 REVOKE ALL ON FUNCTION
+  public.billing_complete_evidence(uuid,uuid),
+  public.billing_observe_batch(uuid,uuid,text,bigint[],bigint[],text,boolean),
+  public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint,bigint,boolean),
+  public.billing_guard_attribution(),
+  public.billing_guard_exception(),
+  public.billing_admit(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,integer,uuid,integer,text[]),
+  public.billing_claim(uuid,uuid),
+  public.billing_observe(uuid,uuid,text,bigint,bigint,text),
+  public.billing_finish(uuid,text,integer,integer,text),
+  public.billing_recover(integer),
+  public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint),
   public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid),
   public.issue_admin_session(uuid,uuid,text,timestamptz,text,bigint),
   public.revoke_admin_sessions_on_disable(),
@@ -102,6 +113,13 @@ GRANT EXECUTE ON FUNCTION public.catalog_grant(uuid,uuid,text,text,boolean,uuid,
 GRANT EXECUTE ON FUNCTION public.catalog_revoke(uuid,uuid,text,uuid) TO source_admin;
 GRANT EXECUTE ON FUNCTION public.catalog_adjust(uuid,uuid,text,bigint,text,uuid) TO source_admin;
 
+GRANT SELECT ON public.request_billing TO source_admin;
+GRANT SELECT ON public.billing_evidence TO source_admin;
+GRANT SELECT ON public.billing_resolutions TO source_admin;
+GRANT EXECUTE ON FUNCTION public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint) TO source_admin;
+
+GRANT EXECUTE ON FUNCTION public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint,bigint,boolean) TO source_admin;
+
 -- Assert effective privileges, including grants that another grantor could leave behind.
 DO $$
 BEGIN
@@ -124,6 +142,10 @@ BEGIN
       ('source_assignments','INSERT',NULL::text[]),
       ('source_assignments','UPDATE',ARRAY['ended_at','ended_by']::text[]),
       ('api_requests','SELECT',NULL::text[]),
+      ('request_billing','SELECT',NULL::text[]),
+      ('billing_evidence','SELECT',NULL::text[]),
+      ('billing_resolutions','SELECT',NULL::text[]),
+
       ('admin_users','SELECT',ARRAY['id','login','password_hash','display_name','role','active','created_at','updated_at','session_version']::text[]),
       ('admin_sessions','SELECT',NULL::text[]),
       ('admin_sessions','UPDATE',ARRAY['revoked_at']::text[]),
@@ -149,14 +171,14 @@ BEGIN
     SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
     CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES')) p(operation)
     LEFT JOIN allowed g ON g.relation=c.relname AND g.operation=p.operation
-    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage')
+    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions')
       AND a.attnum>0 AND NOT a.attisdropped
       AND (has_column_privilege('source_admin',c.oid,a.attnum,p.operation)
         IS DISTINCT FROM (g.relation IS NOT NULL AND (g.columns IS NULL OR a.attname=ANY(g.columns)))
         OR has_column_privilege('source_admin',c.oid,a.attnum,p.operation||' WITH GRANT OPTION')
         OR EXISTS (SELECT 1 FROM aclexplode(a.attacl) WHERE grantee=0)))
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage')
+      WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions')
         AND (has_table_privilege('source_admin',c.oid,'DELETE,TRUNCATE,TRIGGER')
           OR CASE WHEN current_setting('server_version_num')::integer>=170000
             THEN has_table_privilege('source_admin',c.oid,'MAINTAIN') ELSE false END
@@ -164,6 +186,19 @@ BEGIN
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
       WHERE n.nspname='public' AND CASE WHEN c.relkind='S' THEN has_sequence_privilege('source_admin',c.oid,'SELECT,USAGE,UPDATE') ELSE false END)
     OR EXISTS(WITH expected(signature,allowed,definer) AS (VALUES
+      ('public.billing_complete_evidence(uuid,uuid)',false,true),
+      ('public.billing_observe_batch(uuid,uuid,text,bigint[],bigint[],text,boolean)',false,true),
+      ('public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint,bigint,boolean)',true,true),
+
+      ('public.billing_guard_attribution()',false,false),
+      ('public.billing_guard_exception()',false,false),
+      ('public.billing_admit(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,integer,uuid,integer,text[])',false,true),
+      ('public.billing_claim(uuid,uuid)',false,true),
+      ('public.billing_observe(uuid,uuid,text,bigint,bigint,text)',false,true),
+      ('public.billing_finish(uuid,text,integer,integer,text)',false,true),
+      ('public.billing_recover(integer)',false,true),
+      ('public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint)',true,true),
+
       ('public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid)',false,true),
       ('public.issue_admin_session(uuid,uuid,text,timestamptz,text,bigint)',true,true),
       ('public.revoke_admin_sessions_on_disable()',false,true),

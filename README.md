@@ -18,7 +18,7 @@ docker compose up -d postgres
 npm run migrate
 ```
 
-As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration 007, apply both grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
+As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration 008, apply both grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
 
 ```powershell
 Get-Content -Raw deploy/least-privilege.sql | docker compose exec -T postgres psql -U gateway -d gateway -v ON_ERROR_STOP=1
@@ -35,7 +35,7 @@ Bootstrap prints `{clientId, apiKeyId, apiKey}` once after committing. Deliver i
 
 ## Neon Cloud PostgreSQL (Task 0.2)
 
-> Historical milestone record. The current checkout requires migration 007 and both grants scripts before application startup. The Final Patch was verified on isolated local PostgreSQL.
+> Historical milestone record. The current checkout requires migration 008 and both grants scripts before application startup. The Final Patch was verified on isolated local PostgreSQL.
 
 Keep the existing `pg` driver and repositories. Runtime uses a restricted SQL-created `gateway_runtime` role on the pooled endpoint. Put its `DATABASE_URL` in `.env`; put the owner's unpooled `DATABASE_DIRECT_URL` in the separately protected `.env.admin` (see `.env.admin.example`). Both must target the same branch/database. URL encode passwords. For example:
 
@@ -94,7 +94,7 @@ Each authenticated, validated, non-throttled gateway call gets an internal `X-Re
 
 JSON usage comes from the upstream response; streaming usage comes only from `response.completed`. Missing counts remain SQL NULL. EOF without completion is `incomplete`, disconnect is `cancelled`, deadline is `timeout`. A stream's HTTP status stays 200 after headers are sent even if its final state is unsuccessful. HTTP errors before headers return sanitized 4xx/429 where suitable, 502 for provider auth/server/network failures, or 504 on deadline. Transport failures after headers close the connection; callers must verify completion.
 
-Crashes or final persistence failures can leave `started` rows with unknown counts and no completion timestamp. Treat these as unfinished, never zero-token completions. A start-record failure prevents the provider call. JSON is withheld if final persistence fails; forwarded stream events cannot be withdrawn. This is not an exactly-once billing ledger. `/health` is liveness; monitor database access and unfinished records separately.
+Crashes or final persistence failures can leave `started` rows with unknown counts and no completion timestamp. Treat these as unfinished, never zero-token completions. A start-record failure prevents the provider call. In Task 1.4 a valid provider result is delivered even when financial finalization is temporarily unavailable; the reservation and durable evidence support recovery. Forwarded stream events cannot be withdrawn. This is not an exactly-once billing ledger. `/health` is liveness; monitor database access and unfinished records separately.
 
 ## Configuration
 
@@ -425,7 +425,7 @@ Bộ regression đổi các fixture từng chuyển Source sang Customer khác t
 
 ## Task 1.3 — Product Catalog, Entitlements and Credit
 
-> **Billing foundation only.** Live `POST /v1/responses` and `GET /v1/models` continue to use Task 1.2 admission and routing. Live Gateway traffic has no Entitlement enforcement, Credit billing, or Universal/Restricted policy enforcement. Commercial access requires Task 1.4.
+> **Historical Task 1.3 record.** The current implementation enforces live Billing; see Task 1.4 below. The foundation behavior described here remains applicable to immutable commercial terms and standalone foundation reservations.
 
 ### Catalog and Entitlement lifecycle
 
@@ -549,8 +549,163 @@ A Restricted policy request assigns the package to a Key owned by the same Custo
 
 ### Local setup and validation
 
-Run `npm ci`, `npm run build`, `npm test`, `npm run check:secrets`, and `git diff --check`. The tests run on isolated embedded PostgreSQL. They verify clean migration, upgrades from populated migrations 005 and 006, repeatable grants and real startup with restricted roles. For manual setup use the current local instructions above, including both grants scripts after 007.
+Run `npm ci`, `npm run build`, `npm test`, `npm run check:secrets`, and `git diff --check`. The tests run on isolated embedded PostgreSQL. They verify clean migration, upgrades from populated migrations 005 and 006, repeatable grants and real startup with restricted roles. For manual setup use the current local instructions above, including both grants scripts after 010.
 
 `gateway_runtime` retains the live Gateway data path privileges. `source_admin` manages catalog information and uses narrow database functions for financial Admin actions. The migration owner runs DDL. Both runtime pools are in the same NestJS process. The internal reservation foundation is exercised using the isolated test owner connection. Neither application role can execute reservation mutations.
 
 Coverage mutations take the coverage advisory lock before conflicting rows. HTTP and CLI assignment take the Customer lock before the Source lock and acquire no coverage advisory lock. Replacement locks Customer, old Assignment and target Source in that order. It compares coverage at one database timestamp captured after the target lock wait, so natural expiry before that point does not count as replacement loss. Assignment checks Source expiry again after insert waits. Activation takes the coverage lock before Customer, Entitlement, Assignment and Source rows. Financial operations lock the Entitlement before a reservation terminal transition. Live Gateway admission retains its existing lock path.
+
+
+## Task 1.4 — Mandatory Gateway Billing
+
+Every new `POST /v1/responses` requires an eligible, activated Customer Entitlement, key policy permission, immutable Plan Version model right/tariff, sufficient available Credit, an explicit model mapping, and an eligible dedicated assigned Source allowed by current transport policy. There is no legacy execution fallback. Health and administrative authentication retain their existing behavior. Historical requests remain `LEGACY_UNBILLED` without fabricated reservations or debits.
+
+### Supported billable contract
+
+Only `model`, `input`, `instructions`, `stream`, and `max_output_tokens` are accepted. `input` is a string or 1–100 messages with `role` (`user`, `assistant`, `system`, `developer`) and `content` (string or 1–100 `{type:"input_text",text:"..."}` parts). `instructions` is a string. Unknown fields and unsupported nested shapes fail with HTTP 400 before admission. Images, audio, files, tools, conversation references, `previous_response_id`, background work, provider extensions and tool loops are unsupported. This restricts earlier arbitrary JSON forwarding. Native Codex/Antigravity workflows and real provider compatibility are unverified.
+
+```json
+{"model":"public-text-model","input":[{"role":"user","content":[{"type":"input_text","text":"Synthetic example"}]}],"instructions":"Answer briefly","max_output_tokens":256,"stream":false}
+```
+
+`GET /v1/models` returns only deduplicated public IDs with current key permission, active model/product, active unexpired Entitlement, immutable rights, at least one available microcredit and approved compatible Source coverage. It neither contacts upstream nor mutates Credit. An empty eligible set returns an empty list. Discovery is a snapshot, not payload admission authority.
+
+### Estimation and configuration
+
+These defaults are development policies, not commercially approved quotas. Configuration is validated at startup; serving instances must share it.
+
+| Variable | Default | Allowed range / units |
+| --- | ---: | --- |
+| `BILLING_DEFAULT_OUTPUT_TOKENS` | 1024 | 1–1,000,000 tokens, no greater than maximum |
+| `BILLING_MAX_OUTPUT_TOKENS` | 8192 | 1–1,000,000 tokens |
+| `BILLING_MAX_INPUT_ESTIMATE` | 100000 | 1–1,000,000 estimated tokens |
+| `BILLING_SAFETY_MARGIN_BPS` | 1000 | 0–10000 basis points |
+| `BILLING_RECOVERY_INTERVAL_MS` | 30000 | 1000–3600000 milliseconds |
+| `BILLING_RECOVERY_BATCH` | 25 | 1–100 requests |
+
+`BODY_LIMIT_BYTES` still bounds the HTTP payload; `REQUEST_TIMEOUT_MS` bounds execution. A finite output cap is always forwarded; omitted caps receive the default, invalid/excessive caps are rejected. Input estimation counts UTF-8 bytes for every supported text field, plus 32 base units, 32 per message and 16 per text segment/instructions field. This is a conservative heuristic with structural overhead, **not a proven upper bound for arbitrary tokenizers**. Model mapping changes only the model identifier and does not add text. The upstream must eventually be verified to enforce the cap and report interpretable Usage.
+
+One Credit is 1,000,000 microcredits. Rates are microcredits per 1,000,000 tokens. TypeScript uses BigInt; SQL uses exact integer/numeric arithmetic:
+
+```text
+hold = max(1, ceil((estimated_input * input_rate + output_cap * output_rate)
+                  * (10000 + safety_margin_bps) / 10000000000))
+actual = ceil((actual_input * original_input_rate + actual_output * original_output_rate) / 1000000)
+```
+
+SQL implements nonnegative ceiling division as div(numerator + denominator - 1, denominator), avoiding quotient rounding before ceiling. Only the hold receives the safety margin. Final rounding is upward once on the combined numerator. Holds and collected amounts fit PostgreSQL BIGINT. Known actual charges and known merchant shortfalls use exact `NUMERIC(40,0)` so an exceptional charge above BIGINT can remain recorded without permitting an impossible debit. For the synthetic rates 1,000,000/1,000,000, input `hi` estimates 50 tokens; cap 16 and margin 1000 bps reserve 73 microcredits; actual Usage 3+2 settles 5.
+
+### Selection, admission and execution
+
+Reuse `PackageSelectionService`: eligible preferred Entitlement, then expiry, creation, stable ID. Each candidate uses its own immutable tariff including margin. Estimates use unrestricted BigInt; an estimate above BIGINT makes that candidate ineligible, allowing Universal auto-switch to evaluate the next candidate. Restricted and locked Universal keys do not fall back. Balances are never merged. Restricted keys and Universal keys with auto-switch disabled stay locked to their preferred Entitlement. Sources order MANUAL first, then assignment priority, creation and stable assignment ID. Source ownership history, explicit mappings and current approved base URL policy remain mandatory.
+
+Admission takes the shared coverage advisory lock, Customer and Key share locks, the Entitlement update lock, then model/Product, Assignment, Source and mapping share locks; expiry and eligibility are rechecked after those waits. Financial finalization takes Entitlement before billing and reservation; dispatch claim only takes the billing fence. No provider network call holds these locks.
+
+`billing_admit` revalidates and atomically creates the request, immutable attribution and one HELD reservation, increasing reserved Credit. A stable server-generated request/execution UUID handles an uncertain admission response through lookup of that same identity. Separate Customer HTTP requests are not deduplicated. Admission failures do not dispatch. The old runtime `admit_request` grant and direct request INSERT/UPDATE grants are removed.
+
+Dispatch is a single-use `billing_claim` committed before POST. It acquires the billing row lock before checking current database time, execution identity and the HELD reservation. Application and database clocks must remain synchronized. A lost claim response prevents dispatch; it is never retried. The application rechecks the remaining deadline before network execution; the full execution timer cancels DNS/network/stream waits. Immutable public/upstream IDs and original Source attribution remain unchanged after admission. JSON/SSE protocol-level model metadata is normalized to the public ID; generated text is left intact. DNS pinning, verified TLS, redirects rejection, response limits, sanitization, backpressure and cancellation remain in force. No database transaction spans the provider call.
+
+```mermaid
+sequenceDiagram
+  Customer->>Gateway: Authenticate + bounded text request
+  Gateway->>Gateway: Validate, estimate, select each tariff
+  Gateway->>PostgreSQL: Atomic admission + HELD reservation
+  Gateway->>PostgreSQL: Single-use dispatch intent
+  Gateway->>MockSource: Mapped model + finite cap (one POST)
+  MockSource-->>Gateway: JSON or incremental SSE + terminal Usage
+  Gateway->>PostgreSQL: Commit immutable Usage evidence
+  Gateway->>PostgreSQL: Atomic settle / reconciliation
+  Gateway-->>Customer: Sanitized public result + request correlation
+```
+
+### Evidence and delivery
+
+JSON Usage is authoritative only for supported response objects with explicit completed, failed or incomplete status. Explicit nonterminal statuses never settle. For compatibility, successful status-less synchronous responses require an id beginning resp_ and an output array; this selected compatibility contract is not general provider proof. HTTP error bodies require explicit terminal status. Numeric validation is separate from authority classification. Recognized top-level JSON response Usage and SSE `response.completed`, `response.failed`, `response.incomplete` terminal `response.usage` support nonnegative safe-integer `input_tokens` and `output_tokens`. Optional `total_tokens` must equal their exact sum. Missing, malformed, fractional, unsafe or inconsistent values remain unknown. Nested cached/reasoning details are already included in totals and are not counted twice; separate provider-specific pricing components are unsupported. HTTP failure does not imply free execution: valid final Usage is settled even for failed/incomplete execution.
+
+Evidence is committed separately before settlement. Equivalent observations deduplicate; conflicting observations remain immutable. Runtime observations are limited to eight distinct records per request. All terminal observations already parsed in a chunk are considered together before finalization, with at most nine distinct pairs passed to SQL. Evidence insertion is atomic per batch; insertion failure preserves an incomplete/conflict marker and prevents collection from partial evidence. Sticky conflict, overflow and incomplete flags preserve bounded anomalies. Known conflicts leave actual charge and token counts NULL until explicit resolution. Conflicts observed before settlement keep the hold; late evidence remains inspectable and cannot cause a second debit or rewrite a completed resolution. No raw prompts, content, bodies, credentials or raw provider errors are persisted. Evidence references are TNS request UUIDs; Admin references are bounded operational attestations.
+
+Automatic recovery requires durable evidence-completion authorization (`request_billing.recovery_evidence_ready`), in addition to numeric validity and absence of conflict/incomplete/overflow flags. A fully read authoritative JSON response sets readiness atomically with its successful evidence batch. SSE observations remain unready while the stream can produce more observations; after normal upstream EOF, Gateway calls `billing_complete_evidence` only if every observed batch persisted successfully. This function validates execution identity and evidence under the billing row lock. An exception, cancellation, abrupt stream interruption or any failed observation operation does not seal the lifecycle.
+
+Live terminal settlement still runs before terminal-frame delivery using the observations already parsed. A successful commit makes subsequent observations genuinely late. If that settlement rolls back, the SSE evidence remains unready until normal EOF is durably recorded. Recovery locks Entitlement and billing, rereads readiness, and quarantines an unfinished evidence set as HELD / RECONCILIATION_REQUIRED with EVIDENCE_NOT_SEALED, incomplete flag and NULL actual/tokens. It never collects from the first stored candidate merely because later observations were lost. Admin investigation requires acknowledgement of the incomplete evidence. A sealed, complete set can still recover deterministically after a financial rollback or process interruption. Readiness authorizes recovery; it does not manufacture Usage or waive other financial checks. Failure to seal does not suppress live execution metadata finalization: a stream with no terminal Usage still becomes incomplete with an uncertain HELD reservation. A failed seal leaves automatic recovery fenced; live settlement after normal EOF still uses the existing atomic financial contract.
+
+Successful JSON normally settles before delivery and includes `X-Request-Id` and `X-TNS-Billing-Status` (`SETTLED`, `RECONCILIATION_REQUIRED`, or `PENDING` when finalization itself failed). A valid result is still delivered when billing is unresolved. SSE remains incremental; terminal evidence/finalization are attempted before terminal frames are forwarded. SSE billing state is inspected using its `X-Request-Id` through Usage, since headers may already be sent. Client disconnect aborts upstream, but cleanup does not depend on the socket remaining open. Database cleanup uses the pool's bounded statement timeout. A process crash before evidence commits can still lose in-memory Usage; the hold remains for investigation.
+
+### Billing states and failure decisions
+
+Execution status remains independently `started`, `completed`, `failed`, `incomplete`, `timeout`, or `cancelled`. Billing states are:
+
+| State | Meaning |
+| --- | --- |
+| `LEGACY_UNBILLED` | Pre-cutover historical request, no live billing record |
+| `RESERVED` | Durable admission with HELD reservation |
+| `SETTLED` | Exact collected amount and terminal SETTLED reservation |
+| `RELEASED` | Terminal release, no debit |
+| `RECONCILIATION_REQUIRED` | HELD pending trustworthy resolution |
+
+| Scenario | Action |
+| --- | --- |
+| Authentication, authorization, estimation or insufficient Credit | No dispatch; no reservation |
+| Admission failure | Atomic rollback of request, reservation and reserved balance |
+| Definitive pre-dispatch failure/cancellation | Fence through finalization and release |
+| Valid final JSON/SSE Usage, including failed execution/disconnect | Settle from immutable tariff |
+| Timeout/disconnect/interrupted SSE/missing or invalid Usage after intent | Preserve HELD; reconcile |
+| Actual charge above hold | Persist actual charge and Usage; preserve HELD |
+| Conflicting authoritative evidence | Preserve observations; investigate; no extra debit |
+| Crash before intent | After deadline, atomically fence/release |
+| Crash after intent | Never resend; retain HELD if unknown |
+| Crash after committed Usage | Retry financial finalization only |
+| Financial transaction failure | Rollback financial effects; retain separately committed evidence |
+| Duplicate terminal operation | Idempotent; conflicting resolution reference rejected |
+
+Ordinary finalization locks the Entitlement, billing record and reservation, uses the existing ledger primitive, and updates request billing atomically. Posted balance never becomes negative and other holds remain protected. No terminal reservation is reopened.
+
+### Recovery and Admin reconciliation
+
+Automatic recovery runs every configured interval without overlapping within a process. A transaction-scoped try-advisory lock coordinates bounded scans across instances. Scans order deadline/request ID, process expired RESERVED records and late durable evidence needing first finalization, and never scan standalone foundation reservations. Expired pre-intent release and claim share the billing-row fence. Post-intent ambiguity remains held. Recovery never sends upstream POSTs. Each request runs in a nested SQL exception block: a financial failure rolls back that request and records SQLSTATE, attempt count and 30-second retry backoff, allowing later eligible records to progress. Execution state is reread after acquiring Entitlement and billing locks. A five-second processing budget is checked between requests, with one-second lock timeout and ten-second caller statement timeout. Outer cancellation still rolls back the batch transaction. If the row also blocks retry metadata updates, only a safe request-ID log can be emitted. Errors emit bounded safe messages. Shutdown stops the timer and awaits an in-progress bounded scan.
+
+Routine recovery uses the restricted Gateway role:
+
+```bash
+node dist/cli.js billing-recover 25
+```
+
+The command validates effective runtime privileges; do not give it the migration owner URL. Manual resolution requires the execution deadline to have elapsed and Billing to require reconciliation, preventing a still-authorized execution from being resolved. Requests awaiting a pre-intent deadline can first be recovered. Evidence arriving after terminal resolution is retained without reopening collection.
+
+| Method | Path | Purpose | Authentication | Audit |
+| --- | --- | --- | --- | --- |
+| GET | `/admin/billing/reconciliation` | Bounded unresolved list | Admin session + transport guards | Read only |
+| GET | `/admin/billing/reconciliation/:requestId` | Attribution/evidence/resolution detail | Same | Read only |
+| POST | `/admin/billing/reconciliation/:requestId/resolve` | Controlled financial resolution | Same | `BILLING_RESOLVE` |
+
+Lists accept `customerId`, `entitlementId`, `requestId`, `sourceId`, `reason`, `limit` (1–100), `offset` (0–100000). Detail remains available after resolution. Three new Admin endpoints bring the total from 51 to 54.
+
+```json
+{"operationReference":"billing-resolution-example-1","resolutionType":"SETTLE_VERIFIED_USAGE","reason":"Verified synthetic final Usage","evidenceReference":"operator-verification-example","inputTokens":"3","outputTokens":"2"}
+```
+
+Admin token fields and amounts are decimal strings. The actor comes from the authenticated session. Resolution types:
+
+- `SETTLE_VERIFIED_USAGE`: accepted or externally attested Usage, charge within hold.
+- `SETTLE_OVERSHOOT`: exact known actual charge, additional amount no greater than posted minus all current holds.
+- `ABSORB_KNOWN_SHORTFALL`: known actual charge, explicit `chargedUnits` no greater than original hold or actual; record exact merchant shortfall.
+- `RELEASE_PROVEN_NO_CHARGE`: authoritative zero-cost Usage, rather than inference from an HTTP status.
+- `WAIVE_UNRESOLVED_CHARGE`: merchant accepts unknown risk; actual/shortfall remain NULL and no collection occurs.
+
+Reason, stable operation reference and evidence/business reference are mandatory. Financial effects, request state, immutable resolution and Audit insert commit together. A duplicate equivalent reference has no extra debit/Audit entry; a changed payload conflicts. For conflicting/incomplete/overflow evidence, Admin must send acknowledgeConflict: true, and choose selectedEvidenceId (decimal string identifying an immutable observation belonging to this request) or separately attested inputTokens/outputTokens, but not both. Selected identity, acknowledgement and decision are immutable and included in replay checks. A waiver without trustworthy selected/attested Usage retains NULL actual and shortfall. Original observations and terminal financial outcomes cannot be rewritten. An Admin-supplied reference is an attestation, not cryptographic provider proof.
+
+Customer `/api/usage` retains existing fields and adds `billing_status`, decimal-string-or-NULL `charged_units`, and `billing_pending`; it never exposes upstream identities. Example billing fields: `{"billing_status":"SETTLED","charged_units":"5","billing_pending":false}`. Admin Usage additionally includes Entitlement/model/tariff IDs, input estimate/output cap, original hold, actual charge, charged amount and safe reconciliation reason. Unresolved values remain NULL.
+
+### Database security and coordinated upgrade
+
+Migration `008_gateway_billing_integration.sql` adds live billing, evidence and resolution tables, attribution constraints, recovery indexes and narrow definer functions. Gateway has no direct SELECT on evidence or resolution tables and reads only eight billing columns: request_id, execution_id, execution_deadline, source_id, assignment_id, public_model_id, upstream_model_id and charged_units. Admin retains reconciliation reads. Additive migration 009_gateway_billing_review_corrections.sql preserves 008 and historical financial rows while correcting arithmetic, evidence, resolution and recovery functions. It revokes obsolete Gateway billing reads before grants scripts restore the narrow allowlist. Gateway can admit/claim/observe/finalize/recover; Admin can resolve, but cannot dispatch. Neither role can directly mutate Credit, reservations, evidence, resolutions or billing attribution. Catalog reserve/finish remain owner-only; old unbilled runtime admission is forbidden. Definers use the migration owner with fixed `pg_catalog,pg_temp` search path and no PUBLIC EXECUTE. Mandatory startup validators inspect effective table/column/function privileges, grant options, PUBLIC grants, memberships, ownership and elevated capabilities; stale unsafe grants fail startup. Source credentials remain accessible only to the existing trusted Gateway credential path. A compromised runtime remains a trusted financial-evidence caller; this task does not provide cryptographic provider metering.
+
+Review and apply this future sequence only under deployment approval:
+
+1. Stop/drain **all** old unbilled Gateway instances; rolling mixed-version traffic is unsupported.
+2. Review persistent financial/request state and back up data.
+3. Apply pending additive migrations 008, 009 and 010 using the trusted migration role; preserve migrations 001–009 and checksum verification. An existing 009 installation applies only 010. Historical rows default to recovery-unready because their lifecycle completion cannot be inferred; terminal financial outcomes and debits remain unchanged. Unfinished historical evidence requires Admin investigation.
+4. Apply both `deploy/least-privilege.sql` and `deploy/source-admin-privileges.sql` as owner.
+5. Verify effective privileges, then start the new application.
+6. Perform approved smoke validation with synthetic fixtures.
+
+Both role scripts are repeatable and require 010. Migration 010 adds the readiness marker and narrow completion function; Gateway receives EXECUTE only, with no direct readiness UPDATE or new evidence reads. Admin keeps reconciliation access and cannot invoke runtime completion. Policy/configuration changes require coordinated restart of serving instances; never leave an old instance bypassing mandatory Billing. No deployment or remote migration is authorized by these instructions. Commercial rights, real provider cap semantics, tokenizer compatibility, live failover and production readiness require separate verification. Offset pagination is bounded and deterministically ordered, but concurrent inserts can shift pages. There is one logical dispatch claim, no automatic POST retry and idempotent financial effects; arbitrary external failures still prevent an exactly-once upstream guarantee.

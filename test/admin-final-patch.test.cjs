@@ -114,7 +114,7 @@ test('Task 1.2 Final Patch: historical ownership, durable session revocation and
       await db.pool.query("UPDATE sources SET supported_models=ARRAY['legacy-model'] WHERE id=$1",[legacy.id]);
       await assert.rejects(selection.select(b,'legacy-model'),e=>e.getStatus()===503);assert.ok(!(await selection.catalog(b)).data.some(m=>m.id==='legacy-model'));
       const keyId=randomUUID();await db.pool.query('INSERT INTO api_keys(id,client_id,key_hash) VALUES($1,$2,$3)',[keyId,b,randomBytes(32).toString('hex')]);
-      await assert.rejects(runtimePool.query("SELECT public.admit_request($1,$2,$3,'/v1/responses','legacy-model',$4,$5)",[randomUUID(),b,keyId,legacy.id,active]),/admission denied/);
+      await assert.rejects(runtimePool.query("SELECT public.admit_request($1,$2,$3,'/v1/responses','legacy-model',$4,$5)",[randomUUID(),b,keyId,legacy.id,active]),/permission denied/);
       await sourceAdmin.end(active);
       for(const customer of [a,b])await assert.rejects(sourceAdmin.assign(customer,legacy.id),e=>e.getStatus()===409);
     });

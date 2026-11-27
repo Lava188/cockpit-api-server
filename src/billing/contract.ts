@@ -37,33 +37,5 @@ export function reservationEstimate(input: bigint, output: bigint, inputRate: st
 export function reservationUnits(input: bigint, output: bigint, inputRate: string, outputRate: string, margin: number) {
   return exactInteger(reservationEstimate(input,output,inputRate,outputRate,margin),1n);
 }
-/** Explicit terminal Responses status, plus the documented synchronous legacy response envelope. */
-export function authoritativeJson(value:unknown, httpOk:boolean) {
-  if(!value || typeof value!=='object' || Array.isArray(value)) return {status:'incomplete',usage:undefined} as const;
-  const data=value as Record<string,unknown>;
-  if(data.object!==undefined && data.object!=='response') return {status:'incomplete',usage:undefined} as const;
-  if(data.status==='completed' || data.status==='failed' || data.status==='incomplete') return {status:data.status,usage:data.usage} as const;
-  if(data.status===undefined && httpOk && typeof data.id==='string' && data.id.startsWith('resp_') && Array.isArray(data.output)) {
-    return {status:'completed',usage:data.usage} as const;
-  }
-  return {status:'incomplete',usage:undefined} as const;
-}
-export function validatedUsage(value:unknown): {inputTokens:string;outputTokens:string}|undefined {
-  if(!value || typeof value!=='object' || Array.isArray(value)) return;
-  const u=value as Record<string,unknown>;
-  const valid=(v:unknown):v is number=>typeof v==='number' && Number.isSafeInteger(v) && v>=0;
-  if(!valid(u.input_tokens) || !valid(u.output_tokens)) return;
-  if(u.total_tokens!==undefined && (!valid(u.total_tokens) || BigInt(u.total_tokens)!==BigInt(u.input_tokens)+BigInt(u.output_tokens))) return;
-  return {inputTokens:String(u.input_tokens),outputTokens:String(u.output_tokens)};
-}
-export function publicModelMetadata(value:unknown, model:string):unknown {
-  if(!value || typeof value!=='object' || Array.isArray(value)) return value;
-  const result={...value as Record<string,unknown>};
-  if('model' in result) result.model=model;
-  if(result.response && typeof result.response==='object' && !Array.isArray(result.response)) {
-    const response={...result.response as Record<string,unknown>};
-    if('model' in response) response.model=model;
-    result.response=response;
-  }
-  return result;
-}
+// Historical imports retain the same non-financial implementation.
+export { authoritativeJson, validatedUsage, publicModelMetadata } from '../protocol/responses.js';

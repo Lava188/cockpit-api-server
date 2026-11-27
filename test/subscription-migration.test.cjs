@@ -126,7 +126,7 @@ test('012 upgrades populated 011 without changing purchased history or migration
     const {migrate}=await import('../dist/database/migrate.js');
     await migrate(pool);
     const after=(await sql('SELECT * FROM schema_migrations ORDER BY version')).rows;
-    assert.equal(after.length,12);
+    assert.equal(after.length,13); // 013 is additive; the original 012 assertions below remain.
     assert.deepEqual(after.slice(0,11),originalMigrations);
     const latest='012_subscription_commercial_eligibility.sql';
     assert.equal(after[11].version,latest);

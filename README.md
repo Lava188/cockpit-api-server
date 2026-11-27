@@ -1,8 +1,27 @@
 # AI API Gateway MVP
 
-Standalone NestJS 12.5 / TypeScript service for Node.js 24. The existing `D:\cockpit-api-poc` is untouched. A provider adapter uses native `fetch` and a configured base URL; no provider-specific credentials belong in business modules.
+Standalone NestJS 12.5 / TypeScript service for Node.js 24. The existing `D:\cockpit-api-poc` is untouched. The provider adapter uses pinned native HTTP(S) connections and exact allowlisted base URLs; no provider-specific credentials belong in business modules.
 
-## Task 1.5.2 — Current Subscription catalog checkpoint
+## Task 1.5.3 — Current Subscription Gateway foundation
+
+Public `POST /v1/responses` and `GET /v1/models` remain **503 after authentication**. No Subscription execution, dedicated Source allocation or activation is enabled. Legacy financial execution remains disabled.
+
+Implemented internally:
+
+- `SubscriptionAuthorization` and migration 013 provide read-only commercial candidates from authenticated server identity, revalidating Customer/Key ownership, activity/expiry/revocation, Key policy, Subscription interval and requested immutable Model Right. A candidate always reports `executionAuthorized:false`; there is no candidate HTTP endpoint.
+- Purchased PUBLISHED or RETIRED versions retain rights when Category/Plan/Tier stop new sales. Only operational Product/requested Model availability is required. F01 all-model eligibility for **new grants** remains unchanged.
+- `GatewayTransport` is unregistered and tested only with synthetic Responses-compatible upstreams. It reuses encrypted Source credentials, pinned DNS/IP, hostname/TLS, redirect rejection and sanitization, supports bounded JSON and incremental SSE, preserves caller output caps and attempts no automatic POST retry.
+- Non-financial Usage extraction distinguishes valid, missing, invalid, conflicting and incomplete observations. Unknown counts remain NULL; duplicates do not add usage. Normalized execution outcomes and a metadata-only monitoring interface contain no charges or active persistence sink.
+
+Strict SSE now always serializes sanitized parsed JSON, including when duplicate raw properties were discarded by JSON parsing. It sanitizes again after model normalization. Supported `event`/`id`/numeric `retry` metadata is rebuilt safely; comments and unknown fields are omitted, CRLF/multiline data becomes canonical LF/single-line JSON, and one JSON-escape layer in metadata is normalized before redaction. Recognized terminal responses require a response object, consistent header/type, and matching nested status/object when present. Invalid or contradictory terminals stop the stream with incomplete outcome and unknown Usage; generic errors cannot authorize Usage. Historical permissive parser mode retains its compatibility behavior. These safeguards cover the reviewed synthetic Responses contract, not arbitrary semantic exfiltration or unknown provider encodings.
+
+No production DispatchAuthority exists. Task 1.5.4 must supply dedicated Entitlement-owned verified allowance/Source allocation, protected activation, atomic durable admission, single-use committed dispatch and non-financial persistence before transport can enter the application graph. TypeScript contracts alone do not authorize execution. Full native Agent/tool/state protocol compatibility and workload-limit review are Task 1.5.5.
+
+Apply migrations through **013** and both grants scripts in an isolated local database. Startup rejects stale checkpoints or excessive permissions. Gateway gains only EXECUTE on the read-only candidate function; no catalog table or Source credential reads. Migrations 001–012 are unchanged. Infrastructure rate/body/time/response/frame bounds remain in place; no new commercial quotas are added.
+
+See [dependency audit](docs/subscription-gateway-dependency-audit.md), [future integration design](docs/subscription-gateway-integration.md) and [test classification](docs/subscription-gateway-test-inventory.md). Validation uses local PostgreSQL and synthetic loopback providers only.
+
+## Task 1.5.2 — Preserved Subscription catalog contract
 
 Admin can configure Category → Product → Service Tier → Plan → Plan Version. A new Product requires an active Category. A Plan fixes one Tier and one duration in exact seconds. Publishing snapshots the Tier name, code, description and requirements with the exact XTR integer price and explicit Model Rights. A new publication retires the previous current version atomically. Existing purchased terms and rights are immutable.
 
@@ -36,7 +55,7 @@ Version GET continues to expose published terms and Model Rights for historical 
 
 Gateway execution and discovery still return authenticated **503**. New Subscription grants create no Credit, API Key, Source allocation or execution rows. Owned pending Entitlements may be configured as preferred by Universal and Restricted keys. The API continues to report `live_gateway_policy_enforced: false`.
 
-Apply migrations through **012** and both current grants scripts for isolated local setup. Sales eligibility uses local catalog data. Provider capability verification, Source inventory and actual fulfillment are separate work. Dedicated Source allocation and compatibility verification need exact Product/Tier requirements, model mapping, Agent capabilities, remaining Source validity, upstream allowances/reset and independent allowance identity, Customer isolation, health/failure evidence, conversation continuity and commercial authorization.
+Apply migrations through **013** and both current grants scripts for isolated local setup. Sales eligibility uses local catalog data. Provider capability verification, Source inventory and actual fulfillment are separate work. Dedicated Source allocation and compatibility verification need exact Product/Tier requirements, model mapping, Agent capabilities, remaining Source validity, upstream allowances/reset and independent allowance identity, Customer isolation, health/failure evidence, conversation continuity and commercial authorization.
 
 ## Task 1.5.1 — Historical maintenance checkpoint
 
@@ -64,7 +83,7 @@ docker compose up -d postgres
 npm run migrate
 ```
 
-As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration **012**, apply both current grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
+As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration **013**, apply both current grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
 
 ```powershell
 Get-Content -Raw deploy/least-privilege.sql | docker compose exec -T postgres psql -U gateway -d gateway -v ON_ERROR_STOP=1

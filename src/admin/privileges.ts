@@ -38,6 +38,8 @@ const gatewayPolicy: TablePolicy = {
   request_billing: {'SELECT':['request_id','charged_units']},
 };
 const functions = [
+  ['public.subscription_candidates(uuid,uuid,text)','gateway',true],
+  ['public.subscription_interval_eligible(text,text,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz)',null,false],
   ['public.billing_complete_evidence(uuid,uuid)',null,true],
   ['public.billing_observe_batch(uuid,uuid,text,bigint[],bigint[],text,boolean)',null,true],
   ['public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint,bigint,boolean)',null,true],
@@ -91,8 +93,8 @@ export function validateAdminPrivileges(pool: Queryable) {
 }
 export async function validateGatewayPrivileges(pool: Queryable) {
   const migrations=await pool.query(`SELECT version FROM public.schema_migrations
-    WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql')`);
-  if (migrations.rowCount!==2) throw new Error('Application privilege validation requires migrations 011 and 012');
+    WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql','013_subscription_gateway_foundation.sql')`);
+  if (migrations.rowCount!==3) throw new Error('Application privilege validation requires migrations 011, 012 and 013');
   await validatePrivileges(pool,'gateway',gatewayPolicy);
 }
 

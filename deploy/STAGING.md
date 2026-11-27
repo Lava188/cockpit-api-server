@@ -1,6 +1,6 @@
 # Task 0.2.6.4 — Oracle ARM64 private staging
 
-> Historical runbook. Live AI execution and financial recovery are unavailable in Task 1.5.2. The old live smoke commands and remote test aliases below apply to their original checkpoint. See the [current isolated local setup](../README.md#current-local-setup-powershell).
+> Historical runbook. Live AI execution and financial recovery are unavailable in Task 1.5.3. The old live smoke commands and remote test aliases below apply to their original checkpoint. See the [current isolated local setup](../README.md#current-local-setup-powershell).
 
 This kit is prepared locally. No agent command in this checkpoint installs software,
 transfers files, starts services, changes policies, or changes infrastructure remotely.

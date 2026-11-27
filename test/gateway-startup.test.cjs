@@ -97,6 +97,18 @@ test('real NestJS startup enforces Gateway ACLs with or without the Admin pool',
       finally { await db.pool.query("UPDATE schema_migrations SET version='012_subscription_commercial_eligibility.sql' WHERE version='fixture-withheld'"); }
       assert.match((await start()).stdout,/READY/);
     });
+    await t.test('startup requires 013 and its exact read-only candidate ACL',async()=>{
+      await db.pool.query("UPDATE schema_migrations SET version='fixture-withheld' WHERE version='013_subscription_gateway_foundation.sql'");
+      try { await denied(); }
+      finally { await db.pool.query("UPDATE schema_migrations SET version='013_subscription_gateway_foundation.sql' WHERE version='fixture-withheld'"); }
+      await db.pool.query('REVOKE EXECUTE ON FUNCTION public.subscription_candidates(uuid,uuid,text) FROM gateway_runtime');
+      try { await denied(); }
+      finally { await db.pool.query('GRANT EXECUTE ON FUNCTION public.subscription_candidates(uuid,uuid,text) TO gateway_runtime'); }
+      await db.pool.query('GRANT EXECUTE ON FUNCTION public.subscription_candidates(uuid,uuid,text) TO PUBLIC');
+      try { await denied(); }
+      finally { await db.pool.query('REVOKE EXECUTE ON FUNCTION public.subscription_candidates(uuid,uuid,text) FROM PUBLIC'); }
+      assert.match((await start()).stdout,/READY/);
+    });
     await t.test('Admin startup rejects grant option and PUBLIC leakage on new Subscription objects',async()=>{
       const signature='public.subscription_grant_pending(uuid,uuid,text,text,uuid)';
       await db.pool.query('GRANT EXECUTE ON FUNCTION '+signature+' TO source_admin WITH GRANT OPTION');

@@ -13,7 +13,7 @@ const legacy=[
 // The original 007-to-008 test compares SELECT * before and after; 011 adds
 // an Entitlement discriminator. Keep that assertion in the 1.5.1 snapshot.
 const priorMaintenance=['billing-migration'];
-const transition=['maintenance','subscription-catalog','subscription-migration'];
+const transition=['maintenance','subscription-catalog','subscription-migration','subscription-authorization','gateway-transport','protocol-usage','transport-security'];
 const paths=names=>names.map(name=>'test/'+name+'.test.cjs');
 const known=paths([...keep,...legacy,...priorMaintenance,...transition]).sort();
 const files=readdirSync('test').filter(name=>name.endsWith('.test.cjs')).map(name=>'test/'+name).sort();

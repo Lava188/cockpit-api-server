@@ -1849,3 +1849,261 @@ Clean install áp 001–012 và khởi động dưới role giới hạn. Nâng 
 ## 11. Gói review
 
 `Shop_TNS_Task_1.5.2_Final_Patch_Review.zip` chứa các file của bản vá, migration 011 nguyên gốc và 012, ngữ cảnh Catalog/Entitlement, ACL và test. `review/manifest.json` liệt kê SHA-256 từng file trong ZIP trừ chính manifest. `review/migration-checksums.json` ghi checksum 001–012. `review/validation-summary.json` ghi kết quả đã lọc. `review/correction.diff` áp lên bản Task 1.5.2 đã review. `review/complete.diff` áp lên checkpoint Task 1.5.1 `3ee0f5c`. Không có commit, push hoặc deploy trong đợt này.
+
+# Task 1.5.3 — Subscription Gateway Foundation
+
+## 1. Tổng quan kết quả
+
+Đã triển khai nền candidate Subscription chỉ đọc, transport JSON/SSE tách tài chính, observer Usage phi tài chính và hợp đồng outcome/monitoring. Gateway công khai tiếp tục maintenance sau xác thực. Chưa triển khai allocation, activation, admission, dispatch authority hoặc persistence Subscription thật. Không commit, push, deploy hay truy cập cloud/provider thật.
+
+## 2. Git checkpoint và baseline
+
+HEAD đã kiểm tra: `0152ec9709ee4f4c043b4f54c8b0f2b1f33e7dbc`, commit “Subscription & Product Catalog”, chứa Task 1.5.2 và Final Patch F01. Commit trước `3ee0f5cdf46cd53e1fb662c6aa4543188b9e3eb6` vô hiệu hóa legacy, không phải checkpoint 1.5.2. Trước đó `2ffea73` tích hợp Billing, `18ecfc1` thêm catalog/Credit, `8521eb9` thêm Admin, `3ddb6ee` thêm Source routing/security.
+
+Trước sửa mã, staged/unstaged/untracked đều rỗng. Đã tạo snapshot bằng `git archive HEAD` tại `/tmp/shop-tns-153-baseline-zxIDvz`, ngoài working tree; chỉ dùng symlink đến dependencies đã cài, dist và PostgreSQL dữ liệu test riêng. `npm test` trên snapshot thoát 0: 63/63 đạt, 60 ca lá, 3 ca cha, không lỗi/hủy/bỏ qua. Baseline không bị thay đổi bởi mã triển khai.
+
+## 3. Dependency audit
+
+Ma trận đầy đủ ở `docs/subscription-gateway-dependency-audit.md`: phân loại REUSE, EXTRACT, ISOLATE và REPLACE_LATER. Legacy GatewayService → BillingService → Credit-dependent PackageSelectionService vẫn cô lập, không đăng ký HTTP. SSE đã bỏ import financial contract. Customer/Admin Usage lịch sử vẫn dựa trên request_billing, chưa sửa attribution hay nghĩa vụ tài chính.
+
+## 4. Subscription authorization design
+
+`SubscriptionAuthorization.candidates` nhận Identity phía server từ ApiKeyGuard, validate UUID/model và gọi `subscription_candidates`. SQL kiểm tra Customer/Key active, ownership, revoke/expiry, policy consistency, sở hữu preference; chỉ trả Subscription ACTIVE có activated_at=starts_at và starts_at <= database statement time < expires_at, chưa revoke, đúng immutable version/right và requested model/Product đang hoạt động. Không đọc Credit, Tariff, balance, reservation hoặc Source. Kết quả luôn có `executionAuthorized:false`. Không có endpoint candidate.
+
+## 5. API Key policy behavior
+
+Universal auto-switch được xét các Entitlement độc lập; Restricted và Universal khóa preference không fallback. Preference phải cùng Customer. Ordering: preferred, expiry, created_at, UUID. Không trộn allowance/thời hạn/quyền giữa các gói; không switch do quota, không affinity/retry.
+
+## 6. Purchased rights versus sale availability
+
+Purchased PUBLISHED/RETIRED version hợp lệ không phải luôn là current sale version. Category/Plan/Tier ngừng bán không tự revoke quyền cũ. Operational Product hoặc requested Model bị tắt có thể ngăn request với dịch vụ đó. Model khác trong cùng version bị tắt không làm mất quyền đối với model còn khả dụng. Candidate không gọi subscription_models_available. F01 new-grant eligibility/replay/concurrency được giữ nguyên và kiểm thử lại.
+
+## 7. Database changes and ACL
+
+Migration 013 chỉ thêm hai hàm SELECT: interval predicate owner-only và candidate STABLE SECURITY DEFINER. Owner phải trùng owner schema_migrations; search_path cố định pg_catalog,pg_temp, relations được qualify. PUBLIC không có EXECUTE. Gateway chỉ thêm EXECUTE candidate; Admin không được gọi candidate và cả hai không được gọi helper trực tiếp. Không thêm direct catalog/financial/credential SELECT, execution writes hay quyền tài chính.
+
+Hai grants scripts yêu cầu 013, thu hồi/quy định exact ACL và kiểm tra effective privileges. Shared startup validator thêm checkpoint/hai hàm, tự áp dụng cho check-runtime, verify-runtime và configure-runtime. Actual Nest startup từ chối thiếu 013, thiếu EXECUTE candidate và PUBLIC leakage. Không sửa runtime preflight scripts vì chúng đã gọi validator dùng chung.
+
+001–012 giữ nguyên byte so với HEAD. SHA-256 011: `dabeae13ece7756417b0558d162554c764eb7f4683f606bcb95b33b0e39cab61`; 012: `8063142b8e5b6f2e2251f60d43ed7022838739c4024f5e3e5a1d341393444376`. Gói review có checksum đủ 001–013. Clean migration qua 013, populated 012→013, migration/grants chạy lặp và giữ dữ liệu catalog/financial được kiểm tra trên PostgreSQL cục bộ.
+
+## 8. Billing-independent transport architecture
+
+`GatewayTransport` không có decorator/module/controller/production factory. Nó không import BillingService, legacy PackageSelectionService hay estimator/Tariff/recovery. DispatchAuthority và ExecutionMonitoring là interface, chưa có implementation production. Module graph test xác nhận transport và authorization service không được đăng ký. TypeScript structural type không phải runtime authorization; chỉ được tích hợp sau admission/claim có dedicated allocation trong Task 1.5.4.
+
+## 9. JSON forwarding
+
+Component dùng ProviderService thật, SourceCredentials mã hóa tổng hợp và UpstreamPolicy allowlist loopback tường minh. Giữ fields caller, map public→upstream model, normalize response model, redact cả JSON keys/values, generic upstream error. Giữ JSON bound 16 MiB, timeout/cancel và reject redirect. Không thêm default max_output_tokens, không giảm cap caller, không estimate/reserve. Tối đa một POST; lỗi provider hoặc monitoring không retry. Payload forwarding chưa phải verified native Agent/tool/state compatibility.
+
+## 10. SSE streaming and cancellation
+
+Sử dụng incremental SseObserver với UTF-8 decoder, CRLF/multiline/frame bounds, sanitization và backpressure. Thêm terminal outcome và finish kiểm tra partial tail; strict malformed-data mode chỉ dùng bởi transport mới, historical caller giữ permissive default. Frame terminal không phải đợi xử lý tài chính. Normal EOF thiếu terminal, partial tail hoặc conflicting terminal status không thành completed. Explicit failed/incomplete giữ phân loại. Timeout, client disconnect và abort khi chờ drain đều dừng; không tạo terminal success giả. Giới hạn Responses parser và công việc Agent 1.5.5 được ghi trong audit/design.
+
+## 11. Non-financial Usage extraction
+
+Ba helper protocol được chuyển nguyên implementation sang protocol/responses.ts, financial contract re-export tương thích, không nhân bản. UsageObservation chỉ giữ normalized token strings và uncertainty flags, không giữ raw Usage/content. Chỉ nhận exact safe nonnegative input integers; total nếu có phải hợp lệ và đúng BigInt sum. Total suy ra dùng BigInt. Equivalent observations không cộng đôi; conflict không last-wins; thiếu/invalid/incomplete giữ NULL. Không suy ra khoản phải trả từ bất định Usage.
+
+## 12. Execution outcome contract
+
+Hỗ trợ started/completed/failed/incomplete/cancelled/timeout. Started durable record chưa được viết trong checkpoint này. Metadata chỉ có request/execution ID, status, HTTP outcome, duration, safe enumerated reason và normalized Usage. HTTP 200 không đủ để completed. Monitoring sink test cô lập kiểm tra đúng allowlist fields; không có no-op persistence production. `monitoringDelivered:false` thể hiện sink lỗi, không giả thành ghi thành công và không gửi lại POST.
+
+## 13. Deferred atomic admission and attribution
+
+`docs/subscription-gateway-integration.md` là thiết kế, không phải chức năng đã triển khai. Đề xuất migration 014 có composite ownership FKs, immutable execution attribution, classification SUBSCRIPTION_NOT_APPLICABLE tách lịch sử, started record và claim/intent/finalization functions. Có thứ tự advisory/row locks, recheck clock_timestamp sau chờ, commit trước network, xử lý lost commit/admission/claim và recovery không resend. Không tuyên bố exactly-once upstream. Không thêm schema execution chưa thể enforce allocation.
+
+## 14. Source Allocation integration contract
+
+Allocation tương lai phải thuộc Customer/Entitlement/version/Product/Tier và dedicated allowance identity có chứng cứ xác minh, mapping tường minh, Source validity/availability và endpoint policy hiện hành. Hai credentials khác nhau chưa đủ chứng minh allowance độc lập. Customer-level coverage không thay thế được allocation. Activation chỉ bắt đầu validity khi dedicated compatible Source sẵn sàng. Các yêu cầu này chưa được kích hoạt trong mã production.
+
+## 15. Maintenance verification
+
+Actual Nest application + role giới hạn xác nhận POST responses JSON/SSE và GET models trả 503 sau auth; auth sai vẫn 401; zero upstream POST, không thêm api_requests/reservations/debits. Pending vẫn pending, activation và identity rewrite bị chặn. Customer/Admin historical Usage vẫn scoped, dữ liệu tài chính và attribution cũ không đổi. Không đăng ký legacy forwarding/Billing worker hay transport test bypass.
+
+## 16. Regression test classification
+
+Inventory và mapping đủ 60 yêu cầu ở `docs/subscription-gateway-test-inventory.md`. Giữ 63 baseline entries và thêm coverage; không xóa historical tests. Khôi phục nguyên bốn test phi tài chính đầu từ final-patch trong file transport-security riêng; assertions mixed-contract còn lại giữ tại historical snapshots. Migration test duy nhất đổi số latest 12→13, giữ nguyên checksum/history/replay assertions cũ.
+
+Real PostgreSQL tests chứng minh negative authorization trên pending/revoked/legacy và ACL/activation guards. Positive future rules dùng chính SELECT của migration với JSON recordsets cô lập: không insert ACTIVE thật, không drop constraint/disable trigger. Positive live Subscription admission, dedicated allocation, durable writes/crash recovery thuộc Task 1.5.4; native Agent verification thuộc 1.5.5. Không đánh đồng fixture với real provider verification.
+
+## 17. Actual validation results
+
+Môi trường: Node v24.22.0, npm 11.19.1, TypeScript 7.0.2, embedded PostgreSQL 18.6, OpenSSL 3.0.13. Chỉ database cục bộ và loopback upstream tổng hợp.
+
+| Lệnh / phạm vi | Exit | Tổng | Lá | Cha | Đạt | Lỗi | Hủy | Skip |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `npm test` trong snapshot HEAD | 0 | 63 | 60 | 3 | 63 | 0 | 0 | 0 |
+| `npm run build` | 0 | — | — | — | — | — | — | — |
+| `npm test` hiện tại | 0 | 125 | 118 | 7 | 125 | 0 | 0 | 0 |
+| `npm run test:integration` | 0 | 86 | 80 | 6 | 86 | 0 | 0 | 0 |
+| `node --test --test-concurrency=1 test/subscription-authorization.test.cjs` | 0 | 28 | 26 | 2 | 28 | 0 | 0 | 0 |
+| `node --test --test-concurrency=1 test/protocol-usage.test.cjs test/gateway-transport.test.cjs test/transport-security.test.cjs` | 0 | 33 | 31 | 2 | 33 | 0 | 0 | 0 |
+| `npm run check:secrets` | 0 | — | — | — | — | 0 | — | — |
+| `git diff --check` | 0 | — | — | — | — | 0 | — | — |
+
+Đã chạy `git status --short`, `git diff --stat`, `git ls-files --others --exclude-standard` và so sánh toàn bộ migration cũ với committed HEAD. Trong vòng phát triển, harness SQL fixture ban đầu thiếu bind tên tham số và alias output khi đưa function body ra standalone SELECT; đã sửa harness và thêm explicit aliases cho SELECT, sau đó focused/full/integration đều đạt như bảng. Không sửa hoặc làm yếu production activation để sửa test. Kết quả final không có failures/cancellations/skips.
+
+## 18. Acceptance Criteria AC01–AC24 matrix
+
+| AC | Bằng chứng triển khai/kiểm tra |
+| --- | --- |
+| AC01 | Full HEAD, clean status, snapshot ngoài tree và baseline 63 đạt |
+| AC02 | Dependency matrix cùng phân loại và technical bounds audit |
+| AC03 | 001–012 byte-for-byte và checksums trong review |
+| AC04 | Candidate SQL không Credit/Tariff/estimate/reservation |
+| AC05 | ApiKeyGuard server identity + SQL ownership/activity/revoke/expiry |
+| AC06 | Universal/Restricted/locked và deterministic ordering fixtures |
+| AC07 | Retired purchased version, chỉ requested operational model; F01 giữ nguyên |
+| AC08 | Real pending/revoked/legacy negatives |
+| AC09 | Unregistered GatewayTransport không BillingService |
+| AC10 | protocol/responses.ts và compatible financial re-export |
+| AC11 | JSON/SSE real loopback component tests, bounds/cancel/backpressure |
+| AC12 | ProviderService/credentials/policy tái sử dụng; TLS/DNS/redirect/security tests |
+| AC13 | Không injected output cap, caller cap giữ nguyên, không estimate |
+| AC14 | Exact integer Usage, NULL unknown, duplicates/conflict/lifecycle tests |
+| AC15 | Atomic admission/claim/attribution/recovery design chi tiết |
+| AC16 | Không authority/persistence production; module graph không transport; candidate false |
+| AC17 | 011 pending-only và identity guard giữ nguyên; DB/HTTP activation denial |
+| AC18 | Actual authenticated endpoints 503, invalid auth 401, zero POST |
+| AC19 | Populated upgrade snapshots và maintenance financial/history equality |
+| AC20 | Hai grants scripts + effective validator + actual stale/excess startup rejection |
+| AC21 | 63 baseline giữ lại, 4 historical security assertions restored, coverage inventory |
+| AC22 | Build/full/integration/focused/secret/diff đạt |
+| AC23 | Không allocation/activation/live admission/Agent work hoặc worker mới |
+| AC24 | Review ZIP đầy đủ paths, diff/manifest/checksums/validation/checkpoint, integrity verified |
+
+Đây là tự kiểm tra của người triển khai, không phải independent Reviewer acceptance hay phê duyệt Project Owner.
+
+## 19. Changed, new and deleted files
+
+Changed: README.md; IMPLEMENTATION.md; deploy/STAGING.md; deploy/least-privilege.sql; deploy/source-admin-privileges.sql; scripts/test-maintenance.cjs; src/admin/privileges.ts; src/billing/contract.ts; src/gateway/sse.ts; test/gateway-startup.test.cjs; test/maintenance.test.cjs; test/subscription-migration.test.cjs.
+
+New: migrations/013_subscription_gateway_foundation.sql; src/catalog/subscription-authorization.ts; src/gateway/transport.ts; src/gateway/execution.ts; src/protocol/responses.ts; src/protocol/usage.ts; test/subscription-authorization.test.cjs; test/gateway-transport.test.cjs; test/protocol-usage.test.cjs; test/transport-security.test.cjs; docs/subscription-gateway-dependency-audit.md; docs/subscription-gateway-integration.md; docs/subscription-gateway-test-inventory.md.
+
+Không xóa file. Review metadata được đóng vào ZIP dưới review/, không thêm runtime artifacts vào repository.
+
+## 20. Implementation decisions and deviations
+
+Dùng additive 013 với helper interval dùng chung thay vì direct catalog SELECT grants. Positive fixtures tái sử dụng nguyên SELECT production trên relational recordsets thay vì viết selector TypeScript song song. Authorization service và transport đều chưa đăng ký, giảm nguy cơ nối nhầm trước Task 1.5.4. Không sửa package.json vì runner hiện có đủ khả năng phân loại và chạy các file mới. Runtime preflight kế thừa validator dùng chung. Strict malformed SSE là opt-in cho transport mới, không thay permissive historical caller mặc định.
+
+## 21. Remaining limitations
+
+Dedicated ownership/allowance compatibility, activation, actual live candidate positives, durable admission/claim/Usage/recovery và discovery chưa triển khai. Monitoring lỗi chỉ được trả về rõ ràng tại component; persistence/recovery thật thuộc Task 1.5.4. Full Agent/tools/state/provider extensions chưa được xác minh; giới hạn rate/body/time/16 MiB JSON/2 MiB SSE vẫn là safeguards kỹ thuật hiện hữu, chưa chứng minh phù hợp mọi Agent workload. Không gọi real provider, Neon, staging hay production. Không tuyên bố exactly-once execution hoặc reviewer acceptance.
+
+## 22. Review archive information
+
+Tệp `Shop_TNS_Task_1.5.3_Gateway_Foundation_Review.zip` tại repository root giữ relative paths của toàn bộ changed/new files cùng context source/security, migrations 001–013, hai grants, validator, package/test configuration, tests active và historical, README/IMPLEMENTATION và ba tài liệu thiết kế/audit/inventory.
+
+`review/complete.diff` là full patch áp lên committed 1.5.2 HEAD (bao gồm untracked files mới); `review/manifest.json` ghi SHA-256 mọi member trừ chính manifest; `review/migration-checksums.json` ghi đủ migrations; `review/checkpoint.json` ghi baseline Git identity/hash, không chứa credentials; `review/validation-summary.json` và logs final đã lọc ghi kết quả thực tế. `review/archive-verification.json` ghi diff application/reconstruction so sánh bytes. ZIP được kiểm CRC, manifest/member hashes và tái dựng changed/new files từ baseline bằng diff. SHA-256 ZIP và actual member count báo ở kết quả bàn giao, tránh self-referential archive hash. Không chứa real secrets, env secrets, dumps, node_modules, .git, dist hoặc customer content.
+
+Dừng ở Task 1.5.3 sau validation và review package; chờ independent static review và Project Owner approval trước milestone tiếp theo.
+
+# Task 1.5.3 — Final Patch F01–F02
+
+## 1. Nguyên nhân F01 và F02
+
+F01: parser cũ chỉ dựng lại data khi JSON.stringify(parsed) khác JSON.stringify(sanitized). JSON.parse có thể bỏ giá trị trước của duplicate property, nên hai object bằng nhau không chứng minh raw JSON an toàn. Credential tổng hợp được encode trong giá trị đã bị bỏ vẫn có thể đi xuống client; replace literal cuối không xóa được biểu diễn đó.
+
+F02: parser cũ nhận terminal theo JSON type hoặc event header mà không bắt buộc response envelope, không đối chiếu header/type, nested status và object discriminator. Vì vậy response.completed thiếu response, nested status failed hoặc event header failed vẫn có thể thành completed; Usage có số hợp lệ trong envelope mâu thuẫn còn bị coi là authoritative.
+
+## 2. Checkpoint và tái hiện trước sửa
+
+HEAD giữ nguyên `0152ec9709ee4f4c043b4f54c8b0f2b1f33e7dbc`. Trước sửa đã so sánh working tree Task 1.5.3 với original review ZIP: đủ 150 manifest checksums khớp, mọi source/context member hiện tại khớp bytes. Archive gốc giữ SHA-256 `e17f5a82bf067b6fcd5f14e2bf946ce0cc6c62da49b4b9bd7bf5fa2889350f7f`. Snapshot ngoài repository tại `/tmp/shop-tns-153-prepatch-cpz16mzz` giữ toàn bộ source review trước vá, dependencies chỉ liên kết tới node_modules đã cài; dist và dữ liệu PostgreSQL test riêng.
+
+`npm test` trong snapshot thoát 0: **125/125**, 118 lá, 7 cha, không lỗi/hủy/bỏ qua, duration 212511.034104 ms. Không ghi đè, revert, stash hay commit các thay đổi Task 1.5.3 đang có.
+
+Harness `/tmp/shop-tns-153-patch-reproduction.cjs` gọi parser và GatewayTransport thật với provider/authority/sink tổng hợp cô lập. Chạy bằng `TNS_TEST_ROOT=/tmp/shop-tns-153-prepatch-cpz16mzz node --test /tmp/shop-tns-153-patch-reproduction.cjs` thoát **1**, **0/8 đạt, 8/8 lỗi kỳ vọng**, 8 lá, 0 cha, không hủy/bỏ qua. Đây là regression assertions cố tình thất bại trên mã lỗi, không phải lỗi baseline.
+
+| Scenario trước sửa | Parser | GatewayTransport | Usage transport |
+| --- | --- | --- | --- |
+| F01 duplicate delta: giá trị đầu chứa Unicode-escaped credential, giá trị cuối safe | Raw encoded credential còn trong output | Credential lọt downstream, đúng 1 request attempt | incomplete/NULL do không có terminal |
+| F02 response.completed thiếu response | complete=true | completed, đúng 1 attempt | missing/NULL |
+| F02 completed + response.status=failed | complete=true | completed, đúng 1 attempt | valid, input=3/output=2/total=5 |
+| F02 header response.failed + JSON type response.completed | complete=true | completed, đúng 1 attempt | valid, input=3/output=2/total=5 |
+
+Observation harness riêng ghi các boolean, outcome và token counts thực đo, không ghi raw credential. Harness và before/after observations được đóng dưới review/ để chạy lại với TNS_TEST_ROOT tương ứng.
+
+## 3. Bản sửa và vị trí source
+
+`src/gateway/sse.ts`: tách strict frame processing, canonical JSON serialization, xử lý metadata an toàn, terminal validation trước forwarding/observation, chặn status conflict giữa các frame, và clear completion/Usage khi strict parsing hoặc trailing lifecycle lỗi. Nhánh permissive historical vẫn giữ behavior cũ.
+
+`src/protocol/responses.ts`: thêm helper phi tài chính `classifySseTerminal` và các type liên quan. Ba helper cũ giữ nguyên. Không sửa ProviderService, UpstreamPolicy, sanitizeJson, GatewayTransport orchestration, SQL hay privilege boundary: transport hiện hữu nhận kết quả strict parser đã được sửa và dùng failure path sẵn có.
+
+## 4. Strict SSE sanitization
+
+Mọi JSON data hợp lệ đều được dựng từ parsed value đã sanitize; không có nhánh forward raw JSON vì object sau parse không đổi. Thực hiện sanitize keys/values, normalize public model được hỗ trợ, rồi sanitize lại để model normalization không đưa credential trở lại.
+
+Giữ thứ tự frame và incremental streaming. CRLF và multiline JSON được canonicalize thành LF và một data line. Metadata hỗ trợ event/id/retry số được dựng lại theo last-value semantics; một lớp JSON escape trong metadata được decode trước redaction và kiểm tra event identity. Metadata có decoded control characters bị bỏ. Comments và unknown fields bị bỏ; comment-only frame trở thành heartbeat rỗng. Đây là normalization có chủ ý trong strict mode, không cam kết raw-byte identity. Legacy mode không bị áp normalization này.
+
+Không buffer toàn bộ response, không thay frame bound 2 MiB, JSON bound 16 MiB, cancellation/backpressure, timeout, credential encryption, DNS pinning/TLS/redirect policy hoặc số lần gửi POST.
+
+## 5. Terminal authority contract
+
+Recognized response.completed/failed/incomplete bắt buộc có response object không phải array/null. Nếu cả event header và JSON type có mặt, chúng phải thống nhất. response.status nếu có phải đúng status terminal; response.object nếu có phải là response. Các field nested này vẫn optional; envelope tương thích chỉ có response và Usage được chấp nhận, gồm trường hợp identity chỉ có event header.
+
+Envelope thiếu/mâu thuẫn bị reject trước khi frame hoặc Usage được chấp nhận. Status terminal khác nhau giữa các frame, kể cả ở các chunk khác nhau, bị reject; không gửi completion mâu thuẫn đã biết. Generic error là operational failure riêng, không cung cấp authoritative response Usage. Valid failed/incomplete vẫn giữ outcome tương ứng và payload lỗi được generic hóa như hợp đồng hiện có.
+
+## 6. Usage uncertainty
+
+Transport nhận parser exception và kết thúc incomplete với lifecycle chưa hoàn tất; token counts NULL, không false completed hay lấy số hợp lệ từ invalid envelope. Duplicate valid observations không cộng đôi. Conflicting valid Usage ở các chunk riêng vẫn state conflicting/NULL, không last-wins. Timeout/cancel sau một terminal nhưng trước EOF vẫn timeout/cancelled và Usage incomplete/NULL. Clean EOF thiếu terminal và partial trailing frame không tạo authority.
+
+Một frame hợp lệ đã gửi trước khi nhận mâu thuẫn sau đó không thể thu hồi. Bản vá dừng frame mâu thuẫn tiếp theo và giữ monitoring conservative; không buffer cả stream để trì hoãn mọi completion, không synthesize success và không retry POST.
+
+## 7. Bảo toàn historical compatibility và release boundary
+
+125 active entries trước vá và các meaningful assertions được giữ. Historical parser tiếp tục byte-preserving permissive behavior cho các fixture cũ. Các test financial/mixed historical không sửa/xóa. Chỉ loại blank line thừa EOF ở test/transport-security.test.cjs theo yêu cầu reviewer.
+
+Candidate rules, Key policy/ordering, purchased rights/new-sale distinction, F01 grant/replay, pending-only activation, financial history, Source ownership, migration và DB ACL giữ nguyên. Không đăng ký transport/authorization vào production graph, không thêm authority hoặc monitoring persistence. Actual Gateway vẫn 503 sau auth, auth sai bị từ chối, zero public upstream POST và không phát sinh execution/Credit. Không bắt đầu Task 1.5.4.
+
+## 8. Regression assertions mới
+
+- Parser: duplicate/discarded encoded credential, canonical JSON ngay khi semantic data không đổi, escaped keys/values, sanitize sau model mapping, metadata an toàn và event identity, UTF-8/CRLF/multiline fragmented, required envelope/status/header/object, optional compatibility, generic errors không có Usage, duplicate/status conflict, malformed/oversized/partial tail.
+- GatewayTransport qua ProviderService thật và loopback synthetic upstream: output frames và metadata monitoring cho F01/F02, exactly one attempted POST khi dispatch, valid completed/failed/incomplete, generic error, status/Usage conflicts gated qua hai chunk, timeout/cancel sau terminal trước EOF.
+- Protocol/Usage: classifier authority tách numeric validation, invalid envelope không trả Usage, optional fields, generic error và incomplete lifecycle sau một valid observation.
+
+Focused suite gồm gateway-transport, sse, sanitize, protocol-usage và transport-security. Không thêm public test route hoặc weakening security để tạo fixture.
+
+## 9. Validation results
+
+Môi trường: Node v24.22.0; npm 11.19.1; TypeScript 7.0.2; embedded PostgreSQL 18.6; OpenSSL 3.0.13. Chỉ loopback synthetic providers và PostgreSQL cục bộ. Các npm test command đã hoàn tất và ghi nhận exit thực tế.
+
+| Command/phạm vi | Exit | Tổng | Lá | Cha | Đạt | Lỗi | Hủy | Skip |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `npm test` tại pre-patch snapshot | 0 | 125 | 118 | 7 | 125 | 0 | 0 | 0 |
+| `node --test /tmp/shop-tns-153-patch-reproduction.cjs`, TNS_TEST_ROOT trỏ snapshot | 1 | 8 | 8 | 0 | 0 | 8 kỳ vọng | 0 | 0 |
+| Cùng reproduction command, TNS_TEST_ROOT trỏ working tree sau sửa | 0 | 8 | 8 | 0 | 8 | 0 | 0 | 0 |
+| `npm run build` | 0 | — | — | — | — | — | — | — |
+| `npm test` sau sửa | 0 | 165 | 156 | 9 | 165 | 0 | 0 | 0 |
+| `npm run test:integration` sau sửa | 0 | 105 | 98 | 7 | 105 | 0 | 0 | 0 |
+| Focused parser/transport/protocol/security command dưới đây | 0 | 78 | 74 | 4 | 78 | 0 | 0 | 0 |
+| `npm run check:secrets` | 0 | — | — | — | — | 0 | — | — |
+| `git diff --check` | 0 | — | — | — | — | 0 | — | — |
+| `git diff --no-index --check -- /dev/null <mỗi file untracked>` | 1 (diff tồn tại) | — | — | — | — | 0 | — | — |
+
+Focused command chính xác: `node --test --test-concurrency=1 test/gateway-transport.test.cjs test/sse.test.cjs test/sanitize.test.cjs test/protocol-usage.test.cjs test/transport-security.test.cjs`.
+
+Full suite duration 242850.469443 ms; integration 109572.429264 ms; focused 3564.808359 ms. Không có post-fix failure, cancellation hoặc skip. Archive chứa inventory baseline/final để xác minh đủ 125 entries cũ còn trong 165 entries cuối; 40 entries mới gồm 38 lá và 2 cha. Với untracked files, git diff --no-index trả 1 vì nội dung khác /dev/null; stdout/stderr đều rỗng, không có whitespace warning. Harness kiểm tra exit thuộc {0,1} và không có diagnostic thoát 0. Kiểm tra cả tracked/untracked whitespace và hai diff application paths; test/transport-security.test.cjs không còn blank line thừa EOF.
+
+## 10. Migration checksum verification
+
+Đối chiếu bytes và SHA-256 của toàn bộ 001–013 trước/sau: **13/13 khớp**, không sửa hoặc thêm migration. Migration 013 giữ `5c8e9c14502d68623f8ffb9fa185597859d2c2978928671b0e45d82602172c24`; 011 giữ `dabeae13ece7756417b0558d162554c764eb7f4683f606bcb95b33b0e39cab61`; 012 giữ `8063142b8e5b6f2e2251f60d43ed7022838739c4024f5e3e5a1d341393444376`. File review/migration-checksums.json ghi đủ before và after cho cả 13 file. Hai grants scripts và startup validator khớp nguyên bản reviewed Task 1.5.3.
+
+## 11. Giới hạn và unexpected changes
+
+Bảo vệ áp dụng cho reviewed Responses JSON/SSE contract, parsed JSON keys/values, duplicate/discarded raw content và lớp JSON escapes được hỗ trợ trong metadata. Không tuyên bố chống mọi semantic exfiltration hoặc encoding riêng/đa lớp chưa biết của provider. Full native Agent protocol vẫn thuộc Task 1.5.5. Strict canonicalization thay raw bytes, bỏ comment/unknown metadata như mô tả; valid event identity/order/incremental behavior vẫn được kiểm tra. Không có unexpected change ngoài phạm vi F01/F02, tài liệu/test liên quan và whitespace cleanup. Không có provider thật/paid, Neon/staging/production, commit/push/deploy.
+
+## 12. Changed-file inventory so với reviewed Task 1.5.3
+
+Source: src/gateway/sse.ts, src/protocol/responses.ts.
+
+Tests: test/sse.test.cjs, test/gateway-transport.test.cjs, test/protocol-usage.test.cjs, test/transport-security.test.cjs (chỉ EOF cleanup).
+
+Docs: README.md, IMPLEMENTATION.md, docs/subscription-gateway-integration.md, docs/subscription-gateway-test-inventory.md.
+
+Tổng 10 changed files, không có source file mới hoặc file bị xóa trong correction. Các thay đổi chưa commit từ milestone 1.5.3 trước đó được bảo toàn.
+
+## 13. Review archive details
+
+`Shop_TNS_Task_1.5.3_Final_Patch_Review.zip` tại repository root chứa changed files và unchanged authorization/provider/security context, migrations 001–013, hai grants/validator, package/runner, relevant active/historical tests và tài liệu. Gói Foundation review trước đó vẫn giữ nguyên.
+
+`review/correction.diff` áp lên working tree Task 1.5.3 đã review; `review/complete.diff` áp lên committed 1.5.2 HEAD. Review metadata gồm original archive SHA/manifest identity, file manifest SHA-256, migration before/after checksums, sanitized baseline/final logs, reproduction harness/observations và baseline/final test inventories. Hai đường áp diff được kiểm tra và tái dựng đúng bytes mọi source/context member; CRC/member hashes và archive secret scan cũng được xác minh.
+
+Archive không chứa real secrets/credentials, customer content, env secrets, dumps, node_modules, .git hoặc dist/build artifacts. ZIP SHA-256 và actual member count báo riêng ở bàn giao để tránh self-reference. Đây là báo cáo triển khai và tự kiểm tra; không tuyên bố independent reviewer acceptance. Dừng ở bản vá F01–F02, chờ independent review và Project Owner approval.

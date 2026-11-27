@@ -1,13 +1,30 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import type { Pool } from 'pg';
 
 type TablePolicy=Record<string,Record<string,string[]|'*'>>;
+const identityTables: TablePolicy = {
+  source_provider_policies: {},
+  source_adapter_policies: {},
+  source_upstream_accounts: {},
+  source_allowance_units: {},
+  source_identity_bindings: {},
+  source_credential_revisions: {},
+  source_capability_profiles: {},
+  source_readiness: {},
+  source_profile_plans: {},
+  source_profile_models: {},
+  source_profile_evidence: {},
+  source_profile_reviews: {},
+};
 const adminPolicy: TablePolicy = {
+  ...identityTables,
   clients: {'SELECT':['id','name','active','created_at','updated_at'],'INSERT':'*','UPDATE':['name','active','updated_at']},
   api_keys: {'SELECT':['id','client_id','label','active','expires_at','revoked_at','created_at','policy_type','preferred_entitlement_id','auto_switch'],'INSERT':['id','client_id','key_hash','expires_at'],'UPDATE':['label','active','revoked_at','policy_type','preferred_entitlement_id','auto_switch']},
   sources: {'SELECT':['id','name','provider','base_url','source_type','assignment_mode','supported_models','status','expires_at','created_at','updated_at']},
   source_assignments: {'SELECT':'*'},
   api_requests: {'SELECT':'*'},
-  schema_migrations: {'SELECT':['version']},
+  schema_migrations: {'SELECT':['version','checksum']},
   admin_users: {'SELECT':['id','login','password_hash','display_name','role','active','created_at','updated_at','session_version']},
   admin_sessions: {'SELECT':'*','UPDATE':['revoked_at']},
   admin_audit_logs: {'SELECT':'*','INSERT':'*'},
@@ -34,10 +51,22 @@ const gatewayPolicy: TablePolicy = {
   clients: {'SELECT':['id','active']},
   api_keys: {'SELECT':['id','client_id','key_hash','active','expires_at','revoked_at']},
   api_requests: {'SELECT':['id','client_id','api_key_id','endpoint','requested_model','status','http_status','input_tokens','output_tokens','total_tokens','duration_ms','created_at','completed_at','billing_status']},
-  schema_migrations: {'SELECT':['version']},
+  schema_migrations: {'SELECT':['version','checksum']},
   request_billing: {'SELECT':['request_id','charged_units']},
 };
 const functions = [
+  ['public.source_guard_allowance_identity()',null,false],
+  ['public.source_guard_profile_shape()',null,false],
+  ['public.source_track_credentials()',null,false],
+  ['public.source_readiness_lock()',null,false],
+  ['public.source_import_unverified(uuid,text,text,text,text,text[],timestamptz,integer,bytea,bytea,bytea,text,text)','admin',true],
+  ['public.source_associate_identity(uuid,text,text,text,text,text,text,integer,uuid)','admin',true],
+  ['public.source_submit_profile(uuid,uuid,uuid[],text[],text,text,timestamptz,uuid[],text[],uuid)','admin',true],
+  ['public.source_evidence_current(timestamptz,timestamptz,timestamptz,timestamptz,timestamptz,integer)',null,false],
+  ['public.source_submit_evidence(uuid,uuid,text,text,text,timestamptz,timestamptz,uuid)','admin',true],
+  ['public.source_review_profile(uuid,uuid,text,text,uuid)','admin',true],
+  ['public.source_compatibility(uuid,uuid,text[])','admin',true],
+  ['public.source_profile_history(uuid,integer,integer)','admin',true],
   ['public.source_disable(uuid)','admin',true],
   ['public.subscription_candidates(uuid,uuid,text)','gateway',true],
   ['public.subscription_interval_eligible(text,text,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz)',null,false],
@@ -97,10 +126,16 @@ export async function validateGatewayPrivileges(pool: Queryable) {
 }
 
 async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy) {
-  const migrations=await pool.query(`SELECT version FROM public.schema_migrations
+  const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql'];
+  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) THEN checksum END AS checksum FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
-      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql')`);
-  if (migrations.rowCount!==4) throw new Error('Application privilege validation requires migrations 011, 012, 013 and 014');
+      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[])`,[sourceMigrations]);
+  if (migrations.rowCount!==6) throw new Error('Application privilege validation requires migrations 011, 012, 013, 014, 015 and 016');
+  await Promise.all(sourceMigrations.map(async file=>{
+    const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
+    if (migrations.rows.find(row=>row.version===file)?.checksum!==createHash('sha256').update(bytes).digest('hex'))
+      throw new Error('Application privilege validation requires the recorded migration '+file.slice(0,3)+' checksum');
+  }));
   const tables=Object.keys(adminPolicy);
   const flags=await pool.query(`
     SELECT r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls
@@ -125,7 +160,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
     CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES')) p(operation)
     WHERE n.nspname='public' AND c.relname=ANY($1) AND a.attnum>0 AND NOT a.attisdropped
   `,[tables])).rows;
-  if (new Set(rows.map(row=>row.relname)).size!==tables.length) throw new Error('Application privilege validation requires migration 011');
+  if (new Set(rows.map(row=>row.relname)).size!==tables.length) throw new Error('Application privilege validation requires the complete application schema');
   for (const row of rows) {
     const permitted=policy[row.relname]?.[row.operation];
     if (row.public_acl || row.grantable || row.allowed!==(permitted==='*' || (permitted?.includes(row.attname) ?? false))) {
@@ -138,13 +173,14 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
     WHERE n.nspname='public' AND CASE WHEN c.relkind='S'
       THEN has_sequence_privilege(current_user,c.oid,'SELECT,USAGE,UPDATE')
       ELSE c.relname=ANY($1) AND (
-        has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,TRIGGER')
+        (c.relname=ANY($2) AND c.relowner<>(SELECT relowner FROM pg_class WHERE oid='public.schema_migrations'::regclass))
+        OR has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,TRIGGER')
         OR CASE WHEN current_setting('server_version_num')::integer>=170000
           THEN has_table_privilege(current_user,c.oid,'MAINTAIN') ELSE false END
         OR EXISTS (SELECT 1 FROM aclexplode(c.relacl) WHERE grantee=0)
       )
     END LIMIT 1
-  `,[tables]);
+  `,[tables,Object.keys(identityTables)]);
   if (classes.rowCount) throw new Error('Application database role must be restricted; excessive table or sequence privileges');
 
   const result=await pool.query(`
@@ -159,4 +195,28 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
     LIMIT 1
   `,[functions.map(([signature])=>signature),functions.map(([,grant])=>grant===role),functions.map(([,,definer])=>definer)]);
   if (result.rowCount) throw new Error('Application database role must be restricted; function privileges mismatch');
+
+  const triggers=await pool.query(`
+    WITH expected(relation,trigger_name,signature) AS (VALUES
+      ('public.sources','source_track_credentials','public.source_track_credentials()'),
+      ('public.sources','source_credential_lock','public.source_readiness_lock()'),
+      ('public.source_provider_policies','source_provider_policy_lock','public.source_readiness_lock()'),
+      ('public.source_adapter_policies','source_adapter_policy_lock','public.source_readiness_lock()'),
+      ('public.source_allowance_units','source_allowance_identity_immutable','public.source_guard_allowance_identity()'),
+      ('public.source_upstream_accounts','source_account_immutable','public.catalog_forbid_history_change()'),
+      ('public.source_identity_bindings','source_binding_immutable','public.catalog_forbid_history_change()'),
+      ('public.source_credential_revisions','source_credential_revision_immutable','public.catalog_forbid_history_change()'),
+      ('public.source_capability_profiles','source_profile_immutable','public.source_guard_profile_shape()'),
+      ('public.source_profile_plans','source_profile_plan_at_declaration','public.source_guard_profile_shape()'),
+      ('public.source_profile_plans','source_profile_plan_immutable','public.catalog_forbid_history_change()'),
+      ('public.source_profile_models','source_profile_model_at_declaration','public.source_guard_profile_shape()'),
+      ('public.source_profile_models','source_profile_model_immutable','public.catalog_forbid_history_change()'),
+      ('public.source_profile_evidence','source_profile_evidence_immutable','public.catalog_forbid_history_change()'),
+      ('public.source_profile_reviews','source_profile_review_immutable','public.catalog_forbid_history_change()'))
+    SELECT 1 FROM expected e
+    LEFT JOIN pg_trigger t ON t.tgrelid=to_regclass(e.relation) AND t.tgname=e.trigger_name
+    WHERE t.oid IS NULL OR t.tgenabled NOT IN ('O','A') OR t.tgfoid<>to_regprocedure(e.signature)
+    LIMIT 1
+  `);
+  if (triggers.rowCount) throw new Error('Application privilege validation requires active Source identity guards');
 }

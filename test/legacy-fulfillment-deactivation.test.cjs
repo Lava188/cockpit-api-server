@@ -55,18 +55,22 @@ test('legacy deactivation across actual HTTP, service, restricted SQL and CLI bo
   token=(await http('POST','/admin/auth/login',{login:'transition@example.test',password:'Synthetic-transition-password'})).body.token;
   assert.ok(token);
   const customerPath='/admin/customers/'+customer.clientId;
-  const disabled=[['POST',customerPath+'/entitlements'],['POST','/admin/sources'],['POST',customerPath+'/sources'],
+  const disabled=[['POST',customerPath+'/entitlements'],['POST',customerPath+'/sources'],
     ['POST',customerPath+'/sources/import-and-assign'],['POST',customerPath+'/sources/'+source.id+'/replace'],
     ['POST',customerPath+'/sources/'+source.id+'/end'],['POST','/admin/sources/'+source.source_id+'/model-mappings'],
     ['PATCH','/admin/sources/'+source.source_id+'/model-mappings/'+randomUUID()]];
   const tables=['sources','source_assignments','source_model_mappings','entitlements','api_keys','api_requests','credit_ledger','credit_reservations','request_billing','billing_evidence','billing_resolutions','admin_audit_logs'];
 
-  await t.test('all eight routes authenticate before unavailable and preserve every mutation snapshot',async()=>{
+  await t.test('seven deactivated routes and controlled import authenticate and preserve snapshots on rejection',async()=>{
     const before=await rows(pool,tables);
     for(const [method,path] of disabled) {
       for(const key of [null,'invalid-session',customer.raw]) assert.equal((await http(method,path,{unexpected:'no DTO processing'},key)).status,401,path);
       for(const body of [{}, {unexpected:true}]) assert.equal((await http(method,path,body)).status,503,path);
     }
+    for(const key of [null,'invalid-session',customer.raw])
+      assert.equal((await http('POST','/admin/sources',{unexpected:true},key)).status,401);
+    for(const body of [{},{unexpected:true}])
+      assert.equal((await http('POST','/admin/sources',body)).status,400);
     assert.deepEqual(await rows(pool,tables),before);
   });
 
@@ -79,9 +83,11 @@ test('legacy deactivation across actual HTTP, service, restricted SQL and CLI bo
     for(const [service,methods] of [
       [new EntitlementManagement(fail,fail),['grant']],
       [new CatalogManagement(fail,fail),['createMapping','updateMapping','mapping']],
-      [new AdminManagement(fail,fail,fail,fail,fail),['importSource','assign','importAndAssign','replace','end']],
-      [new SourceAdminService(fail,fail,fail),['importSource','assign','replace','end']]
+      [new AdminManagement(fail,fail,fail,fail,fail),['assign','importAndAssign','replace','end']],
+      [new SourceAdminService(fail,fail),['assign','replace','end']]
     ]) for(const method of methods) await assert.rejects(async()=>service[method](null,null,null,null),e=>e.getStatus()===503,method);
+    assert.throws(()=>new AdminManagement(fail,fail,fail,fail,fail).importSource(null,{}),e=>e.getStatus()===400);
+    assert.equal(SourceAdminService.prototype.importSource,undefined);
   });
 
   await t.test('restricted SQL and PUBLIC cannot invoke old mutations, direct DML or credential reads',async()=>{

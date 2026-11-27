@@ -2,19 +2,15 @@
 
 Standalone NestJS 12.5 / TypeScript service for Node.js 24. The existing `D:\cockpit-api-poc` is untouched. The provider adapter uses pinned native HTTP(S) connections and exact allowlisted base URLs; no provider-specific credentials belong in business modules.
 
-## Task 1.5.4A.1 — Current legacy deactivation checkpoint
+## Task 1.5.4B — Source Identity & Compatibility hiện hành
 
-New commercial pending grants, Source import/assign/import-and-assign/replace/end and Source mapping writes are unavailable. All eight registered Admin mutation routes retain transport/session guards and return authenticated **503**, before business validation or database work. Services reject indirect calls too. The four consuming Source CLI commands exit nonzero with `Command unavailable` before stdin, configuration or connection processing; no flag can reopen them.
+Admin có thể import Source qua `POST /admin/sources`, liên kết Account và allowance upstream, khai báo profile, nộp digest bằng chứng và xác minh bằng thao tác riêng. Credential được mã hóa trước khi ghi. Source mới bắt đầu ở trạng thái `IDENTITY_UNRESOLVED`. Source cũ giữ nguyên metadata, credential và lịch sử.
 
-Emergency Source disable remains supported through `public.source_disable(uuid)`, restricted to Source Admin. It takes coverage lock 725190133 then the Source row lock, updates only status and updated_at, and returns `{id}` through the existing HTTP/CLI service. Repeated disable succeeds without changing the timestamp; each successful authenticated HTTP call retains one transactional `source.disable` Audit. Audit failure rolls back containment. Unknown identity returns HTTP 404. Trusted CLI containment has no authenticated human Audit actor, as before.
+Admin đọc lịch sử tại `GET /admin/sources/:sourceId/profiles` và xem kết quả tương thích theo Plan Version tại `GET /admin/sources/:sourceId/compatibility/:planVersionId`. `sources.status` thể hiện trạng thái vận hành. `available` là metadata lịch sử và `current_version_id` phản ánh Catalog F01. Preview phân biệt tương thích, điều kiện vận hành, điều kiện Catalog và điều kiện sơ bộ của allowance. Fixture tổng hợp chỉ dùng để kiểm thử. [Thiết kế và hợp đồng Admin API](docs/task-1.5.4b-source-identity-compatibility.md)
 
-Admin sessions, Customer/Key controls, catalog metadata/publication/retirement, Entitlement reads/revocation, Source/assignment/mapping history and financial history reads remain available. No new purchase or activation pipeline exists. Public Gateway JSON/SSE and model discovery remain authenticated 503 with zero execution/provider calls. `current_version_id` is catalog availability; Source `available` is historical inventory metadata. Neither is commercial stock or permission to sell.
+Security disable qua HTTP và `source-disable` tiếp tục dùng `public.source_disable(uuid)`. Pending grant, assign, import-and-assign, replace, end và các thao tác ghi mapping cũ tiếp tục trả **503** sau xác thực. Các CLI `source-import`, `source-assign`, `source-replace` và `source-end` vẫn bị vô hiệu hóa. JSON/SSE qua `POST /v1/responses` và discovery qua `GET /v1/models` tiếp tục trả **503** sau xác thực. Chức năng hiện hành dừng ở preview kỹ thuật trước checkout.
 
-Apply migrations through **014**, then both matching grants scripts, after stopping/draining older instances. Both startup validators, runtime preflight and retained Source CLI reject stale/excess privileges; Source Admin additionally needs only migration-version metadata SELECT. Owner credentials remain confined to trusted migration/bootstrap operations. Historical owner-only grant/mapping functions survive for fixtures and history; database ownership is outside the restricted application boundary and is not an application bypass.
-
-See [transition, regression classification and coordinated cutover](docs/task-1.5.4a1-transition.md). Approved R01–R13 and Task A design documents remain unchanged. Task B must introduce verified Source Identity/Compatibility before commercial inventory. No remote cutover or release is performed here.
-
-All older task sections below are checkpoint history. Their grant/import/assignment/mapping write examples are **not current supported operations**; use this section and the transition document for current authority.
+Môi trường cục bộ dùng migration đến **016** và cả hai grants script đồng phiên bản. Startup kiểm tra SHA-256 của migration 015 và 016, trigger bảo vệ và quyền thực tế của từng role. Legacy Source cần profile hiện hành đã được review và allowance không tranh chấp để xác định phạm vi alias. Tranh chấp canonical không được tự động xóa. Các phần bên dưới ghi lại những checkpoint trước đây. [Tài liệu chuyển tiếp A.1](docs/task-1.5.4a1-transition.md)
 
 ## Task 1.5.3 — Preserved technical foundation
 
@@ -97,7 +93,7 @@ docker compose up -d postgres
 npm run migrate
 ```
 
-As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration **014**, apply both current grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
+As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration **016**, apply both current grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
 
 ```powershell
 Get-Content -Raw deploy/least-privilege.sql | docker compose exec -T postgres psql -U gateway -d gateway -v ON_ERROR_STOP=1

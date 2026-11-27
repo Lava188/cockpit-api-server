@@ -1,6 +1,6 @@
 # Task 0.2.6.4 local preparation evidence
 
-> Historical deployment evidence. Current local checkpoint is Task 1.5.4A.1, migration 014 and both matching grants scripts. Legacy grant/import/assignment/mapping writes are disabled. Before any separately authorized deployment, stop/drain older instances, review and back up data, apply additive migrations as trusted owner, apply both grants scripts, verify effective privileges, then restart only the matching application version. See [current cutover contract](../docs/task-1.5.4a1-transition.md). No remote deployment or provider calls are authorized by this checkpoint.
+> Hồ sơ triển khai lịch sử. Checkpoint cục bộ hiện hành dùng migration 016 và hai grants script đồng phiên bản. Trước đợt triển khai được phê duyệt riêng, dừng instance cũ, sao lưu dữ liệu, chạy migration bằng role owner, áp dụng grants, kiểm tra quyền và khởi động phiên bản tương ứng. [Hợp đồng Task 1.5.4B](../docs/task-1.5.4b-source-identity-compatibility.md)
 
 
 Date: 2026-11-16, Asia/Saigon. No remote commands, transfer, installation,

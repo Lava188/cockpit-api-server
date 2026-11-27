@@ -10,7 +10,6 @@ import { ClientsRepository } from './clients/clients.module.js';
 import { ApiKeysRepository } from './api-keys/api-keys.module.js';
 import { DatabaseService } from './database/database.module.js';
 import { SourceAdminService } from './sources/sources.module.js';
-import { SourceCredentials } from './sources/credentials.js';
 import { UpstreamPolicy } from './sources/upstream-policy.js';
 import { databaseOptions } from './database/connection.js';
 import { migrationOptions } from './database/connection.js';
@@ -28,7 +27,7 @@ async function main() {
   try {
     if (command?.startsWith('source-')) {
       await validateAdminPrivileges(pool);
-      const admin = new SourceAdminService(pool, new SourceCredentials(), new UpstreamPolicy());
+      const admin = new SourceAdminService(pool, new UpstreamPolicy());
       const args = process.argv.slice(3);
       let result: unknown;
       switch (command) {

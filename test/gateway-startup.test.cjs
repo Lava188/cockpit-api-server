@@ -152,5 +152,57 @@ test('real NestJS startup enforces Gateway ACLs with or without the Admin pool',
       finally { await db.pool.query('REVOKE SELECT(requirements) ON service_tiers FROM PUBLIC'); }
       assert.match((await start({ADMIN_DATABASE_URL:adminUrl.href})).stdout,/READY/);
     });
+    await t.test('015 rejects stale migration state and excess or missing Source identity grants',async()=>{
+      const adminEnv={ADMIN_DATABASE_URL:adminUrl.href};
+      const version='015_source_identity_compatibility.sql';
+      const checksum=(await db.pool.query('SELECT checksum FROM schema_migrations WHERE version=$1',[version])).rows[0].checksum;
+      const review='public.source_review_profile(uuid,uuid,text,text,uuid)';
+      const failures=[
+        ["UPDATE schema_migrations SET version='fixture-015-withheld' WHERE version='"+version+"'", "UPDATE schema_migrations SET version='"+version+"' WHERE version='fixture-015-withheld'",{}],
+        ["UPDATE schema_migrations SET checksum='fixture-stale' WHERE version='"+version+"'", "UPDATE schema_migrations SET checksum='"+checksum+"' WHERE version='"+version+"'",{}],
+        ['GRANT INSERT ON source_identity_bindings TO source_admin','REVOKE INSERT ON source_identity_bindings FROM source_admin',adminEnv],
+        ['GRANT SELECT(kind) ON source_profile_evidence TO PUBLIC','REVOKE SELECT(kind) ON source_profile_evidence FROM PUBLIC',{}],
+        ['GRANT EXECUTE ON FUNCTION '+review+' TO gateway_runtime','REVOKE EXECUTE ON FUNCTION '+review+' FROM gateway_runtime',{}],
+        ['GRANT EXECUTE ON FUNCTION '+review+' TO PUBLIC','REVOKE EXECUTE ON FUNCTION '+review+' FROM PUBLIC',{}],
+        ['REVOKE EXECUTE ON FUNCTION '+review+' FROM source_admin','GRANT EXECUTE ON FUNCTION '+review+' TO source_admin',adminEnv],
+        ['GRANT EXECUTE ON FUNCTION '+review+' TO source_admin WITH GRANT OPTION','REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION '+review+' FROM source_admin',adminEnv],
+        ['ALTER FUNCTION '+review+' SECURITY INVOKER','ALTER FUNCTION '+review+' SECURITY DEFINER',{}],
+        ['ALTER FUNCTION '+review+' SET search_path=public','ALTER FUNCTION '+review+' SET search_path=pg_catalog,pg_temp',{}],
+        ['ALTER TABLE sources DISABLE TRIGGER source_track_credentials','ALTER TABLE sources ENABLE TRIGGER source_track_credentials',{}]
+      ];
+      for(const [change,restore,env] of failures) {
+        await db.pool.query(change);
+        try {await denied(env,/Database initialization failed|Application database role must be restricted/);}
+        finally {await db.pool.query(restore);}
+      }
+      assert.match((await start(adminEnv)).stdout,/READY/);
+    });
+    await t.test('016 checkpoint and checksum are required by Nest startup and both grants scripts',async()=>{
+      const version='016_legacy_identity_review_safety.sql';
+      const checksum=(await db.pool.query('SELECT checksum FROM schema_migrations WHERE version=$1',[version])).rows[0].checksum;
+      const adminEnv={ADMIN_DATABASE_URL:adminUrl.href};
+      const scripts=await Promise.all(['least-privilege.sql','source-admin-privileges.sql'].map(name=>readFile('deploy/'+name,'utf8')));
+      try {
+        await db.pool.query("UPDATE schema_migrations SET version='fixture-016-withheld' WHERE version=$1",[version]);
+        await denied(adminEnv);
+        const { Pool }=require('pg');
+        const restricted=new Pool({connectionString:adminUrl.href});
+        try {
+          const { validateAdminPrivileges }=await import('../dist/admin/privileges.js');
+          await assert.rejects(validateAdminPrivileges(restricted),/016/);
+        } finally { await restricted.end(); }
+        await db.pool.query("UPDATE schema_migrations SET version=$1,checksum='fixture-stale' WHERE version='fixture-016-withheld'",[version]);
+        await denied(adminEnv);
+        for (const script of scripts) {
+          const client=await db.pool.connect();
+          try {await assert.rejects(client.query(script),/016/);}
+          finally {await client.query('ROLLBACK');client.release();}
+        }
+      } finally {
+        await db.pool.query("UPDATE schema_migrations SET version=$1,checksum=$2 WHERE version IN ($1,'fixture-016-withheld')",[version,checksum]);
+      }
+      for (const script of scripts) for (let repeat=0;repeat<2;repeat++) await db.pool.query(script);
+      assert.match((await start(adminEnv)).stdout,/READY/);
+    });
   } finally { await db.close(); }
 });

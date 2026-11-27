@@ -9,6 +9,7 @@ import { ProviderModule } from '../provider/provider.module.js';
 import { AdminDatabase } from './database.js';
 import { AdminAuthController, AdminAuthService, AdminGuard, AdminTransportGuard, type AdminRequest } from './auth.js';
 import { AdminManagement } from './management.js';
+import { SourceIdentityController, SourceIdentityManagement } from './source-identity.js';
 @Controller('admin')
 @UseGuards(AdminTransportGuard,AdminGuard)
 export class AdminController {
@@ -20,7 +21,7 @@ export class AdminController {
   @Post('customers/:customerId/api-keys') issue(@Req() r:AdminRequest,@Param('customerId') id:string,@Body() b:unknown) { return this.service.issueKey(r.admin.id,id,b); }
   @Get('customers/:customerId/api-keys') keys(@Param('customerId') id:string,@Query() q:unknown) { return this.service.listKeys(id,q); }
   @Post('customers/:customerId/api-keys/:apiKeyId/revoke') revoke(@Req() r:AdminRequest,@Param('customerId') id:string,@Param('apiKeyId') key:string,@Body() b:unknown) { return this.service.revokeKey(r.admin.id,id,key,b); }
-  @Post('sources') import(@Req() r:AdminRequest,@Body() b:unknown) { throw new ServiceUnavailableException(); }
+  @Post('sources') import(@Req() r:AdminRequest,@Body() b:unknown) { return this.service.importSource(r.admin.id,b); }
   @Get('sources') sources(@Query() q:unknown) { return this.service.listSources(q); }
   @Get('sources/approved-endpoints') endpoints() { return this.service.approvedEndpoints(); }
   @Get('sources/:sourceId') source(@Param('sourceId') id:string) { return this.service.getSource(id); }
@@ -34,5 +35,7 @@ export class AdminController {
   @Get('customers/:customerId/usage') customerUsage(@Param('customerId') id:string,@Query() q:unknown) { return this.service.usage(q,id); }
   @Get('audit-logs') audit(@Query() q:unknown) { return this.service.audits(q); }
 }
-@Module({imports:[ApiKeysModule,ClientsModule,ProviderModule],providers:[BillingManagement,AdminDatabase,AdminAuthService,AdminGuard,AdminTransportGuard,AdminManagement,CatalogManagement,EntitlementManagement],controllers:[BillingController,AdminAuthController,AdminController,CatalogController]})
+@Module({imports:[ApiKeysModule,ClientsModule,ProviderModule],
+  providers:[BillingManagement,AdminDatabase,AdminAuthService,AdminGuard,AdminTransportGuard,AdminManagement,CatalogManagement,EntitlementManagement,SourceIdentityManagement],
+  controllers:[BillingController,AdminAuthController,AdminController,CatalogController,SourceIdentityController]})
 export class AdminModule {}

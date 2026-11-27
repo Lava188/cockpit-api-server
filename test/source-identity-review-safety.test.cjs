@@ -1,0 +1,476 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { randomUUID, randomBytes, createHash } = require('node:crypto');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const { createServer } = require('node:http');
+const { readFile, mkdtemp, mkdir, copyFile, readdir, rm } = require('node:fs/promises');
+const { join } = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { Pool } = require('pg');
+const { database } = require('./helpers.cjs');
+const { historicalSource } = require('./historical-source-fixture.cjs');
+
+const scopeKinds = ['IDENTITY', 'INDEPENDENCE'];
+const kinds = [...scopeKinds, 'PRODUCT_TIER', 'MODEL_MAPPINGS', 'AGENT_CAPABILITY', 'ALLOWANCE_RESET',
+  'SOURCE_VALIDITY', 'COMMERCIAL_AUTHORIZATION'];
+const scopeReview = { verdict: 'SCOPE_REVIEWED', reason: 'REVIEWED' };
+const approval = { verdict: 'APPROVED', reason: 'REVIEWED' };
+const reject = reason => ({ verdict: 'REJECTED', reason });
+const at = seconds => new Date(Date.now() + seconds * 1000).toISOString();
+
+async function fixture(t, { synthetic = false, upgrade = false } = {}) {
+  let posts = 0;
+  let app;
+  let db;
+  const clients = [];
+  const provider = createServer((req, res) => { if (req.method === 'POST') posts++; res.end('{}'); });
+  await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    try { await app?.close(); }
+    finally {
+      try { await Promise.all(clients.map(c => c.end())); await db?.close(); }
+      finally { provider.closeAllConnections(); await new Promise(resolve => provider.close(resolve)); }
+    }
+  });
+  const endpoint = 'http://127.0.0.1:' + provider.address().port + '/v1';
+  Object.assign(process.env, {
+    NODE_ENV: 'test', UPSTREAM_BASE_URL: endpoint, UPSTREAM_API_KEY: 'synthetic-f01-provider',
+    API_KEY_HASH_SECRET: 'synthetic-f01-digest-with-sufficient-length', ALLOWED_MODELS: 'f01-upstream',
+    RATE_LIMIT_RPM: '10000', ADMIN_LOGIN_LIMIT: '100',
+  });
+  db = await database({ migrateSchema: !upgrade, provisionRuntime: false });
+  const owner = db.pool;
+  if (upgrade) await migrateThrough015(t, owner);
+  const password = randomBytes(24).toString('hex');
+  for (const role of ['source_admin', 'gateway_runtime', 'f01_public'])
+    await owner.query("CREATE ROLE " + role + " LOGIN NOINHERIT PASSWORD '" + password + "'");
+  const provision = async () => {
+    for (const script of ['least-privilege.sql', 'source-admin-privileges.sql'])
+      await owner.query(await readFile('deploy/' + script, 'utf8'));
+  };
+  if (!upgrade) await provision();
+  const url = role => {
+    const value = new URL(db.url);
+    value.username = role;
+    value.password = password;
+    return value.href;
+  };
+  process.env.ADMIN_DATABASE_URL = url('source_admin');
+  process.env.DATABASE_URL = url('gateway_runtime');
+  for (const role of ['source_admin', 'gateway_runtime', 'f01_public']) clients.push(new Pool({connectionString:url(role)}));
+  const [admin, gateway, publicRole] = clients;
+  const { bootstrapAdmin } = await import('../dist/admin/auth.js');
+  const login = 'f01@example.test';
+  const adminPassword = 'Synthetic-Fixture-F01-Password';
+  const actor = (await bootstrapAdmin(owner, login, adminPassword)).id;
+  const id = async (query, args) => (await owner.query(query, args)).rows[0].id;
+  const category = await id("INSERT INTO categories(code,name) VALUES('F01','Fixture') RETURNING id");
+  const product = await id("SELECT subscription_create_product($1,'F01','Fixture',NULL,'ACTIVE') AS id", [category]);
+  const tier = await id("SELECT subscription_create_tier($1,'F01','Fixture',NULL,'{}') AS id", [product]);
+  const plan = await id("SELECT subscription_create_plan($1,$2,'F01','Fixture',120) AS id", [product,tier]);
+  const model = await id("INSERT INTO product_models(product_id,public_model_id,protocol) VALUES($1,'f01-model','OPENAI_RESPONSES') RETURNING id", [product]);
+  const version = await id("SELECT subscription_publish_plan($1,$2,120,0,'XTR',$3) AS id", [plan,tier,[model]]);
+  const customer = await id("INSERT INTO clients(id,name) VALUES($1,'Fixture customer') RETURNING id", [randomUUID()]);
+  const { ApiKeysRepository } = await import('../dist/api-keys/api-keys.module.js');
+  const { ConfigService } = await import('@nestjs/config');
+  const customerKey = (await new ApiKeysRepository({ pool:owner }, new ConfigService(process.env)).create(owner,customer)).raw;
+  for (const [realm, fixtureOnly] of [['legacy', synthetic], ['candidate', synthetic], ['synthetic-control', true]]) {
+    await owner.query("INSERT INTO source_provider_policies VALUES ('f01',$1,'ORGANIZATION',3600,60,$2,true)", [realm, fixtureOnly]);
+    await owner.query("INSERT INTO source_adapter_policies VALUES ('f01',$1,'direct',1,$2,true)", [realm, endpoint]);
+  }
+  let token;
+  let origin;
+  async function http(method, path, body, expected = 200, key = token) {
+    const res = await fetch(origin + path, { method,
+      headers: { ...(key ? {Authorization:'Bearer '+key} : {}), ...(body===undefined ? {} : {'Content-Type':'application/json'}) },
+      body: body===undefined ? undefined : JSON.stringify(body) });
+    const result = await res.json();
+    assert.equal(res.status, expected, method + ' ' + path);
+    return result;
+  }
+  if (!upgrade) {
+    const { createApp } = await import('../dist/application.js');
+    app = await createApp();
+    await app.listen(0,'127.0.0.1');
+    origin = await app.getUrl();
+    token = (await http('POST','/admin/auth/login',{login,password:adminPassword},201,null)).token;
+  }
+  const sourcePath = id => '/admin/sources/' + id;
+  const profilePath = (s,p) => sourcePath(s) + '/profiles/' + p;
+  const legacy = (name, extras) => historicalSource(owner,{raw:'synthetic-f01-legacy-'+name,expiresAt:at(5000),...extras});
+  async function source(name) {
+    if (!upgrade) return (await http('POST','/admin/sources',{
+      name,provider:'fixture',baseUrl:endpoint,apiKey:'synthetic-f01-new-'+name,models:['f01-upstream'],
+      sourceType:'MANUAL',expiresAt:at(5000)
+    },201)).id;
+    const { SourceCredentials } = await import('../dist/sources/credentials.js');
+    const key = randomUUID();
+    const e = new SourceCredentials().encrypt('synthetic-f01-new-'+name,key);
+    await owner.query('SELECT public.source_import_unverified($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)',
+      [key,name,'fixture',endpoint,'MANUAL',['f01-upstream'],at(5000),100,e.credential,e.nonce,e.auth_tag,e.key_version,e.fingerprint]);
+    return key;
+  }
+  async function associate(s, realm, resource) {
+    const value = {provider:'f01',realm,scopeType:'ORGANIZATION',accountExternalId:'Account-F01',
+      resourceExternalId:resource,adapter:'direct',adapterVersion:1};
+    if (!upgrade) return http('POST',sourcePath(s)+'/identity',value);
+    return (await owner.query('SELECT public.source_associate_identity($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result',
+      [s,value.provider,realm,value.scopeType,value.accountExternalId,resource,value.adapter,1,actor])).rows[0].result;
+  }
+  async function declare(s) {
+    const validUntil = at(4500);
+    if (!upgrade) return (await http('POST',sourcePath(s)+'/profiles',{
+      productId:product,planVersionIds:[version],capabilities:[],validUntil,mappings:[
+        {productModelId:model,upstreamModelId:'f01-upstream',protocol:'OPENAI_RESPONSES'}]
+    },201)).id;
+    return id('SELECT public.source_submit_profile($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) AS id',
+      [s,product,[version],[],null,null,validUntil,[model],['f01-upstream'],actor]);
+  }
+  async function attest(s,p,categories, { method = synthetic ? 'SYNTHETIC_FIXTURE' : 'OWNER_REVIEW', expires = {} } = {}) {
+    for (const kind of categories) {
+      const observedAt = at(-2);
+      const validUntil = expires[kind] ?? at(1500);
+      const digest = createHash('sha256').update('fabricated-f01-review-'+kind).digest('hex');
+      if (!upgrade) await http('POST',profilePath(s,p)+'/evidence',{kind,method,digest,observedAt,validUntil},201);
+      else await owner.query('SELECT public.source_submit_evidence($1,$2,$3,$4,$5,$6,$7,$8)',
+        [s,p,kind,method,digest,observedAt,validUntil,actor]);
+    }
+  }
+  async function review(s,p,decision=scopeReview,expected=200) {
+    if (!upgrade) return http('POST',profilePath(s,p)+'/review',decision,expected);
+    return owner.query('SELECT public.source_review_profile($1,$2,$3,$4,$5)',[s,p,decision.verdict,decision.reason,actor]);
+  }
+  async function reviewed(s,categories=scopeKinds,decision=scopeReview,opts) {
+    const p = await declare(s);
+    await attest(s,p,categories,opts);
+    await review(s,p,decision);
+    return p;
+  }
+  const sqlPreview = async (s,connection=admin, bases=[endpoint]) => (await connection.query(
+    'SELECT public.source_compatibility($1,$2,$3) AS result',[s,version,bases])).rows[0].result;
+  return { owner, admin, gateway, publicRole, endpoint, customer, customerKey, actor, version, provision,
+    posts:()=>posts, http, source, legacy, associate, declare, attest, review, reviewed, sqlPreview,
+    preview:s=>http('GET',sourcePath(s)+'/compatibility/'+version),
+    history:s=>http('GET',sourcePath(s)+'/profiles')
+  };
+}
+
+async function migrateThrough015(t, pool) {
+  // Run the unchanged migrator in a test-only directory containing the original migration prefix.
+  const dir = await mkdtemp(join('.test-data','f01-migrations-'));
+  t.after(() => rm(dir,{recursive:true,force:true}));
+  const runner = join(dir,'dist','database','migrate.js');
+  await mkdir(join(dir,'dist','database'),{recursive:true});
+  await mkdir(join(dir,'migrations'));
+  await copyFile('dist/database/migrate.js',runner);
+  for (const name of (await readdir('migrations')).filter(name => /^(00[1-9]|01[0-5])_/.test(name)))
+    await copyFile(join('migrations',name),join(dir,'migrations',name));
+  const { migrate } = await import(pathToFileURL(runner).href);
+  await migrate(pool);
+}
+
+async function pair(f) {
+  const l = (await f.legacy('L',{status:'DISABLED'})).id;
+  const u = (await f.associate(l,'legacy','U1')).allowanceId;
+  const p1 = await f.reviewed(l);
+  const c = await f.source('C');
+  const u2 = (await f.associate(c,'candidate','U2')).allowanceId;
+  await f.reviewed(c,kinds,approval);
+  assert.notEqual(u,u2);
+  return {l,u,p1,c,u2};
+}
+
+function gated(result) {
+  assert.ok(result.inventoryReasons.includes('LEGACY_IDENTITY_REVIEW_REQUIRED'),JSON.stringify(result.inventoryReasons));
+  assert.equal(result.preliminaryCandidate,false);
+  assert.equal(result.preliminaryPublicInventoryEligible,false);
+}
+function passes(result,synthetic=false) {
+  assert.equal(result.preliminaryCandidate,true,JSON.stringify(result.inventoryReasons));
+  assert.equal(result.preliminaryPublicInventoryEligible,!synthetic);
+  assert.equal(result.syntheticOnly,synthetic);
+  assert.ok(!result.inventoryReasons.includes('LEGACY_IDENTITY_REVIEW_REQUIRED'));
+}
+
+
+const run = promisify(execFile);
+// Nest's configuration is loaded at module initialization. Each fixture runs
+// in its own process so its restricted database URLs cannot leak to another.
+function register(name, scenario) {
+  if (process.env.F01_CASE) {
+    if (process.env.F01_CASE===name) test('F01: '+name,scenario);
+    return;
+  }
+  test('F01: '+name, async ()=>{
+    const env={...process.env,F01_CASE:name};
+    delete env.NODE_TEST_CONTEXT;
+    try {
+      const result=await run(process.execPath,['--test','--test-reporter=tap',__filename],{
+        env,windowsHide:true,timeout:45000});
+      assert.match(result.stdout,/^# pass 1$/m);
+      if (process.env.F01_LOG_REPRO==='1') process.stdout.write(result.stdout);
+    } catch (error) {
+      assert.fail(error.stdout || error.stderr || error.message);
+    }
+  });
+}
+
+for (const example of ['supersession','rejection','review conflict','association conflict']) {
+  register(example, async t => {
+    const synthetic = example==='supersession' || example==='review conflict';
+    const f = await fixture(t,{synthetic});
+    const {l,u,p1,c,u2} = await pair(f);
+    passes(await f.preview(c),synthetic);
+    assert.ok((await f.preview(l)).operationalReasons.includes('SOURCE_INACTIVE'));
+    const conflict = example.endsWith('conflict');
+    let alias;
+    if (conflict) {
+      alias = await f.source('U1-alias');
+      await f.associate(alias,'legacy','U1');
+      await f.reviewed(alias,kinds,approval);
+      passes(await f.preview(alias),synthetic);
+    }
+    let p2;
+    let afterAssociation;
+    if (example!=='association conflict') {
+      p2 = await f.declare(l);
+      if (example==='rejection') await f.review(l,p2,reject('INCORRECT_DECLARATION'));
+      if (example==='review conflict') await f.review(l,p2,reject('CONFLICT'));
+    } else {
+      const [association,preview] = await queued(f,[
+        ['SELECT public.source_associate_identity%',()=>f.associate(l,'legacy','U1-disputed')],
+        ['SELECT public.source_compatibility%',()=>f.preview(c)]
+      ]);
+      assert.equal(association.outcome,'IDENTITY_CONFLICT');
+      afterAssociation=preview;
+    }
+    const result = await f.preview(c);
+    const history = await f.history(l);
+    const units = (await f.owner.query('SELECT id,review_required FROM source_allowance_units WHERE id=ANY($1) ORDER BY id',[[u,u2]])).rows;
+    const prior = history.data.find(p=>p.id===p1);
+    assert.equal(prior.reviews[0].verdict,'SCOPE_REVIEWED');
+    assert.equal(prior.evidence.length,2);
+    assert.ok(prior.evidence.every(e=>Date.parse(e.valid_until)>Date.parse(result.evaluatedAt)));
+    assert.equal(history.identity.currentProfileId,p2??p1);
+    assert.equal(units.find(unit=>unit.id===u).review_required,conflict);
+    assert.equal(units.find(unit=>unit.id===u2).review_required,false);
+    const aliasResult = alias ? await f.preview(alias) : null;
+    if (aliasResult) {
+      assert.equal(aliasResult.operationallyEligible,false);
+      assert.ok(aliasResult.operationalReasons.includes('ALLOWANCE_REVIEW_REQUIRED'));
+    }
+    if (process.env.F01_LOG_REPRO==='1') console.log(JSON.stringify({example,synthetic,previewHttp:200,
+      mutationHttp:example==='supersession'?[201]:example==='association conflict'?[200]:[201,200],
+      sourceId:l,currentProfile:history.identity.currentProfileId,priorProfile:p1,priorEvidenceFresh:true,
+      currentReview:history.data.find(p=>p.id===history.identity.currentProfileId).reviews.map(r=>r.verdict),
+      units,inventoryReasons:result.inventoryReasons,operationalReasons:result.operationalReasons,
+      preliminaryCandidate:result.preliminaryCandidate,preliminaryPublicInventoryEligible:result.preliminaryPublicInventoryEligible,
+      aliasReasons:aliasResult?.operationalReasons,expectedInventoryReason:'LEGACY_IDENTITY_REVIEW_REQUIRED'}));
+    gated(result);
+    if (afterAssociation) gated(afterAssociation);
+    const direct = await f.sqlPreview(c);
+    for (const key of ['inventoryReasons','operationalReasons','capabilityCompatible','newSaleCatalogEligible',
+      'preliminaryCandidate','preliminaryPublicInventoryEligible']) assert.deepEqual(direct[key],result[key],key);
+    if (!conflict) {
+      assert.equal(history.data.find(p=>p.id===p2).evidence.length,0);
+      const current = example==='rejection' ? await f.declare(l) : p2;
+      await f.attest(l,current,scopeKinds);
+      await f.review(l,current,approval,409);
+      await f.review(l,current);
+      passes(await f.preview(c),synthetic);
+    } else {
+      assert.equal((await f.associate(l,'legacy','U1')).outcome,'EXISTING');
+      await f.declare(l);
+      const newAlias = await f.source('fresh-U1-alias');
+      assert.equal((await f.associate(newAlias,'legacy','U1')).allowanceId,u);
+      assert.ok((await f.preview(newAlias)).operationalReasons.includes('ALLOWANCE_REVIEW_REQUIRED'));
+      gated(await f.preview(c));
+    }
+    assert.equal(f.posts(),0);
+  });
+}
+
+async function waitForBlock(f, statement, blocker) {
+  const deadline = Date.now() + 6500;
+  while (Date.now() < deadline) {
+    const result = await f.owner.query(
+      "SELECT pid FROM pg_stat_activity WHERE query LIKE $1 AND wait_event='advisory' AND $2=ANY(pg_blocking_pids(pid))",
+      [statement,blocker]);
+    if (result.rowCount) return result.rows[0].pid;
+    await new Promise(resolve=>setTimeout(resolve,15));
+  }
+  assert.fail('Missing advisory wait for '+statement);
+}
+
+async function queued(f, operations, beforeRelease=async()=>{}) {
+  const connection = await f.owner.connect();
+  const pending = [];
+  try {
+    await connection.query('BEGIN');
+    await connection.query('SELECT pg_advisory_xact_lock(725190133)');
+    let blocker = connection.processID;
+    for (const [statement, run] of operations) {
+      const work = run();
+      work.catch(()=>{});
+      pending.push(work);
+      blocker = await waitForBlock(f,statement,blocker);
+    }
+    await beforeRelease();
+    await connection.query('COMMIT');
+    return await Promise.all(pending);
+  } finally {
+    await connection.query('ROLLBACK');
+    connection.release();
+    await Promise.allSettled(pending);
+  }
+}
+
+register('freshness and trusted policy', async t => {
+  const f = await fixture(t);
+  const { l,p1,c } = await pair(f);
+  const removeEndpoint = await f.sqlPreview(c,f.admin,[]);
+  assert.ok(removeEndpoint.operationalReasons.includes('ENDPOINT_NOT_APPROVED'));
+  // Dropping runtime approval does not withdraw the trusted historical adapter.
+  assert.ok(!removeEndpoint.inventoryReasons.includes('LEGACY_IDENTITY_REVIEW_REQUIRED'));
+  for (const [table, filter] of [['source_provider_policies',''],['source_adapter_policies'," AND adapter='direct'"]]) {
+    await f.owner.query("UPDATE "+table+" SET enabled=false WHERE provider='f01' AND realm='legacy'"+filter);
+    gated(await f.preview(c));
+    await f.owner.query("UPDATE "+table+" SET enabled=true WHERE provider='f01' AND realm='legacy'"+filter);
+    passes(await f.preview(c));
+  }
+  await f.owner.query("UPDATE source_provider_policies SET synthetic=true WHERE provider='f01' AND realm='legacy'");
+  gated(await f.preview(c)); // Current OWNER_REVIEW no longer matches the trusted method.
+  await f.reviewed(l,scopeKinds,scopeReview,{method:'SYNTHETIC_FIXTURE'});
+  gated(await f.preview(c)); // Fresh synthetic scope cannot clear a public candidate.
+  await f.owner.query("UPDATE source_provider_policies SET synthetic=false WHERE provider='f01' AND realm='legacy'");
+  gated(await f.preview(c)); // A method mismatch cannot fall back to the old OWNER_REVIEW.
+  assert.ok((await f.history(l)).data.some(profile=>profile.id===p1));
+  const unbound = (await f.legacy('unbound')).id;
+  gated(await f.preview(c));
+  await f.associate(unbound,'legacy','U-unbound');
+  assert.equal((await f.history(unbound)).identity.currentProfileId,null);
+  gated(await f.preview(c));
+  await f.reviewed(unbound);
+  await f.reviewed(l);
+  passes(await f.preview(c));
+
+  const active = (await f.legacy('legacy-approved')).id;
+  await f.associate(active,'legacy','U-active');
+  await f.reviewed(active,kinds,approval);
+  passes(await f.preview(c));
+  const { SourceCredentials } = await import('../dist/sources/credentials.js');
+  const encrypted = new SourceCredentials().encrypt('synthetic-f01-rotated',l);
+  await f.owner.query('UPDATE sources SET credential=$2,nonce=$3,auth_tag=$4,key_version=$5,fingerprint=$6 WHERE id=$1',
+    [l,encrypted.credential,encrypted.nonce,encrypted.auth_tag,encrypted.key_version,encrypted.fingerprint]);
+  gated(await f.preview(c));
+  await f.reviewed(l);
+  passes(await f.preview(c));
+  for (const kind of scopeKinds) {
+    const expires = at(3);
+    await f.reviewed(l,scopeKinds,scopeReview,{expires:{[kind]:expires}});
+    passes(await f.preview(c));
+    const [result] = await queued(f,[['SELECT public.source_compatibility%',()=>f.preview(c)]], ()=>
+      f.owner.query('SELECT pg_sleep(greatest(0,extract(epoch FROM ($1::timestamptz-clock_timestamp()))))',[expires]));
+    gated(result);
+    assert.ok(Date.parse(result.evaluatedAt)>=Date.parse(expires));
+  }
+  const fixtureOnly = await f.source('fixture-control');
+  await f.associate(fixtureOnly,'synthetic-control','U-fixture');
+  await f.reviewed(fixtureOnly,kinds,approval,{method:'SYNTHETIC_FIXTURE'});
+  await f.reviewed(l);
+  passes(await f.preview(fixtureOnly),true);
+  assert.equal(f.posts(),0);
+});
+
+register('concurrency and release boundary', async t => {
+  const f = await fixture(t);
+  const { l,c } = await pair(f);
+  const preview = ['SELECT public.source_compatibility%',()=>f.preview(c)];
+  const mutate = ['SELECT public.source_submit_profile%',()=>f.declare(l)];
+  const [first,p2] = await queued(f,[preview,mutate]);
+  passes(first);
+  gated(await f.preview(c));
+  await f.attest(l,p2,scopeKinds); await f.review(l,p2);
+  const [p3,afterMutation] = await queued(f,[mutate,preview]);
+  gated(afterMutation);
+  await f.attest(l,p3,scopeKinds); await f.review(l,p3);
+  const conflict = ['SELECT public.source_associate_identity%',()=>f.associate(l,'legacy','U-conflict')];
+  const [validBeforeConflict,updated] = await queued(f,[preview,conflict]);
+  passes(validBeforeConflict);
+  assert.equal(updated.outcome,'IDENTITY_CONFLICT');
+  gated(await f.preview(c));
+
+  for (const role of [f.gateway,f.publicRole]) {
+    await assert.rejects(role.query('SELECT public.source_compatibility(NULL,NULL,NULL)'),{code:'42501'});
+    await assert.rejects(role.query('SELECT public.source_review_profile(NULL,NULL,NULL,NULL,NULL)'),{code:'42501'});
+  }
+  for (const role of [f.admin,f.gateway,f.publicRole]) {
+    for (const query of [
+      'UPDATE source_readiness SET current_profile_id=NULL','INSERT INTO source_profile_evidence(id) VALUES(NULL)',
+      'UPDATE source_allowance_units SET review_required=false','INSERT INTO source_assignments(id) VALUES(NULL)',
+      'SELECT credential FROM sources',
+    ]) await assert.rejects(role.query(query),{code:'42501'});
+  }
+  const tables=['source_assignments','entitlements','credit_ledger','credit_reservations','api_requests','request_billing'];
+  const before = await snapshot(f.owner,tables);
+  await f.http('POST','/v1/responses',{model:'f01-model',input:'synthetic'},503,f.customerKey);
+  await f.http('GET','/v1/models',undefined,503,f.customerKey);
+  await f.http('POST','/admin/customers/'+f.customer+'/entitlements',{planVersionId:f.version},503);
+  assert.deepEqual(await snapshot(f.owner,tables),before);
+  assert.equal(f.posts(),0);
+});
+
+async function snapshot(pool,tables) {
+  const data = {};
+  for (const table of tables)
+    data[table]=(await pool.query('SELECT to_jsonb(t) AS row FROM public.'+table+' t ORDER BY to_jsonb(t)::text')).rows;
+  return data;
+}
+
+register('populated migration 015 to 016', async t => {
+  const f = await fixture(t,{upgrade:true});
+  const {l,c} = await pair(f);
+  const owned = await f.legacy('owned',{clientId:f.customer});
+  await f.owner.query("UPDATE source_assignments SET ended_at=clock_timestamp(),ended_by='fixture' WHERE id=$1",[owned.assignmentId]);
+  await f.associate(owned.id,'legacy','U-owned'); await f.reviewed(owned.id);
+  const ownedAlias = await f.source('owned-alias');
+  await f.associate(ownedAlias,'legacy','U-owned'); await f.reviewed(ownedAlias,kinds,approval);
+  assert.ok((await f.sqlPreview(ownedAlias,f.owner)).inventoryReasons.includes('HISTORICAL_OWNER'));
+  passes(await f.sqlPreview(c,f.owner)); // A known owner alone does not block unrelated inventory.
+
+  const synthetic = await f.source('synthetic');
+  await f.associate(synthetic,'synthetic-control','U-synthetic');
+  await f.reviewed(synthetic,kinds,approval,{method:'SYNTHETIC_FIXTURE'});
+  passes(await f.sqlPreview(synthetic,f.owner),true);
+  await f.declare(l);
+  const rejected = (await f.legacy('rejected')).id;
+  await f.associate(rejected,'legacy','U-rejected'); await f.reviewed(rejected);
+  await f.review(rejected,await f.declare(rejected),reject('INCORRECT_DECLARATION'));
+  const disputed = (await f.legacy('disputed')).id;
+  await f.associate(disputed,'legacy','U-disputed'); await f.reviewed(disputed);
+  await f.associate(disputed,'legacy','U-conflicting');
+  await f.owner.query("SELECT subscription_grant_pending($1,$2,'fixture-f01','Fixture history',$3)",[f.customer,f.version,f.actor]);
+  const billable = await f.legacy('financial',{clientId:f.customer});
+  await f.associate(billable.id,'legacy','U-financial'); await f.reviewed(billable.id);
+  const { billableFixture } = require('./helpers.cjs');
+  await billableFixture(f.owner,f.customer,['f01-upstream']);
+
+  const tables=(await f.owner.query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")).rows.map(x=>x.tablename);
+  const before = await snapshot(f.owner,tables);
+  assert.equal(before.schema_migrations.length,15);
+  assert.ok(before.credit_ledger.length>0);
+  assert.ok(before.source_allowance_units.some(x=>x.row.review_required));
+  passes(await f.sqlPreview(c,f.owner));
+  const { migrate } = await import('../dist/database/migrate.js');
+  await migrate(f.owner);
+  const after = await snapshot(f.owner,tables);
+  assert.equal(after.schema_migrations.length,16);
+  assert.deepEqual({...after,schema_migrations:after.schema_migrations.filter(row=>!row.row.version.startsWith('016_'))},before);
+  gated(await f.sqlPreview(c,f.owner));
+  await migrate(f.owner);
+  await f.provision(); await f.provision();
+  assert.deepEqual(await snapshot(f.owner,tables),after);
+  gated(await f.sqlPreview(c));
+  assert.equal(f.posts(),0);
+});

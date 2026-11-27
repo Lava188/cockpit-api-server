@@ -1,4 +1,4 @@
--- Apply as the database owner after migration 014, with old applications and workers stopped.
+-- Apply as the database owner after migration 016, with old applications and workers stopped.
 BEGIN;
 
 DO $migration$ BEGIN
@@ -10,6 +10,12 @@ DO $migration$ BEGIN
     THEN RAISE EXCEPTION 'Subscription Gateway foundation migration 013 required'; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='014_legacy_fulfillment_deactivation.sql')
     THEN RAISE EXCEPTION 'Legacy fulfillment deactivation migration 014 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='015_source_identity_compatibility.sql'
+      AND checksum='223d029e3913f72b32cd396d387b050ca8836f8ac3f39b157bf455bd5dc27d11')
+    THEN RAISE EXCEPTION 'Matching Source Identity migration 015 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='016_legacy_identity_review_safety.sql'
+      AND checksum='05298a94d4c05b1174066da5aad7e317cfa8103f7a1013ba151f27082b8bd852')
+    THEN RAISE EXCEPTION 'Matching Legacy Identity Review migration 016 required'; END IF;
 END $migration$;
 
 DO $$
@@ -26,7 +32,7 @@ BEGIN
   -- Table REVOKE does not clear column ACLs. Reset both, including PUBLIC grants.
   FOR t IN SELECT c.relname,string_agg(quote_ident(a.attname),',' ORDER BY a.attnum) AS columns
     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
-    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions')
+    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions','source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews')
       AND a.attnum>0 AND NOT a.attisdropped
     GROUP BY c.relname LOOP
     EXECUTE format('REVOKE ALL ON TABLE public.%I FROM source_admin,PUBLIC',t.relname);
@@ -45,6 +51,18 @@ GRANT USAGE ON SCHEMA public TO source_admin;
 ALTER ROLE source_admin SET search_path=public;
 
 REVOKE ALL ON FUNCTION
+  public.source_guard_allowance_identity(),
+  public.source_guard_profile_shape(),
+  public.source_track_credentials(),
+  public.source_readiness_lock(),
+  public.source_import_unverified(uuid,text,text,text,text,text[],timestamptz,integer,bytea,bytea,bytea,text,text),
+  public.source_associate_identity(uuid,text,text,text,text,text,text,integer,uuid),
+  public.source_submit_profile(uuid,uuid,uuid[],text[],text,text,timestamptz,uuid[],text[],uuid),
+  public.source_evidence_current(timestamptz,timestamptz,timestamptz,timestamptz,timestamptz,integer),
+  public.source_submit_evidence(uuid,uuid,text,text,text,timestamptz,timestamptz,uuid),
+  public.source_review_profile(uuid,uuid,text,text,uuid),
+  public.source_compatibility(uuid,uuid,text[]),
+  public.source_profile_history(uuid,integer,integer),
   public.source_disable(uuid),
   public.subscription_candidates(uuid,uuid,text),
   public.subscription_interval_eligible(text,text,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz),
@@ -102,7 +120,15 @@ GRANT UPDATE(label,active,revoked_at,policy_type,preferred_entitlement_id,auto_s
 GRANT SELECT(id,name,provider,base_url,source_type,assignment_mode,supported_models,status,expires_at,created_at,updated_at) ON public.sources TO source_admin;
 GRANT SELECT ON public.source_assignments TO source_admin;
 GRANT EXECUTE ON FUNCTION public.source_disable(uuid) TO source_admin;
-GRANT SELECT(version) ON public.schema_migrations TO source_admin;
+GRANT EXECUTE ON FUNCTION
+  public.source_import_unverified(uuid,text,text,text,text,text[],timestamptz,integer,bytea,bytea,bytea,text,text),
+  public.source_associate_identity(uuid,text,text,text,text,text,text,integer,uuid),
+  public.source_submit_profile(uuid,uuid,uuid[],text[],text,text,timestamptz,uuid[],text[],uuid),
+  public.source_submit_evidence(uuid,uuid,text,text,text,timestamptz,timestamptz,uuid),
+  public.source_review_profile(uuid,uuid,text,text,uuid),
+  public.source_compatibility(uuid,uuid,text[]),
+  public.source_profile_history(uuid,integer,integer) TO source_admin;
+GRANT SELECT(version,checksum) ON public.schema_migrations TO source_admin;
 GRANT SELECT ON public.api_requests TO source_admin;
 GRANT SELECT(id,login,password_hash,display_name,role,active,created_at,updated_at,session_version) ON public.admin_users TO source_admin;
 GRANT SELECT ON public.admin_sessions TO source_admin;
@@ -162,7 +188,7 @@ BEGIN
       ('api_keys','UPDATE',ARRAY['label','active','revoked_at','policy_type','preferred_entitlement_id','auto_switch']::text[]),
       ('sources','SELECT',ARRAY['id','name','provider','base_url','source_type','assignment_mode','supported_models','status','expires_at','created_at','updated_at']::text[]),
       ('source_assignments','SELECT',NULL::text[]),
-      ('schema_migrations','SELECT',ARRAY['version']::text[]),
+      ('schema_migrations','SELECT',ARRAY['version','checksum']::text[]),
       ('api_requests','SELECT',NULL::text[]),
       ('request_billing','SELECT',NULL::text[]),
       ('billing_evidence','SELECT',NULL::text[]),
@@ -195,21 +221,35 @@ BEGIN
     SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
     CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES')) p(operation)
     LEFT JOIN allowed g ON g.relation=c.relname AND g.operation=p.operation
-    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions')
+    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions','source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews')
       AND a.attnum>0 AND NOT a.attisdropped
       AND (has_column_privilege('source_admin',c.oid,a.attnum,p.operation)
         IS DISTINCT FROM (g.relation IS NOT NULL AND (g.columns IS NULL OR a.attname=ANY(g.columns)))
         OR has_column_privilege('source_admin',c.oid,a.attnum,p.operation||' WITH GRANT OPTION')
         OR EXISTS (SELECT 1 FROM aclexplode(a.attacl) WHERE grantee=0)))
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions')
-        AND (has_table_privilege('source_admin',c.oid,'DELETE,TRUNCATE,TRIGGER')
+      WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions','source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews')
+        AND ((c.relname=ANY(ARRAY['source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews'])
+          AND c.relowner<>(SELECT relowner FROM pg_class WHERE oid='public.schema_migrations'::regclass))
+          OR has_table_privilege('source_admin',c.oid,'DELETE,TRUNCATE,TRIGGER')
           OR CASE WHEN current_setting('server_version_num')::integer>=170000
             THEN has_table_privilege('source_admin',c.oid,'MAINTAIN') ELSE false END
           OR EXISTS (SELECT 1 FROM aclexplode(c.relacl) WHERE grantee=0)))
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
       WHERE n.nspname='public' AND CASE WHEN c.relkind='S' THEN has_sequence_privilege('source_admin',c.oid,'SELECT,USAGE,UPDATE') ELSE false END)
     OR EXISTS(WITH expected(signature,allowed,definer) AS (VALUES
+      ('public.source_guard_allowance_identity()',false,false),
+      ('public.source_guard_profile_shape()',false,false),
+      ('public.source_track_credentials()',false,false),
+      ('public.source_readiness_lock()',false,false),
+      ('public.source_import_unverified(uuid,text,text,text,text,text[],timestamptz,integer,bytea,bytea,bytea,text,text)',true,true),
+      ('public.source_associate_identity(uuid,text,text,text,text,text,text,integer,uuid)',true,true),
+      ('public.source_submit_profile(uuid,uuid,uuid[],text[],text,text,timestamptz,uuid[],text[],uuid)',true,true),
+      ('public.source_evidence_current(timestamptz,timestamptz,timestamptz,timestamptz,timestamptz,integer)',false,false),
+      ('public.source_submit_evidence(uuid,uuid,text,text,text,timestamptz,timestamptz,uuid)',true,true),
+      ('public.source_review_profile(uuid,uuid,text,text,uuid)',true,true),
+      ('public.source_compatibility(uuid,uuid,text[])',true,true),
+      ('public.source_profile_history(uuid,integer,integer)',true,true),
       ('public.source_disable(uuid)',true,true),
       ('public.subscription_candidates(uuid,uuid,text)',false,true),
       ('public.subscription_interval_eligible(text,text,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz)',false,false),

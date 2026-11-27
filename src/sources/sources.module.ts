@@ -2,7 +2,6 @@ import { inventoryState } from './inventory.js';
 import { Injectable, Module, ServiceUnavailableException } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
 import { DatabaseModule, DatabaseService } from '../database/database.module.js';
-import { SourceCredentials } from './credentials.js';
 import { UpstreamPolicy } from './upstream-policy.js';
 
 export interface SelectedSource {
@@ -12,10 +11,7 @@ export interface SelectedSource {
 const eligible = `a.ended_at IS NULL AND s.status='ACTIVE' AND (s.expires_at IS NULL OR s.expires_at>now())
   AND NOT EXISTS(SELECT 1 FROM public.source_assignments h WHERE h.source_id=s.id AND h.client_id<>a.client_id)`;
 export class SourceAdminService {
-  constructor(private readonly pool: Pool, private readonly credentials: SourceCredentials, private readonly policy: UpstreamPolicy) {}
-  async importSource(input: {name:string; provider:string; baseUrl:string; models:string[]; expiresAt?:string}, raw: string, connection?: PoolClient): Promise<{id:string}> {
-    throw new ServiceUnavailableException();
-  }
+  constructor(private readonly pool: Pool, private readonly policy: UpstreamPolicy) {}
   async list() {
     return (await this.pool.query(`SELECT s.id,s.name,s.provider,s.base_url,s.source_type,s.assignment_mode,s.supported_models,s.status,s.expires_at,s.created_at,s.updated_at, ${inventoryState()} FROM sources s ORDER BY s.created_at,s.id`,[this.policy.approvedBaseUrls()])).rows;
   }

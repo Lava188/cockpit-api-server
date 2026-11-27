@@ -2379,3 +2379,181 @@ Archive ngoài repository: `/home/vietdh/RD_Code/Shop_TNS_Task_1.5.4A.1_Legacy_F
 README và deploy docs ghi cutover tương lai: stop/drain old instances → review/backup → owner additive migrate → cả hai grants → verify effective ACL → matching version restart. Không thực hiện remote cutover trong task này. Chỉ PostgreSQL disposable và mock loopback local; không Neon/staging/production, real payment/AI, commit/push/deploy. Source Identity/Compatibility thuộc Task B; inventory/payment/fulfillment/admission/Usage/native Agent/health còn hoãn. Trusted owner luôn có quyền ngoài app boundary; không hứa chặn malicious owner. Không vận hành import hoặc commercial grant tạm bằng owner.
 
 Dừng A.1 tại local validation, tài liệu và verified review archive. Chờ Independent Technical Reviewer acceptance và Project Owner approval trước commit hoặc Task B.
+
+
+# Task 1.5.4B — Source Identity & Compatibility
+
+## Kết quả triển khai
+
+Task B bổ sung canonical Account và allowance, import Source qua Admin, immutable capability profile, evidence có hạn, review riêng và compatibility preview theo immutable Subscription Plan Version. Nhiều credential, Source và Account có thể trỏ cùng counter. Preview kiểm tra mọi Model Right và ownership của mọi alias, tính validity bằng DB time và trả reason codes. Gói fixture tổng hợp bị loại khỏi điều kiện public. Gateway giữ chế độ bảo trì. [Thiết kế và Admin API](docs/task-1.5.4b-source-identity-compatibility.md)
+
+Checkpoint A.1 là 4cc6451262e4eb2f541d728eef63e73703784c5d, commit cha 02089585db644d8a0fc064cf430e9531f636afe6. Cây làm việc sạch trước triển khai. Đối chiếu 001–014 với committed bytes và các SHA-256 đã ghi trong hồ sơ A.1. Gói review A.1 không có trên máy này nên không đối chiếu trực tiếp với ZIP. Migration 015 có SHA-256 223d029e3913f72b32cd396d387b050ca8836f8ac3f39b157bf455bd5dc27d11.
+
+## Lệnh và kết quả
+
+Windows 11 Pro x64 10.0.26200, Node.js v24.22.0, npm 11.19.1 và PostgreSQL 18.6. PostgreSQL disposable và upstream loopback dùng dữ liệu tổng hợp. Các cột fail, cancel, skip và todo đều bằng 0 cho từng suite.
+
+| Lệnh | Exit | Tổng | Lá | Cha |
+| --- | ---: | ---: | ---: | ---: |
+| npm test trong Git archive A.1 | 0 | 178 | 168 | 10 |
+| npm run build | 0 | — | — | — |
+| npm test | 0 | 189 | 178 | 11 |
+| npm run test:integration | 0 | 127 | 118 | 9 |
+| node --test test/source-identity.test.cjs | 0 | 10 | 9 | 1 |
+| node --test --test-concurrency=1 test/legacy-fulfillment-upgrade.test.cjs test/subscription-migration.test.cjs test/database.test.cjs | 0 | 6 | 6 | 0 |
+| node --test test/gateway-startup.test.cjs | 0 | 21 | 20 | 1 |
+| node --test --test-concurrency=1 test/legacy-fulfillment-deactivation.test.cjs test/subscription-catalog.test.cjs test/subscription-authorization.test.cjs test/gateway-transport.test.cjs test/protocol-usage.test.cjs test/transport-security.test.cjs | 0 | 104 | 97 | 7 |
+| npm run check:secrets | 0 | — | — | — |
+| git diff --check và kiểm whitespace file mới qua git apply --check --whitespace=error-all | 0 | — | — | — |
+
+Giữ 178 mục baseline, với hai mục đổi kỳ vọng import khi DTO sai, một mục upgrade mở rộng phép thử và hai mục cập nhật tổng migration. Bổ sung 11 mục, trong đó một nhóm cha kiểm thử Source identity/compatibility và một mục startup 015 mới. Manifest của gói review đối chiếu từng entry. Một lần chạy tập trung ban đầu phát hiện fixture kỳ vọng HTTP 200 cho disable, trong khi hợp đồng hiện có trả 201, và một thông báo checkpoint mới thiếu chuỗi 013 mà test baseline kiểm cụ thể. Hai sai khác đã sửa trước các kết quả trong bảng.
+
+## Ma trận nghiệm thu cục bộ
+
+| ID | Kết quả | Bằng chứng |
+| --- | --- | --- |
+| AC01 | Đạt | HEAD và parent đúng, tree ban đầu sạch, SHA-256 migration 014 và checksum trong báo cáo A.1 khớp. ZIP A.1 vắng ở máy cục bộ. |
+| AC02 | Đạt | Chạy 178 mục từ snapshot cô lập và đối chiếu đủ 178 successor. |
+| AC03 | Đạt | R01–R13 và các tài liệu đã duyệt giữ nguyên bytes. |
+| AC04 | Đạt | Canonical Account và allowance có keys riêng. |
+| AC05 | Đạt | PostgreSQL giữ một allowance theo canonical counter và chặn kiểu scope chồng trong cùng realm. Disputed key bị quarantine. |
+| AC06 | Đạt | Unique constraints và barrier PostgreSQL chứng minh association đồng thời dùng một ID. |
+| AC07 | Đạt | Đọc assignment current và ended qua tất cả aliases, chặn lịch sử một chủ và review nhiều chủ. |
+| AC08 | Đạt | HTTP import qua guard, exact endpoint policy và protected SQL, có rollback khi Audit lỗi. |
+| AC09 | Đạt | Kiểm round trip trên dữ liệu mã hóa, không thấy credential trong HTTP/Audit và restricted roles bị deny. |
+| AC10 | Đạt | Import mới identity unresolved và preview ineligible. |
+| AC11 | Đạt | Upgrade legacy tạo revision ID kỹ thuật, chưa tạo identity/profile/evidence giả. |
+| AC12 | Đạt | Declaration, evidence và quyết định lưu actor/thời điểm riêng. |
+| AC13 | Đạt | Test sai scope, method, timestamp, thiếu/conflicting/rejected và hết hạn trong lock wait. |
+| AC14 | Đạt | Niêm phong, DB guard, supersession, current pointer và immutable history. |
+| AC15 | Đạt | Toàn bộ Model Rights cần mapping riêng của profile. Partial mapping thất bại. |
+| AC16 | Đạt | Product UUID, Plan Version attestation và Tier snapshot requirements. Test sai Product và capability. |
+| AC17 | Đạt | Thiếu hoặc lệch allowance/reset làm preview fail closed. |
+| AC18 | Đạt | DB clock, duration, cửa sổ 600 giây, margin 0/180 trong fixture, unknown/insufficient validity. |
+| AC19 | Đạt | Gỡ endpoint approval hoặc đổi credential làm mất hiệu lực. |
+| AC20 | Đạt | Thiếu identity/independence hoặc commercial authorization làm ineligible. |
+| AC21 | Đạt | Một SQL predicate dùng trong preview, helper giao transaction cho consumer tương lai và trả reason codes an toàn. |
+| AC22 | Đạt | Không gọi legacy coverage để xét Source mới. HTTP, CLI và SQL rejections qua hồi quy A.1. |
+| AC23 | Đạt | Giữ source_disable của 014, concurrency fence, Audit rollback và lịch sử. |
+| AC24 | Đạt | Definer hạn chế và đồng bộ migration, scripts, role validators. |
+| AC25 | Đạt | Nest startup từ chối missing/stale 015, ACL thừa/thiếu, PUBLIC, grant option, sai definer/path và trigger bị tắt. |
+| AC26 | Đạt | Migration 001–014 giống byte và SHA-256 ở checkpoint. |
+| AC27 | Đạt | Chạy clean và populated 014→015, migration và grants lặp, kiểm checksum. Fixture 013→014 xác minh deny trước reapplied grants. |
+| AC28 | Đạt | So sánh toàn bộ bảng cũ, gồm Source/credential/assignment, Catalog, Entitlement, Usage, financial history, API Key và Audit. |
+| AC29 | Đạt | Thay đổi giới hạn ở Source identity/compatibility. Snapshots xác nhận preview và import không ghi dữ liệu commerce/execution. |
+| AC30 | Đạt | Authenticated 503, zero upstream POST và hồi quy F01/F02 đạt. |
+| AC31 | Đạt | Phân loại baseline đầy đủ, chạy build, active suite, integration, focused suites, secrets và diff checks. |
+| AC32 | Đạt | Tài liệu tiếng Việt và ZIP review ngoài repository, kèm manifest, log và diff kiểm theo hai chiều. |
+
+## Danh sách file và gói review
+
+| Nhóm | File |
+| --- | --- |
+| Migration | migrations/015_source_identity_compatibility.sql |
+| Admin và Source | src/admin/admin.module.ts, management.ts, privileges.ts, validation.ts, source-identity.ts. src/sources/compatibility.ts, sources.module.ts. src/cli.ts |
+| ACL | deploy/least-privilege.sql, deploy/source-admin-privileges.sql |
+| Tests | scripts/test-maintenance.cjs. test/source-identity.test.cjs, gateway-startup.test.cjs, legacy-fulfillment-deactivation.test.cjs, legacy-fulfillment-upgrade.test.cjs, subscription-authorization.test.cjs, subscription-migration.test.cjs |
+| Tài liệu | README.md, IMPLEMENTATION.md, docs/task-1.5.4b-source-identity-compatibility.md, deploy/READINESS.md, deploy/STAGING.md |
+
+Gói Shop_TNS_Task_1.5.4B_Source_Identity_Compatibility_Review.zip gồm source, migrations 001–015, tài liệu, grants, tests, baseline, log đã rà soát, danh sách bảo vệ và SHA-256 từng file. Diff áp dụng vào snapshot A.1, đảo ngược về đúng bytes ban đầu, rồi áp dụng lại cho cùng kết quả. CRC, manifest và nội dung gói được xác minh. SHA-256 và tổng số file của ZIP nằm trong bàn giao để tránh tự tham chiếu.
+
+Production cần policy của từng provider, quy trình scope/alias, freshness, safety margin và bằng chứng quyền thương mại được phê duyệt riêng. Task C sẽ quyết định checkout safety/payment-finality và fencing của disable với claim. Dừng sau kiểm thử và hồ sơ review cục bộ, chờ Independent Technical Reviewer và Project Owner trước commit hoặc Task C.
+
+
+# Task 1.5.4B — Final Patch F01: Legacy Identity Review Safety
+
+## Checkpoint và tái hiện
+
+HEAD là 4cc6451262e4eb2f541d728eef63e73703784c5d (Legacy Fulfillment Deactivation), parent 02089585db644d8a0fc064cf430e9531f636afe6. Task B trước patch có 18 file tracked sửa, 5 file mới, cây Git index sạch và không có file xóa. Đã xác minh ZIP gốc SHA-256 99cf23249af59f660ccd8d04c078c18e37fe853141398395a7cfa94c19eb1d2b, CRC và 167/167 mục manifest trong 168 file. Đối chiếu 130 file bảo vệ và tạo snapshot riêng của 153 file nguồn theo byte, kèm SHA-256 từng file. Approved R01–R13 và migrations 001–015 giữ nguyên bytes. Gói review Task B gốc được giữ nguyên.
+
+Truy vấn global legacy gate của 015 (dòng 566–581) tìm mọi profile đã niêm phong và từng được review theo credential revision. Nó có thể bỏ qua current_profile_id và không xét cờ review_required của allowance trong binding legacy. Kiểm tra allowance của riêng ứng viên không chặn được một ứng viên trên allowance khác. Profile review ở dòng 283–327 và association ở dòng 371–428 vốn đã đặt cờ tranh chấp.
+
+Bốn ca dùng NestJS HTTP với Admin session, role hạn chế, PostgreSQL disposable và mock loopback. Ban đầu P1 được SCOPE_REVIEWED, evidence còn hạn và ứng viên độc lập qua gate. P1 và dữ liệu review vẫn đọc được sau mutation. Mỗi preview trả HTTP 200. Trong cả bốn ca, C giữ preliminaryCandidate=true trên 015 và thiếu LEGACY_IDENTITY_REVIEW_REQUIRED. Kỳ vọng F01 là có reason code, preliminaryCandidate=false và preliminaryPublicInventoryEligible=false.
+
+| Ca | HTTP mutation | Profile hiện hành sau mutation | U1 review_required | Reasons của C trên 015 | Public trên 015 |
+| --- | --- | --- | --- | --- | --- |
+| A supersession | 201 | P2 chưa review | false | SYNTHETIC_ONLY | false |
+| B rejected current | 201, 200 | P2 REJECTED vì INCORRECT_DECLARATION | false | rỗng | true |
+| C review conflict | 201, 200 | P2 REJECTED vì CONFLICT | true | SYNTHETIC_ONLY | false |
+| D association conflict | 200 | P1 vẫn SCOPE_REVIEWED | true | rỗng | true |
+
+Trong C và D alias U1 đã nhận ALLOWANCE_REVIEW_REQUIRED, còn U2 không bị tranh chấp. UUID, verdict, trạng thái DB, mã HTTP, reason arrays và kết quả boolean thật của từng fixture nằm trong review/reproduction-evidence.json và log theo ca. B và D sử dụng policy non-synthetic do DB owner cấu hình riêng trong DB test với evidence OWNER_REVIEW giả lập. Fixture xác minh nhánh phần mềm.
+
+## Sửa F01 và bảo toàn dữ liệu
+
+F01-A yêu cầu duy nhất profile hiện hành, cùng Source, Account, allowance và credential revision, đã niêm phong, có APPROVED hoặc SCOPE_REVIEWED, chưa REJECTED, và có đủ IDENTITY + INDEPENDENCE đúng method, còn hạn. Revision mới phải khai báo và review lại. F01-B yêu cầu canonical allowance khớp binding, chưa review_required, với realm/scope và adapter policy còn hiệu lực. Một tranh chấp chưa xử lý làm legacy Source tiếp tục chặn gate toàn cục. Profile mới, replay association và credential mới không xóa quarantine, chuyển binding hay reset ownership.
+
+Source disabled vẫn có thể hoàn tất SCOPE_REVIEWED với hai loại evidence và vẫn mang SOURCE_INACTIVE. Scope review dùng trusted adapter policy của exact base URL. Withdraw adapter khỏi registry làm mất assurance. Gỡ endpoint khỏi allowlist vận hành HTTP chỉ ảnh hưởng khả năng sử dụng endpoint để chạy request nếu adapter policy nhận diện vẫn hợp lệ. Ownership hiện hành và ended tiếp tục tính qua mọi alias. HISTORICAL_OWNER loại riêng allowance có chủ. HISTORICAL_OWNER_CONFLICT tiếp tục đánh dấu xung đột Customer.
+
+Migration 016 dùng CREATE OR REPLACE đúng chữ ký public.source_compatibility(uuid,uuid,text[]). SQL giữ output, reason codes, advisory lock 725190133, READ COMMITTED, thứ tự khóa Catalog/Source và clock_timestamp sau khi chờ khóa. HTTP và direct SQL dùng chung predicate qua evaluateSourceCompatibility. Hai thứ tự của supersession và conflict được test bằng barrier PostgreSQL. Kết quả preview tại thời điểm đọc phải được đánh giá lại trong transaction có thẩm quyền của Task C.
+
+Hai grants script và validator yêu cầu version/checksum 016, giữ xác minh 015 và thực thi ACL hiện có. Không thêm EXECUTE hoặc direct DML. Migrate runner không đổi. Upgrade 015→016 bằng runner chuẩn so sánh toàn bộ bảng trước/sau, gồm profile, evidence, review, pointer, disputed allowance, encrypted Source metadata, assignment, Catalog, API Key, Entitlement, financial và stored migration checksum/applied-at. Chỉ migration ledger thêm dòng 016. Đã chạy migrate lại và provisioning cả hai scripts hai lần. Migrations 014, 015 và 016 có SHA-256 tương ứng:
+
+- 014 a52fb109048722031bfe3eda81ba60968828e6d96e77243a850e248f2cf49a04
+- 015 223d029e3913f72b32cd396d387b050ca8836f8ac3f39b157bf455bd5dc27d11
+- 016 05298a94d4c05b1174066da5aad7e317cfa8103f7a1013ba151f27082b8bd852
+
+## Kiểm thử
+
+Windows 11 Pro x64 10.0.26200, Node.js v24.22.0, npm 11.19.1, PostgreSQL 18.6. Lần đầu ghép bốn fixture tái hiện vào một tiến trình làm Nest giữ cấu hình DB đã nạp của fixture trước. Fixture A chạy tới assertion, ba fixture còn lại bị từ chối lúc startup. Chạy riêng từng ca đã sửa lỗi harness và tái hiện đủ bốn ca trên 015. Khi tích hợp suite mới, tiến trình con được chạy độc lập và wrapper yêu cầu reporter xác nhận chính xác một test đã chạy và đạt.
+
+| Lệnh | Exit | Tổng/Lá/Cha | Pass/Fail/Cancel/Skip/Todo | Môi trường test |
+| --- | ---: | --- | --- | --- |
+| npm test trong snapshot trước patch | 0 | 189/178/11 | 189/0/0/0/0 | PostgreSQL, Nest HTTP, component |
+| F01_LOG_REPRO=1 node --test test/source-identity-review-safety.test.cjs trong snapshot 015, lần đầu | 1 | 4/4/0 | 0/4/0/0/0 | PostgreSQL, Nest HTTP, 1 tái hiện và 3 lỗi harness |
+| F01_LOG_REPRO=1 node --test --test-name-pattern ": supersession$" test/source-identity-review-safety.test.cjs trên 015 | 1 | 1/1/0 | 0/1/0/0/0 | PostgreSQL, Nest HTTP, fail dự kiến |
+| Cùng lệnh trên 015 với pattern ": rejection$" | 1 | 1/1/0 | 0/1/0/0/0 | PostgreSQL, Nest HTTP, fail dự kiến |
+| Cùng lệnh trên 015 với pattern ": review conflict$" | 1 | 1/1/0 | 0/1/0/0/0 | PostgreSQL, Nest HTTP, fail dự kiến |
+| Cùng lệnh trên 015 với pattern ": association conflict$" | 1 | 1/1/0 | 0/1/0/0/0 | PostgreSQL, Nest HTTP, fail dự kiến |
+| F01_LOG_REPRO=1 node --test test/source-identity-review-safety.test.cjs trên 016 | 0 | 7/7/0 | 7/0/0/0/0 | PostgreSQL, Nest HTTP và upgrade fixture |
+| npm run build | 0 | — | — | TypeScript |
+| npm test | 0 | 197/186/11 | 197/0/0/0/0 | PostgreSQL, Nest HTTP và component |
+| npm run test:integration | 0 | 134/125/9 | 134/0/0/0/0 | PostgreSQL, Nest HTTP và component |
+| node --test test/source-identity.test.cjs | 0 | 10/9/1 | 10/0/0/0/0 | PostgreSQL, Nest HTTP |
+| node --test --test-concurrency=1 test/legacy-fulfillment-upgrade.test.cjs test/subscription-migration.test.cjs test/database.test.cjs | 0 | 6/6/0 | 6/0/0/0/0 | PostgreSQL, migration và DB fixtures |
+| node --test test/gateway-startup.test.cjs | 0 | 22/21/1 | 22/0/0/0/0 | PostgreSQL, Nest startup |
+| node --test --test-concurrency=1 test/subscription-catalog.test.cjs test/subscription-authorization.test.cjs | 0 | 41/38/3 | 41/0/0/0/0 | PostgreSQL, Nest HTTP, authorization component |
+| node --test --test-concurrency=1 test/gateway-transport.test.cjs test/protocol-usage.test.cjs test/transport-security.test.cjs | 0 | 52/49/3 | 52/0/0/0/0 | Nest HTTP, loopback và component |
+| npm run check:secrets | 0 | — | — | Workspace |
+| git diff --check, kiểm whitespace file mới và git apply --check --whitespace=error-all | 0 | — | — | Workspace và snapshot diff |
+
+Giữ cả 189 entry Task B. Một assertion về preliminaryCandidate của fixture đã có tranh chấp chuyển sang kỳ vọng false với LEGACY_IDENTITY_REVIEW_REQUIRED, đồng thời giữ kiểm tra profile đã review vẫn capabilityCompatible và operationallyEligible. Các mục migration giữ dữ liệu cũ và cập nhật checkpoint. Không sửa hợp đồng các test Transport, Catalog F01 hoặc SSE. [Hợp đồng hiện hành](docs/task-1.5.4b-source-identity-compatibility.md)
+
+## Ma trận kiểm tra Final Patch
+
+| ID | Kết quả cục bộ | Bằng chứng |
+| --- | --- | --- |
+| FP01 | Đạt | HEAD, parent, ZIP ban đầu và 167 checksums khớp. |
+| FP02 | Đạt | Baseline cô lập 189/189. |
+| FP03 | Đạt | Bốn ca HTTP trên 015 tái hiện đúng lỗi. |
+| FP04 | Đạt | Superseded profile không thỏa global gate. |
+| FP05 | Đạt | REJECTED profile không được fallback. |
+| FP06 | Đạt | Review conflict đánh dấu canonical allowance. |
+| FP07 | Đạt | Association conflict chặn gate dù P1 vẫn current. |
+| FP08 | Đạt | U2 bị chặn cả nhánh synthetic candidate và nhánh public giả lập. |
+| FP09 | Đạt | Source disabled được SCOPE_REVIEWED với hai evidence. |
+| FP10 | Đạt | SOURCE_INACTIVE vẫn có hiệu lực. |
+| FP11 | Đạt | Current SCOPE_REVIEWED và APPROVED đều được test. |
+| FP12 | Đạt | Profile, evidence và review cũ giữ nguyên trong history và upgrade. |
+| FP13 | Đạt | Sticky conflict, owner và alias được giữ trên SQL/HTTP. |
+| FP14 | Đạt | IDENTITY/INDEPENDENCE expiry, revision và method mismatch được test. |
+| FP15 | Đạt | SYNTHETIC_ONLY không mở nhánh public. |
+| FP16 | Đạt | Một định nghĩa hiệu lực của source_compatibility trong DB. |
+| FP17 | Đạt | SQL role Source Admin và HTTP cho cùng kết quả. |
+| FP18 | Đạt | PostgreSQL barriers xác minh hai thứ tự lock và expiry sau chờ. |
+| FP19 | Đạt | Bytes và checksum migrations 001–015 khớp. |
+| FP20 | Đạt | Clean, populated upgrade và repeat migrate đạt. |
+| FP21 | Đạt | Hai grants script và startup yêu cầu 016 đúng checksum. |
+| FP22 | Đạt | Giữ toàn bộ hạn chế EXECUTE, DML và credential SELECT. |
+| FP23 | Đạt | 189 entry gốc có successor, gồm assertion được sửa theo F01. |
+| FP24 | Đạt | Snapshot xác nhận không có mutation tài chính hoặc execution. |
+| FP25 | Đạt | Gateway 503 sau xác thực, zero upstream POST, SSE F01/F02 đạt. |
+| FP26 | Đạt | Build, suites, focused checks, secret scan và diff checks đạt. |
+| FP27 | Đạt | README, thiết kế và readiness docs mô tả 016 và current review. |
+| FP28 | Đạt | ZIP, logs, manifest, hai diff và kết quả tái dựng được kiểm cục bộ. |
+
+## File thay đổi và bàn giao
+
+Correction gồm IMPLEMENTATION.md, README.md, docs/task-1.5.4b-source-identity-compatibility.md, deploy/READINESS.md, deploy/STAGING.md, deploy/least-privilege.sql, deploy/source-admin-privileges.sql, migrations/016_legacy_identity_review_safety.sql, scripts/test-maintenance.cjs, src/admin/privileges.ts, test/gateway-startup.test.cjs, test/legacy-fulfillment-upgrade.test.cjs, test/source-identity.test.cjs, test/source-identity-review-safety.test.cjs, test/subscription-authorization.test.cjs và test/subscription-migration.test.cjs. Gói ngoài repository là Shop_TNS_Task_1.5.4B_Final_Patch_Review.zip. Gói gồm correction diff từ Task B đã review và complete diff từ commit A.1. Từng diff được áp dụng, đảo ngược và áp dụng lại trên snapshot độc lập với so sánh byte. SHA-256 và số file gói được ghi khi bàn giao để tránh tự tham chiếu.
+
+Kết quả chỉ áp dụng cho triển khai và fixtures cục bộ. Canonical disputes cần quy trình riêng đã được phê duyệt. Task C cần đánh giá lại compatibility khi giữ chỗ và xử lý payment-finality. Dừng trước commit, deploy và Task C để chờ đánh giá kỹ thuật độc lập và phê duyệt của Project Owner.

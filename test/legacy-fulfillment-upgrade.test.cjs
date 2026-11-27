@@ -21,7 +21,7 @@ async function snapshot(pool) {
   ])));
 }
 
-test('populated 013 to 014 preserves all business rows and stored migration history',async t=>{
+test('populated 013 to 014 to 015 preserves all business rows and stored migration history',async t=>{
   let posts=0;
   const mock=createServer((req,res)=>{if(req.method==='POST')posts++;res.end('{}');});
   let app,db,runtime,admin;
@@ -105,13 +105,45 @@ test('populated 013 to 014 preserves all business rows and stored migration hist
   await sql(await readFile('test/fixtures/013-application-privileges.sql','utf8'));
   // Include stale PUBLIC column rights: migration must clear them as well as table grants.
   await sql('GRANT UPDATE(status) ON sources TO PUBLIC; GRANT INSERT(id) ON source_assignments TO PUBLIC');
+  const migration14='014_legacy_fulfillment_deactivation.sql';
+  const bytes=await readFile('migrations/'+migration14);
+  await sql(bytes.toString());
+  await sql('INSERT INTO schema_migrations(version,checksum) VALUES($1,$2)',[migration14,createHash('sha256').update(bytes).digest('hex')]);
+  // Assert revocation before 015 or either deployment grants script can hide a 014 defect.
+  await sql('CREATE ROLE upgrade_public NOLOGIN NOINHERIT');
+  const restricted=await pool.connect();
+  try {
+    for(const role of ['source_admin','gateway_runtime','upgrade_public']) {
+      await restricted.query('SET ROLE '+role);
+      for(const statement of [
+        'INSERT INTO sources(id) VALUES (NULL)',
+        'UPDATE sources SET status=status WHERE false',
+        'INSERT INTO source_assignments(id) VALUES (NULL)',
+        'UPDATE source_assignments SET ended_at=ended_at WHERE false',
+        'SELECT public.subscription_grant_pending(NULL,NULL,NULL,NULL,NULL)',
+        'SELECT public.catalog_set_mapping(NULL,NULL,NULL,NULL,NULL,NULL)'
+      ]) await assert.rejects(restricted.query(statement),{code:'42501'});
+      await restricted.query('RESET ROLE');
+    }
+  } finally {restricted.release();}
+  const at014=await snapshotAll();
+  for(const table of tables.filter(t=>t!=='schema_migrations'))assert.deepEqual(at014[table],before[table],table);
+  assert.deepEqual(at014.schema_migrations.filter(r=>r.row.version!==migration14),before.schema_migrations);
+  const migration15='015_source_identity_compatibility.sql';
+  const bytes15=await readFile('migrations/'+migration15);
+  await sql(bytes15.toString());
+  await sql('INSERT INTO schema_migrations(version,checksum) VALUES($1,$2)',[migration15,createHash('sha256').update(bytes15).digest('hex')]);
   const {migrate}=await import('../dist/database/migrate.js');
   await migrate(pool);
   const after=await snapshotAll();
-  for(const table of tables.filter(t=>t!=='schema_migrations'))assert.deepEqual(after[table],before[table],table);
+  for(const table of tables.filter(t=>t!=='schema_migrations'))assert.deepEqual(after[table],at014[table],table);
   const migrations=(await sql('SELECT * FROM schema_migrations ORDER BY version')).rows;
-  assert.equal(migrations.length,14);
-  assert.deepEqual(after.schema_migrations.filter(r=>r.row.version!=='014_legacy_fulfillment_deactivation.sql'),before.schema_migrations);
+  assert.equal(migrations.length,16);
+  assert.deepEqual(after.schema_migrations.filter(r=>!/^01[56]_/.test(r.row.version)),at014.schema_migrations);
+  assert.equal(Number((await sql('SELECT count(*) FROM source_readiness WHERE legacy AND current_profile_id IS NULL')).rows[0].count),before.sources.length);
+  for(const table of ['source_upstream_accounts','source_allowance_units','source_identity_bindings','source_capability_profiles',
+    'source_profile_evidence','source_profile_reviews','source_provider_policies','source_adapter_policies'])
+    assert.equal((await sql('SELECT 1 FROM '+table)).rowCount,0,table);
   await migrate(pool);assert.deepEqual(await snapshotAll(),after);
   for(const script of ['least-privilege.sql','source-admin-privileges.sql'])for(let i=0;i<2;i++)await sql(await readFile('deploy/'+script,'utf8'));
   const {validateAdminPrivileges,validateGatewayPrivileges}=await import('../dist/admin/privileges.js');

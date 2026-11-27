@@ -1,4 +1,5 @@
 import { inventoryAvailability, inventoryState } from '../sources/inventory.js';
+import { randomUUID } from 'node:crypto';
 import { Injectable, NotFoundException, ConflictException, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { auditedMutation } from './mutation.js';
@@ -26,7 +27,7 @@ class Filters {
 export class AdminManagement {
   constructor(private readonly db:AdminDatabase,private readonly keys:ApiKeysRepository,private readonly clients:ClientsRepository,
     private readonly credentials:SourceCredentials,private readonly policy:UpstreamPolicy) {}
-  private sourceAdmin() { return new SourceAdminService(this.db.pool,this.credentials,this.policy); }
+  private sourceAdmin() { return new SourceAdminService(this.db.pool,this.policy); }
   private async customer(c:PoolClient,id:string,active=false) {
     const row=(await c.query(`SELECT ${customerColumns} FROM public.clients WHERE id=$1 FOR NO KEY UPDATE`,[v.uuid(id)])).rows[0];
     if (!row) throw new NotFoundException();
@@ -91,7 +92,22 @@ export class AdminManagement {
   }
   approvedEndpoints() { return {data:this.policy.approvedEndpoints()}; }
   importSource(admin:string,body:unknown) {
-    throw new ServiceUnavailableException();
+    const input=v.source(body),id=randomUUID();
+    let endpoint: string;
+    let encrypted: ReturnType<SourceCredentials['encrypt']>;
+    try {
+      endpoint=this.policy.approve(input.baseUrl);
+      encrypted=this.credentials.encrypt(input.apiKey,id);
+    } catch { throw new BadRequestException('Invalid endpoint or credential'); }
+    return this.mutate(admin,'source.import','source',async c=>{
+      await c.query('SELECT public.source_import_unverified($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)',[
+        id,input.name,input.provider,endpoint,input.sourceType,input.models,input.expiresAt,input.inventoryPriority,
+        encrypted.credential,encrypted.nonce,encrypted.auth_tag,encrypted.key_version,encrypted.fingerprint
+      ]);
+      return {id,result:{id,name:input.name,provider:input.provider,baseUrl:endpoint,sourceType:input.sourceType,
+        models:input.models,expiresAt:input.expiresAt,inventoryPriority:input.inventoryPriority,
+        status:'ACTIVE',verificationStatus:'IDENTITY_UNRESOLVED',preliminaryPublicInventoryEligible:false}};
+    });
   }
 
   async listSources(query:unknown) {

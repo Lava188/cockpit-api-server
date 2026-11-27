@@ -32,7 +32,7 @@ test('013 populated upgrade and real pending/revoked/legacy rejection under rest
   const {migrate}=await import('../dist/database/migrate.js');await migrate(pool);await migrate(pool);
   const after=await snapshot();
   for(const name of tables.filter(n=>n!=='schema_migrations'))assert.deepEqual(after[name],before[name],name);
-  assert.equal(after.schema_migrations.length,14);assert.deepEqual(after.schema_migrations.slice(0,12),before.schema_migrations);
+  assert.equal(after.schema_migrations.length,16);assert.deepEqual(after.schema_migrations.slice(0,12),before.schema_migrations);
   await q('CREATE ROLE gateway_runtime LOGIN NOINHERIT; CREATE ROLE source_admin LOGIN NOINHERIT; CREATE ROLE candidate_public NOLOGIN');
   for(let i=0;i<2;i++)for(const script of ['least-privilege.sql','source-admin-privileges.sql'])await q(await readFile('deploy/'+script,'utf8'));
   const client=await pool.connect();

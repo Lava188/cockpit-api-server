@@ -2,7 +2,17 @@
 
 Standalone NestJS 12.5 / TypeScript service for Node.js 24. The existing `D:\cockpit-api-poc` is untouched. The provider adapter uses pinned native HTTP(S) connections and exact allowlisted base URLs; no provider-specific credentials belong in business modules.
 
-## Task 1.5.4B — Source Identity & Compatibility hiện hành
+## Task 1.5.4C — Dynamic Inventory và Source Reservation hiện hành
+
+Admin có thể đọc số allowance đủ điều kiện theo Plan tại `GET /admin/plans/:planId/inventory` và đọc Order tại `GET /admin/orders`, `GET /admin/orders/:orderId`, `GET /admin/inventory/reservations`. Stock tính từ compatibility, allowance distinct và claim đang blocking. `purchaseEnabled` vẫn là `false`. [Thiết kế và hợp đồng Admin API](docs/task-1.5.4c-dynamic-inventory-reservation.md)
+
+Luồng fixture giữ chỗ đúng lúc checkout. Hạn mặc định 600 giây. Worker tự trả claim khi hết hạn và chưa từng mở quyền thanh toán. Nếu có khả năng đã phát hành yêu cầu thanh toán, claim tiếp tục blocking trong reconciliation. Từ năm allowance đủ điều kiện, checkout làm stock còn bốn. Hết hạn an toàn trả lại năm khi Source vẫn phù hợp. Task D sẽ dùng claim đang giữ khi fulfillment thành công để stock vẫn là bốn. Poll mặc định 5 giây và có thể trễ do DB, lock hoặc worker outage.
+
+Worker cô lập kiểm tra deadline theo chu kỳ mặc định 5 giây. Nếu một Order lỗi khi ghi sự kiện hết hạn, claim vẫn giữ chỗ và Order vào lịch retry riêng. Các Order khác vẫn được xử lý. Backoff lên đến 300 giây và giữ nguyên deadline thanh toán.
+
+Synthetic checkout và worker chỉ hoạt động trong harness cô lập. Gateway tiếp tục 503 sau xác thực. Chạy migration đến **018** và cả hai grants script đồng phiên bản trong môi trường cục bộ.
+
+## Task 1.5.4B — Source Identity & Compatibility
 
 Admin có thể import Source qua `POST /admin/sources`, liên kết Account và allowance upstream, khai báo profile, nộp digest bằng chứng và xác minh bằng thao tác riêng. Credential được mã hóa trước khi ghi. Source mới bắt đầu ở trạng thái `IDENTITY_UNRESOLVED`. Source cũ giữ nguyên metadata, credential và lịch sử.
 
@@ -10,7 +20,7 @@ Admin đọc lịch sử tại `GET /admin/sources/:sourceId/profiles` và xem k
 
 Security disable qua HTTP và `source-disable` tiếp tục dùng `public.source_disable(uuid)`. Pending grant, assign, import-and-assign, replace, end và các thao tác ghi mapping cũ tiếp tục trả **503** sau xác thực. Các CLI `source-import`, `source-assign`, `source-replace` và `source-end` vẫn bị vô hiệu hóa. JSON/SSE qua `POST /v1/responses` và discovery qua `GET /v1/models` tiếp tục trả **503** sau xác thực. Chức năng hiện hành dừng ở preview kỹ thuật trước checkout.
 
-Môi trường cục bộ dùng migration đến **016** và cả hai grants script đồng phiên bản. Startup kiểm tra SHA-256 của migration 015 và 016, trigger bảo vệ và quyền thực tế của từng role. Legacy Source cần profile hiện hành đã được review và allowance không tranh chấp để xác định phạm vi alias. Tranh chấp canonical không được tự động xóa. Các phần bên dưới ghi lại những checkpoint trước đây. [Tài liệu chuyển tiếp A.1](docs/task-1.5.4a1-transition.md)
+Checkpoint B kết thúc ở migration **016**. Legacy Source cần profile hiện hành đã được review và allowance không tranh chấp để xác định phạm vi alias. Tranh chấp canonical không được tự động xóa. Các phần bên dưới ghi lại những checkpoint trước đây. [Tài liệu chuyển tiếp A.1](docs/task-1.5.4a1-transition.md)
 
 ## Task 1.5.3 — Preserved technical foundation
 
@@ -93,7 +103,7 @@ docker compose up -d postgres
 npm run migrate
 ```
 
-As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration **016**, apply both current grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
+As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration **018**, apply both current grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
 
 ```powershell
 Get-Content -Raw deploy/least-privilege.sql | docker compose exec -T postgres psql -U gateway -d gateway -v ON_ERROR_STOP=1

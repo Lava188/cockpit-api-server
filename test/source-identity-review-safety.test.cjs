@@ -41,7 +41,7 @@ async function fixture(t, { synthetic = false, upgrade = false } = {}) {
   });
   db = await database({ migrateSchema: !upgrade, provisionRuntime: false });
   const owner = db.pool;
-  if (upgrade) await migrateThrough015(t, owner);
+  if (upgrade) await migrateThrough(t, owner, 15);
   const password = randomBytes(24).toString('hex');
   for (const role of ['source_admin', 'gateway_runtime', 'f01_public'])
     await owner.query("CREATE ROLE " + role + " LOGIN NOINHERIT PASSWORD '" + password + "'");
@@ -156,7 +156,7 @@ async function fixture(t, { synthetic = false, upgrade = false } = {}) {
   };
 }
 
-async function migrateThrough015(t, pool) {
+async function migrateThrough(t, pool, latest) {
   // Run the unchanged migrator in a test-only directory containing the original migration prefix.
   const dir = await mkdtemp(join('.test-data','f01-migrations-'));
   t.after(() => rm(dir,{recursive:true,force:true}));
@@ -164,7 +164,7 @@ async function migrateThrough015(t, pool) {
   await mkdir(join(dir,'dist','database'),{recursive:true});
   await mkdir(join(dir,'migrations'));
   await copyFile('dist/database/migrate.js',runner);
-  for (const name of (await readdir('migrations')).filter(name => /^(00[1-9]|01[0-5])_/.test(name)))
+  for (const name of (await readdir('migrations')).filter(name => /^\d{3}_/.test(name) && Number(name.slice(0,3))<=latest))
     await copyFile(join('migrations',name),join(dir,'migrations',name));
   const { migrate } = await import(pathToFileURL(runner).href);
   await migrate(pool);
@@ -451,10 +451,21 @@ register('populated migration 015 to 016', async t => {
   await f.associate(disputed,'legacy','U-disputed'); await f.reviewed(disputed);
   await f.associate(disputed,'legacy','U-conflicting');
   await f.owner.query("SELECT subscription_grant_pending($1,$2,'fixture-f01','Fixture history',$3)",[f.customer,f.version,f.actor]);
+  const revoked=(await f.owner.query("SELECT subscription_grant_pending($1,$2,'fixture-f01-revoked','Fixture history',$3) AS id",
+    [f.customer,f.version,f.actor])).rows[0].id;
+  await f.owner.query("SELECT catalog_revoke($1,$2,'Fixture history',$3)",[f.customer,revoked,f.actor]);
   const billable = await f.legacy('financial',{clientId:f.customer});
   await f.associate(billable.id,'legacy','U-financial'); await f.reviewed(billable.id);
   const { billableFixture } = require('./helpers.cjs');
-  await billableFixture(f.owner,f.customer,['f01-upstream']);
+  const billableEnt=await billableFixture(f.owner,f.customer,['f01-upstream']);
+  const charge=(await f.owner.query(`SELECT k.id AS key_id,r.product_model_id,r.tariff_id FROM entitlements e
+    JOIN api_keys k ON k.client_id=e.client_id JOIN plan_version_models r ON r.plan_version_id=e.plan_version_id
+    WHERE e.id=$1`,[billableEnt])).rows[0];
+  const usage=(await f.owner.query("SELECT * FROM public.billing_admit($1,$2,$3,$4,$5,$6,$7,$8,50,16,1000,$9,10000,$10)",
+    [randomUUID(),f.customer,charge.key_id,billableEnt,charge.product_model_id,charge.tariff_id,billable.id,billable.assignmentId,randomUUID(),[f.endpoint]])).rows[0];
+  await f.owner.query("SELECT public.billing_claim($1,$2)",[usage.request_id,usage.execution_id]);
+  await f.owner.query("SELECT public.billing_observe($1,$2,'JSON',3,2,'synthetic')",[usage.request_id,usage.execution_id]);
+  await f.owner.query("SELECT public.billing_finish($1,'completed',200,1,NULL)",[usage.request_id]);
 
   const tables=(await f.owner.query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")).rows.map(x=>x.tablename);
   const before = await snapshot(f.owner,tables);
@@ -462,15 +473,73 @@ register('populated migration 015 to 016', async t => {
   assert.ok(before.credit_ledger.length>0);
   assert.ok(before.source_allowance_units.some(x=>x.row.review_required));
   passes(await f.sqlPreview(c,f.owner));
-  const { migrate } = await import('../dist/database/migrate.js');
-  await migrate(f.owner);
+  await migrateThrough(t,f.owner,16);
   const after = await snapshot(f.owner,tables);
   assert.equal(after.schema_migrations.length,16);
   assert.deepEqual({...after,schema_migrations:after.schema_migrations.filter(row=>!row.row.version.startsWith('016_'))},before);
   gated(await f.sqlPreview(c,f.owner));
+  await migrateThrough(t,f.owner,17);
+  const latest = await snapshot(f.owner,tables);
+  assert.equal(latest.schema_migrations.length,17);
+  assert.deepEqual({...latest,schema_migrations:latest.schema_migrations.filter(row=>!row.row.version.startsWith('017_'))},after);
+  assert.equal((await f.owner.query('SELECT 1 FROM public.commerce_orders')).rowCount,0);
+  const syntheticSources=[synthetic];
+  for(let i=1;i<=3;i++) {
+    const extra=await f.source('order-upgrade-'+i);
+    await f.associate(extra,'synthetic-control','order-upgrade-'+i);
+    await f.reviewed(extra,kinds,approval,{method:'SYNTHETIC_FIXTURE'});
+    syntheticSources.push(extra);
+  }
+  // Owner-only reconstruction of historical 017 states, with actual FKs,
+  // deadline arithmetic and events. The present legacy conflict remains intact.
+  async function seedOrder(index,key,overdue=false,exposed=false) {
+    const result=await f.owner.query(`WITH timing AS (SELECT clock_timestamp()-make_interval(secs=>$5) AS created)
+      INSERT INTO commerce_orders(customer_id,operation_key,plan_id,plan_version_id,product_id,tier_id,duration_seconds,
+        price_amount,currency,policy_revision,hold_seconds,safety_margin_seconds,source_id,allowance_id,profile_id,
+        credential_revision_id,created_at,payment_deadline,synthetic,exposure,attempt_id)
+      SELECT $1,$2,v.plan_id,v.id,v.product_id,v.service_tier_id,v.duration_seconds,v.price_amount,v.currency,
+        1,600,60,r.source_id,b.allowance_id,r.current_profile_id,r.credential_revision_id,
+        timing.created,timing.created+interval '600 seconds',true,
+        CASE WHEN $6::uuid IS NULL THEN 'NEVER' ELSE 'POSSIBLE' END,$6
+      FROM plan_versions v CROSS JOIN timing CROSS JOIN source_readiness r
+      JOIN source_identity_bindings b ON b.source_id=r.source_id WHERE v.id=$3 AND r.source_id=$4
+      RETURNING id,claim_generation,allowance_id`,[f.customer,key,f.version,syntheticSources[index],overdue?601:0,exposed?randomUUID():null]);
+    const order=result.rows[0];
+    await f.owner.query(`INSERT INTO commerce_order_events(order_id,claim_generation,event,reason,occurred_at)
+      SELECT id,claim_generation,'RESERVED','SYNTHETIC_CHECKOUT',created_at FROM commerce_orders WHERE id=$1`,[order.id]);
+    if(exposed) await f.owner.query(`INSERT INTO commerce_order_events(order_id,claim_generation,event,reason,occurred_at)
+      SELECT id,claim_generation,'EXPOSURE_AUTHORIZED','SYNTHETIC_EXPOSURE',created_at FROM commerce_orders WHERE id=$1`,[order.id]);
+    return order;
+  }
+  const expired=await seedOrder(0,'upgrade-expired',true);
+  const quarantined=await seedOrder(2,'upgrade-quarantined',true,true);
+  assert.equal((await f.owner.query('SELECT public.commerce_expire_fixture(100) AS count')).rows[0].count,2);
+  const waiting=await seedOrder(0,'upgrade-future');
+  assert.equal(expired.allowance_id,waiting.allowance_id);
+  assert.notEqual(expired.claim_generation,waiting.claim_generation);
+  const cancelled=await seedOrder(1,'upgrade-cancelled');
+  await f.owner.query('SELECT public.commerce_cancel_fixture($1,$2,$3)',[f.customer,cancelled.id,cancelled.claim_generation]);
+  const unpaid=await seedOrder(1,'upgrade-overdue-never',true);
+  const exposed=await seedOrder(3,'upgrade-overdue-possible',true,true);
+  const allTables=[...tables,'checkout_policies','commerce_orders','commerce_order_events'];
+  const stored=await snapshot(f.owner,allTables);
+  assert.deepEqual(stored.commerce_orders.map(x=>x.row.status).sort(),
+    ['CANCELLED','EXPIRED','PAYMENT_RECONCILIATION','PENDING_PAYMENT','PENDING_PAYMENT','PENDING_PAYMENT']);
+  const { migrate } = await import('../dist/database/migrate.js');
+  await migrate(f.owner);
+  const upgraded=await snapshot(f.owner,allTables);
+  assert.equal(upgraded.schema_migrations.length,18);
+  assert.deepEqual({...upgraded,schema_migrations:upgraded.schema_migrations.filter(x=>!x.row.version.startsWith('018_'))},stored);
+  assert.equal((await f.owner.query('SELECT 1 FROM public.commerce_expiration_retries')).rowCount,0);
   await migrate(f.owner);
   await f.provision(); await f.provision();
-  assert.deepEqual(await snapshot(f.owner,tables),after);
+  assert.deepEqual(await snapshot(f.owner,allTables),upgraded);
+  assert.equal((await f.owner.query('SELECT public.commerce_expire_fixture(100) AS count')).rows[0].count,2);
+  const statuses=Object.fromEntries((await f.owner.query('SELECT id,status FROM commerce_orders')).rows.map(o=>[o.id,o.status]));
+  assert.equal(statuses[waiting.id],'PENDING_PAYMENT');
+  assert.equal(statuses[unpaid.id],'EXPIRED');
+  assert.equal(statuses[exposed.id],'PAYMENT_RECONCILIATION');
+  assert.equal(statuses[quarantined.id],'PAYMENT_RECONCILIATION');
   gated(await f.sqlPreview(c));
   assert.equal(f.posts(),0);
 });

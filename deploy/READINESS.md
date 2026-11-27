@@ -1,6 +1,6 @@
 # Task 0.2.6.4 local preparation evidence
 
-> Hồ sơ triển khai lịch sử. Checkpoint cục bộ hiện hành dùng migration 016 và hai grants script đồng phiên bản. Trước đợt triển khai được phê duyệt riêng, dừng instance cũ, sao lưu dữ liệu, chạy migration bằng role owner, áp dụng grants, kiểm tra quyền và khởi động phiên bản tương ứng. [Hợp đồng Task 1.5.4B](../docs/task-1.5.4b-source-identity-compatibility.md)
+> Hồ sơ triển khai lịch sử. Checkpoint cục bộ hiện hành dùng migration 018 và hai grants script đồng phiên bản. Trước đợt triển khai được phê duyệt riêng, dừng instance cũ, sao lưu dữ liệu, chạy migration bằng role owner, áp dụng grants, kiểm tra quyền và khởi động phiên bản tương ứng. [Hợp đồng Task 1.5.4C](../docs/task-1.5.4c-dynamic-inventory-reservation.md)
 
 
 Date: 2026-11-16, Asia/Saigon. No remote commands, transfer, installation,

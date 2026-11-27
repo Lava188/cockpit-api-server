@@ -10,6 +10,7 @@ import { AdminDatabase } from './database.js';
 import { AdminAuthController, AdminAuthService, AdminGuard, AdminTransportGuard, type AdminRequest } from './auth.js';
 import { AdminManagement } from './management.js';
 import { SourceIdentityController, SourceIdentityManagement } from './source-identity.js';
+import { CommerceReadController, CommerceReads } from './commerce.js';
 @Controller('admin')
 @UseGuards(AdminTransportGuard,AdminGuard)
 export class AdminController {
@@ -36,6 +37,7 @@ export class AdminController {
   @Get('audit-logs') audit(@Query() q:unknown) { return this.service.audits(q); }
 }
 @Module({imports:[ApiKeysModule,ClientsModule,ProviderModule],
-  providers:[BillingManagement,AdminDatabase,AdminAuthService,AdminGuard,AdminTransportGuard,AdminManagement,CatalogManagement,EntitlementManagement,SourceIdentityManagement],
-  controllers:[BillingController,AdminAuthController,AdminController,CatalogController,SourceIdentityController]})
+  providers:[BillingManagement,AdminDatabase,AdminAuthService,AdminGuard,AdminTransportGuard,AdminManagement,CatalogManagement,
+    EntitlementManagement,SourceIdentityManagement,CommerceReads],
+  controllers:[BillingController,AdminAuthController,AdminController,CatalogController,SourceIdentityController,CommerceReadController]})
 export class AdminModule {}

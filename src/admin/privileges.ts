@@ -3,7 +3,12 @@ import { readFile } from 'node:fs/promises';
 import type { Pool } from 'pg';
 
 type TablePolicy=Record<string,Record<string,string[]|'*'>>;
-const identityTables: TablePolicy = {
+const protectedTables: TablePolicy = {
+  checkout_policies: {},
+  commerce_orders: {},
+  commerce_order_events: {},
+  commerce_expiration_retries: {},
+
   source_provider_policies: {},
   source_adapter_policies: {},
   source_upstream_accounts: {},
@@ -18,7 +23,7 @@ const identityTables: TablePolicy = {
   source_profile_reviews: {},
 };
 const adminPolicy: TablePolicy = {
-  ...identityTables,
+  ...protectedTables,
   clients: {'SELECT':['id','name','active','created_at','updated_at'],'INSERT':'*','UPDATE':['name','active','updated_at']},
   api_keys: {'SELECT':['id','client_id','label','active','expires_at','revoked_at','created_at','policy_type','preferred_entitlement_id','auto_switch'],'INSERT':['id','client_id','key_hash','expires_at'],'UPDATE':['label','active','revoked_at','policy_type','preferred_entitlement_id','auto_switch']},
   sources: {'SELECT':['id','name','provider','base_url','source_type','assignment_mode','supported_models','status','expires_at','created_at','updated_at']},
@@ -55,6 +60,23 @@ const gatewayPolicy: TablePolicy = {
   request_billing: {'SELECT':['request_id','charged_units']},
 };
 const functions = [
+  ['public.commerce_order_guard()',null,false],
+  ['public.commerce_lock()',null,false],
+  ['public.commerce_check_endpoints(text[])',null,false],
+  ['public.commerce_lock_catalog(uuid)',null,false],
+  ['public.commerce_catalog_available(uuid)',null,false],
+  ['public.commerce_compatibility_at(uuid,uuid,text[],timestamptz,integer,timestamptz,integer)',null,false],
+  ['public.commerce_quote(uuid,uuid,text[],boolean)',null,false],
+  ['public.commerce_public_stock(uuid,text[])','admin',true],
+  ['public.commerce_fixture_stock(uuid,text[])',null,true],
+  ['public.commerce_order_summary(public.commerce_orders)',null,false],
+  ['public.commerce_orders_read(uuid,integer,integer,boolean)','admin',true],
+  ['public.commerce_checkout_fixture(uuid,uuid,text,text[])',null,true],
+  ['public.commerce_close_reservation(public.commerce_orders,boolean,timestamptz)',null,false],
+  ['public.commerce_expire_fixture(integer)',null,true],
+  ['public.commerce_cancel_fixture(uuid,uuid,uuid)',null,true],
+  ['public.commerce_expose_fixture(uuid,uuid,uuid,uuid,text[])',null,true],
+  ['public.commerce_reconcile_fixture(uuid,uuid,uuid)',null,true],
   ['public.source_guard_allowance_identity()',null,false],
   ['public.source_guard_profile_shape()',null,false],
   ['public.source_track_credentials()',null,false],
@@ -126,11 +148,11 @@ export async function validateGatewayPrivileges(pool: Queryable) {
 }
 
 async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy) {
-  const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql'];
+  const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql'];
   const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) THEN checksum END AS checksum FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
       '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[])`,[sourceMigrations]);
-  if (migrations.rowCount!==6) throw new Error('Application privilege validation requires migrations 011, 012, 013, 014, 015 and 016');
+  if (migrations.rowCount!==8) throw new Error('Application privilege validation requires migrations 011, 012, 013, 014, 015, 016, 017 and 018');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
     if (migrations.rows.find(row=>row.version===file)?.checksum!==createHash('sha256').update(bytes).digest('hex'))
@@ -180,7 +202,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
         OR EXISTS (SELECT 1 FROM aclexplode(c.relacl) WHERE grantee=0)
       )
     END LIMIT 1
-  `,[tables,Object.keys(identityTables)]);
+  `,[tables,Object.keys(protectedTables)]);
   if (classes.rowCount) throw new Error('Application database role must be restricted; excessive table or sequence privileges');
 
   const result=await pool.query(`
@@ -198,6 +220,10 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
 
   const triggers=await pool.query(`
     WITH expected(relation,trigger_name,signature) AS (VALUES
+      ('public.checkout_policies','checkout_policy_lock','public.source_readiness_lock()'),
+      ('public.checkout_policies','checkout_policy_immutable','public.catalog_forbid_history_change()'),
+      ('public.commerce_orders','commerce_order_guard','public.commerce_order_guard()'),
+      ('public.commerce_order_events','commerce_event_immutable','public.catalog_forbid_history_change()'),
       ('public.sources','source_track_credentials','public.source_track_credentials()'),
       ('public.sources','source_credential_lock','public.source_readiness_lock()'),
       ('public.source_provider_policies','source_provider_policy_lock','public.source_readiness_lock()'),
@@ -218,5 +244,5 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
     WHERE t.oid IS NULL OR t.tgenabled NOT IN ('O','A') OR t.tgfoid<>to_regprocedure(e.signature)
     LIMIT 1
   `);
-  if (triggers.rowCount) throw new Error('Application privilege validation requires active Source identity guards');
+  if (triggers.rowCount) throw new Error('Application privilege validation requires active Source identity and commerce guards');
 }

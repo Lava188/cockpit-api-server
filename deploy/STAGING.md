@@ -1,6 +1,6 @@
 # Task 0.2.6.4 — Oracle ARM64 private staging
 
-> Hồ sơ staging lịch sử. Checkpoint cục bộ hiện hành dùng migration 016 và hai grants script đồng phiên bản. Việc triển khai staging cần phê duyệt riêng. [Hợp đồng Task 1.5.4B](../docs/task-1.5.4b-source-identity-compatibility.md)
+> Hồ sơ staging lịch sử. Checkpoint cục bộ hiện hành dùng migration 018 và hai grants script đồng phiên bản. Việc triển khai staging cần phê duyệt riêng. [Hợp đồng Task 1.5.4C](../docs/task-1.5.4c-dynamic-inventory-reservation.md)
 
 
 > Historical runbook. Live AI execution and financial recovery are unavailable in Task 1.5.3. The old live smoke commands and remote test aliases below apply to their original checkpoint. See the [current isolated local setup](../README.md#current-local-setup-powershell).

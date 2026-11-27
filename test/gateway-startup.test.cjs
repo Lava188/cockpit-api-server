@@ -177,6 +177,37 @@ test('real NestJS startup enforces Gateway ACLs with or without the Admin pool',
       }
       assert.match((await start(adminEnv)).stdout,/READY/);
     });
+    await t.test('017 checkpoint and exact commerce privileges are required at actual startup',async()=>{
+      const version='017_dynamic_inventory_reservations.sql';
+      const checksum=(await db.pool.query('SELECT checksum FROM schema_migrations WHERE version=$1',[version])).rows[0].checksum;
+      const adminEnv={ADMIN_DATABASE_URL:adminUrl.href};
+      try {
+        await db.pool.query("UPDATE schema_migrations SET version='fixture-017-withheld' WHERE version=$1",[version]);
+        await denied(adminEnv);
+        await db.pool.query("UPDATE schema_migrations SET version=$1,checksum='fixture-stale' WHERE version='fixture-017-withheld'",[version]);
+        await denied(adminEnv);
+      } finally {
+        await db.pool.query("UPDATE schema_migrations SET version=$1,checksum=$2 WHERE version IN ($1,'fixture-017-withheld')",[version,checksum]);
+      }
+      const stock='public.commerce_public_stock(uuid,text[])';
+      const checkout='public.commerce_checkout_fixture(uuid,uuid,text,text[])';
+      const violations=[
+        ['GRANT INSERT ON commerce_orders TO source_admin','REVOKE INSERT ON commerce_orders FROM source_admin',adminEnv],
+        ['GRANT SELECT(reason) ON commerce_order_events TO PUBLIC','REVOKE SELECT(reason) ON commerce_order_events FROM PUBLIC',{}],
+        ['GRANT EXECUTE ON FUNCTION '+checkout+' TO gateway_runtime','REVOKE EXECUTE ON FUNCTION '+checkout+' FROM gateway_runtime',{}],
+        ['GRANT EXECUTE ON FUNCTION '+checkout+' TO PUBLIC','REVOKE EXECUTE ON FUNCTION '+checkout+' FROM PUBLIC',{}],
+        ['REVOKE EXECUTE ON FUNCTION '+stock+' FROM source_admin','GRANT EXECUTE ON FUNCTION '+stock+' TO source_admin',adminEnv],
+        ['ALTER FUNCTION '+checkout+' SET search_path=public','ALTER FUNCTION '+checkout+' SET search_path=pg_catalog,pg_temp',{}],
+      ];
+      for(const [change,restore,config] of violations) {
+        await db.pool.query(change);
+        try {await denied(config,/Database initialization failed|Application database role must be restricted/);}
+        finally {await db.pool.query(restore);}
+      }
+      for(const file of ['least-privilege.sql','source-admin-privileges.sql'])
+        for(let i=0;i<2;i++) await db.pool.query(await readFile('deploy/'+file,'utf8'));
+      assert.match((await start(adminEnv)).stdout,/READY/);
+    });
     await t.test('016 checkpoint and checksum are required by Nest startup and both grants scripts',async()=>{
       const version='016_legacy_identity_review_safety.sql';
       const checksum=(await db.pool.query('SELECT checksum FROM schema_migrations WHERE version=$1',[version])).rows[0].checksum;
@@ -202,6 +233,35 @@ test('real NestJS startup enforces Gateway ACLs with or without the Admin pool',
         await db.pool.query("UPDATE schema_migrations SET version=$1,checksum=$2 WHERE version IN ($1,'fixture-016-withheld')",[version,checksum]);
       }
       for (const script of scripts) for (let repeat=0;repeat<2;repeat++) await db.pool.query(script);
+      assert.match((await start(adminEnv)).stdout,/READY/);
+    });
+    await t.test('018 checksum and exact retry privileges are enforced at actual startup',async()=>{
+      const version='018_expiration_worker_reliability.sql';
+      const checksum=(await db.pool.query('SELECT checksum FROM schema_migrations WHERE version=$1',[version])).rows[0].checksum;
+      const adminEnv={ADMIN_DATABASE_URL:adminUrl.href};
+      try {
+        await db.pool.query("UPDATE schema_migrations SET version='fixture-withheld-018' WHERE version=$1",[version]);
+        await denied(adminEnv);
+        await db.pool.query("UPDATE schema_migrations SET version=$1,checksum='fixture-stale' WHERE version='fixture-withheld-018'",[version]);
+        await denied(adminEnv);
+      } finally {
+        await db.pool.query("UPDATE schema_migrations SET version=$1,checksum=$2 WHERE version IN ($1,'fixture-withheld-018')",[version,checksum]);
+      }
+      const mutations=[
+        ['GRANT INSERT ON commerce_expiration_retries TO source_admin','REVOKE INSERT ON commerce_expiration_retries FROM source_admin',adminEnv],
+        ['GRANT SELECT(next_retry_at) ON commerce_expiration_retries TO gateway_runtime','REVOKE SELECT(next_retry_at) ON commerce_expiration_retries FROM gateway_runtime',{}],
+        ['GRANT UPDATE(failure_count) ON commerce_expiration_retries TO PUBLIC','REVOKE UPDATE(failure_count) ON commerce_expiration_retries FROM PUBLIC',{}],
+        ['GRANT EXECUTE ON FUNCTION public.commerce_expire_fixture(integer) TO source_admin','REVOKE EXECUTE ON FUNCTION public.commerce_expire_fixture(integer) FROM source_admin',adminEnv]
+      ];
+      for(const [change,restore,config] of mutations) {
+        await db.pool.query(change);
+        try {await denied(config,/Database initialization failed|Application database role must be restricted/);}
+        finally {await db.pool.query(restore);}
+      }
+      for(const name of ['least-privilege.sql','source-admin-privileges.sql']) {
+        const grants=await readFile('deploy/'+name,'utf8');
+        await db.pool.query(grants);await db.pool.query(grants);
+      }
       assert.match((await start(adminEnv)).stdout,/READY/);
     });
   } finally { await db.close(); }

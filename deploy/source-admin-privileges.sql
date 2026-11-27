@@ -1,4 +1,4 @@
--- Apply as the database owner after migration 016, with old applications and workers stopped.
+-- Apply as the database owner after migration 018, with old applications and workers stopped.
 BEGIN;
 
 DO $migration$ BEGIN
@@ -16,6 +16,12 @@ DO $migration$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='016_legacy_identity_review_safety.sql'
       AND checksum='05298a94d4c05b1174066da5aad7e317cfa8103f7a1013ba151f27082b8bd852')
     THEN RAISE EXCEPTION 'Matching Legacy Identity Review migration 016 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='017_dynamic_inventory_reservations.sql'
+      AND checksum='a426c9d0c519962d2bd234768b32fdd0d964521f1dde448f5d7d62320e23bf1d')
+    THEN RAISE EXCEPTION 'Matching Dynamic Inventory migration 017 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='018_expiration_worker_reliability.sql'
+      AND checksum='3b87021a2b7b00522fdd6205b92219281542d9a1ba758dc1203b28cbe6772028')
+    THEN RAISE EXCEPTION 'Matching Expiration Worker Reliability migration 018 required'; END IF;
 END $migration$;
 
 DO $$
@@ -32,7 +38,7 @@ BEGIN
   -- Table REVOKE does not clear column ACLs. Reset both, including PUBLIC grants.
   FOR t IN SELECT c.relname,string_agg(quote_ident(a.attname),',' ORDER BY a.attnum) AS columns
     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
-    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions','source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews')
+    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions','source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews','checkout_policies','commerce_orders','commerce_order_events','commerce_expiration_retries')
       AND a.attnum>0 AND NOT a.attisdropped
     GROUP BY c.relname LOOP
     EXECUTE format('REVOKE ALL ON TABLE public.%I FROM source_admin,PUBLIC',t.relname);
@@ -51,6 +57,23 @@ GRANT USAGE ON SCHEMA public TO source_admin;
 ALTER ROLE source_admin SET search_path=public;
 
 REVOKE ALL ON FUNCTION
+  public.commerce_order_guard(),
+  public.commerce_lock(),
+  public.commerce_check_endpoints(text[]),
+  public.commerce_lock_catalog(uuid),
+  public.commerce_catalog_available(uuid),
+  public.commerce_compatibility_at(uuid,uuid,text[],timestamptz,integer,timestamptz,integer),
+  public.commerce_quote(uuid,uuid,text[],boolean),
+  public.commerce_public_stock(uuid,text[]),
+  public.commerce_fixture_stock(uuid,text[]),
+  public.commerce_order_summary(public.commerce_orders),
+  public.commerce_orders_read(uuid,integer,integer,boolean),
+  public.commerce_checkout_fixture(uuid,uuid,text,text[]),
+  public.commerce_close_reservation(public.commerce_orders,boolean,timestamptz),
+  public.commerce_expire_fixture(integer),
+  public.commerce_cancel_fixture(uuid,uuid,uuid),
+  public.commerce_expose_fixture(uuid,uuid,uuid,uuid,text[]),
+  public.commerce_reconcile_fixture(uuid,uuid,uuid),
   public.source_guard_allowance_identity(),
   public.source_guard_profile_shape(),
   public.source_track_credentials(),
@@ -119,7 +142,8 @@ GRANT INSERT(id,client_id,key_hash,expires_at) ON public.api_keys TO source_admi
 GRANT UPDATE(label,active,revoked_at,policy_type,preferred_entitlement_id,auto_switch) ON public.api_keys TO source_admin;
 GRANT SELECT(id,name,provider,base_url,source_type,assignment_mode,supported_models,status,expires_at,created_at,updated_at) ON public.sources TO source_admin;
 GRANT SELECT ON public.source_assignments TO source_admin;
-GRANT EXECUTE ON FUNCTION public.source_disable(uuid) TO source_admin;
+GRANT EXECUTE ON FUNCTION public.source_disable(uuid),
+  public.commerce_public_stock(uuid,text[]),public.commerce_orders_read(uuid,integer,integer,boolean) TO source_admin;
 GRANT EXECUTE ON FUNCTION
   public.source_import_unverified(uuid,text,text,text,text,text[],timestamptz,integer,bytea,bytea,bytea,text,text),
   public.source_associate_identity(uuid,text,text,text,text,text,text,integer,uuid),
@@ -221,15 +245,15 @@ BEGIN
     SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
     CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES')) p(operation)
     LEFT JOIN allowed g ON g.relation=c.relname AND g.operation=p.operation
-    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions','source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews')
+    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions','source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews','checkout_policies','commerce_orders','commerce_order_events','commerce_expiration_retries')
       AND a.attnum>0 AND NOT a.attisdropped
       AND (has_column_privilege('source_admin',c.oid,a.attnum,p.operation)
         IS DISTINCT FROM (g.relation IS NOT NULL AND (g.columns IS NULL OR a.attname=ANY(g.columns)))
         OR has_column_privilege('source_admin',c.oid,a.attnum,p.operation||' WITH GRANT OPTION')
         OR EXISTS (SELECT 1 FROM aclexplode(a.attacl) WHERE grantee=0)))
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions','source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews')
-        AND ((c.relname=ANY(ARRAY['source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews'])
+      WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions','source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews','checkout_policies','commerce_orders','commerce_order_events','commerce_expiration_retries')
+        AND ((c.relname=ANY(ARRAY['source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews','checkout_policies','commerce_orders','commerce_order_events','commerce_expiration_retries'])
           AND c.relowner<>(SELECT relowner FROM pg_class WHERE oid='public.schema_migrations'::regclass))
           OR has_table_privilege('source_admin',c.oid,'DELETE,TRUNCATE,TRIGGER')
           OR CASE WHEN current_setting('server_version_num')::integer>=170000
@@ -238,6 +262,23 @@ BEGIN
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
       WHERE n.nspname='public' AND CASE WHEN c.relkind='S' THEN has_sequence_privilege('source_admin',c.oid,'SELECT,USAGE,UPDATE') ELSE false END)
     OR EXISTS(WITH expected(signature,allowed,definer) AS (VALUES
+      ('public.commerce_order_guard()',false,false),
+      ('public.commerce_lock()',false,false),
+      ('public.commerce_check_endpoints(text[])',false,false),
+      ('public.commerce_lock_catalog(uuid)',false,false),
+      ('public.commerce_catalog_available(uuid)',false,false),
+      ('public.commerce_compatibility_at(uuid,uuid,text[],timestamptz,integer,timestamptz,integer)',false,false),
+      ('public.commerce_quote(uuid,uuid,text[],boolean)',false,false),
+      ('public.commerce_public_stock(uuid,text[])',true,true),
+      ('public.commerce_fixture_stock(uuid,text[])',false,true),
+      ('public.commerce_order_summary(public.commerce_orders)',false,false),
+      ('public.commerce_orders_read(uuid,integer,integer,boolean)',true,true),
+      ('public.commerce_checkout_fixture(uuid,uuid,text,text[])',false,true),
+      ('public.commerce_close_reservation(public.commerce_orders,boolean,timestamptz)',false,false),
+      ('public.commerce_expire_fixture(integer)',false,true),
+      ('public.commerce_cancel_fixture(uuid,uuid,uuid)',false,true),
+      ('public.commerce_expose_fixture(uuid,uuid,uuid,uuid,text[])',false,true),
+      ('public.commerce_reconcile_fixture(uuid,uuid,uuid)',false,true),
       ('public.source_guard_allowance_identity()',false,false),
       ('public.source_guard_profile_shape()',false,false),
       ('public.source_track_credentials()',false,false),

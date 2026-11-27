@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { validateAdminPrivileges } from './admin/privileges.js';
 import { bootstrapAdmin } from './admin/auth.js';
 import 'dotenv/config';
 import { Pool } from 'pg';
@@ -13,9 +14,11 @@ import { SourceCredentials } from './sources/credentials.js';
 import { UpstreamPolicy } from './sources/upstream-policy.js';
 import { databaseOptions } from './database/connection.js';
 import { migrationOptions } from './database/connection.js';
+class CommandUnavailable extends Error {}
 async function main() {
   const [command, argument, expiration] = process.argv.slice(2);
   if (command==='billing-recover') throw new Error('Command unavailable');
+  if (['source-import','source-assign','source-replace','source-end'].includes(command)) throw new CommandUnavailable();
   const config = new ConfigService(validateConfig(process.env));
   // Provisioning and revocation are administrative operations as well as DDL.
   // Never fall back to Neon runtime credentials for these commands.
@@ -24,24 +27,12 @@ async function main() {
   const pool = new Pool(command?.startsWith('source-') ? databaseOptions(administrativeUrl!, 'SOURCE_ADMIN_DATABASE_URL') : migrationOptions(process.env));
   try {
     if (command?.startsWith('source-')) {
+      await validateAdminPrivileges(pool);
       const admin = new SourceAdminService(pool, new SourceCredentials(), new UpstreamPolicy());
       const args = process.argv.slice(3);
       let result: unknown;
       switch (command) {
-        case 'source-import': {
-          if (process.stdin.isTTY) throw new Error('Supply credential through stdin');
-          let raw = '';
-          for await (const chunk of process.stdin) {
-            raw += chunk;
-            if (raw.length > 8194) throw new Error('Credential input too large');
-          }
-          result = await admin.importSource(JSON.parse(args[0]), raw.replace(/\r?\n$/, ''));
-          break;
-        }
         case 'source-list': result = await admin.list(); break;
-        case 'source-assign': result = await admin.assign(args[0],args[1],Number(args[2] ?? 100)); break;
-        case 'source-end': result = await admin.end(args[0]); break;
-        case 'source-replace': result = await admin.replace(args[0],args[1],Number(args[2] ?? 100)); break;
         case 'source-disable': result = await admin.disable(args[0]); break;
         case 'source-assignments': result = await admin.assignments(args[0]); break;
         default: throw new Error('Unsupported command');
@@ -78,4 +69,4 @@ async function main() {
     throw new Error('Unsupported command');
   } finally { await pool.end(); }
 }
-main().catch(() => { console.error('Command failed; check arguments, configuration and database.'); process.exitCode = 1; });
+main().catch(error => { console.error(error instanceof CommandUnavailable ? 'Command unavailable' : 'Command failed; check arguments, configuration and database.'); process.exitCode = 1; });

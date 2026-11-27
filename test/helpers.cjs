@@ -60,14 +60,10 @@ async function provision(app, ownerPool, name='Test client',expiresAt=null) {
   try {
     const clientId = await new ClientsRepository().create(connection,name);
     const key = await app.get(ApiKeysRepository).create(connection,clientId,expiresAt);
-    const { SourceAdminService } = await import('../dist/sources/sources.module.js');
-    const { SourceCredentials } = await import('../dist/sources/credentials.js');
-    const { UpstreamPolicy } = await import('../dist/sources/upstream-policy.js');
-    const admin = new SourceAdminService(ownerPool,new SourceCredentials(),new UpstreamPolicy());
+    const {historicalSource}=require('./historical-source-fixture.cjs');
     const existing = await connection.query('SELECT id FROM sources WHERE fingerprint=$1',[require('node:crypto').createHmac('sha256',Buffer.from(process.env.SOURCE_FINGERPRINT_KEY,'hex')).update(process.env.UPSTREAM_API_KEY).digest('hex')]);
     const rawSource = process.env.UPSTREAM_API_KEY + (existing.rowCount ? '-' + clientId : '');
-    const source = await admin.importSource({name:'Fixture',provider:'mock',baseUrl:process.env.UPSTREAM_BASE_URL,models:process.env.ALLOWED_MODELS.split(',')},rawSource);
-    await admin.assign(clientId,source.id);
+    await historicalSource(ownerPool,{raw:rawSource,clientId});
     await billableFixture(ownerPool,clientId,process.env.ALLOWED_MODELS.split(','));
     return {clientId,...key,headers:{Authorization:`Bearer ${key.raw}`,'Content-Type':'application/json'}};
   } finally { connection.release(); }

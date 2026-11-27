@@ -1,4 +1,4 @@
--- Apply as the database owner after migration 013, with old applications and workers stopped.
+-- Apply as the database owner after migration 014, with old applications and workers stopped.
 BEGIN;
 
 DO $migration$ BEGIN
@@ -8,6 +8,8 @@ DO $migration$ BEGIN
     THEN RAISE EXCEPTION 'Subscription commercial eligibility migration 012 required'; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='013_subscription_gateway_foundation.sql')
     THEN RAISE EXCEPTION 'Subscription Gateway foundation migration 013 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='014_legacy_fulfillment_deactivation.sql')
+    THEN RAISE EXCEPTION 'Legacy fulfillment deactivation migration 014 required'; END IF;
 END $migration$;
 
 DO $$
@@ -43,6 +45,7 @@ GRANT USAGE ON SCHEMA public TO gateway_runtime;
 ALTER ROLE gateway_runtime SET search_path=public;
 
 REVOKE ALL ON FUNCTION
+  public.source_disable(uuid),
   public.subscription_candidates(uuid,uuid,text),
   public.subscription_interval_eligible(text,text,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz),
   public.billing_complete_evidence(uuid,uuid),
@@ -133,6 +136,7 @@ BEGIN
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
       WHERE n.nspname='public' AND CASE WHEN c.relkind='S' THEN has_sequence_privilege('gateway_runtime',c.oid,'SELECT,USAGE,UPDATE') ELSE false END)
     OR EXISTS(WITH expected(signature,allowed,definer) AS (VALUES
+      ('public.source_disable(uuid)',false,true),
       ('public.subscription_candidates(uuid,uuid,text)',true,true),
       ('public.subscription_interval_eligible(text,text,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz)',false,false),
       ('public.billing_complete_evidence(uuid,uuid)',false,true),

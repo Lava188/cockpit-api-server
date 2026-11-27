@@ -1,4 +1,4 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import { ConflictException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
 import { AdminDatabase } from '../admin/database.js';
 import { auditedMutation, businessError } from '../admin/mutation.js';
@@ -57,14 +57,7 @@ export class EntitlementManagement {
   }
 
   grant(actor: string, client: string, input: unknown) {
-    const b=v.object(input,['planVersionId','operationReference','reason','activate']);
-    if (b.activate!==undefined && v.boolean(b.activate)) throw new ConflictException('Subscription activation unavailable');
-    const args=[v.uuid(client),v.uuid(b.planVersionId),v.text(b.operationReference,128),
-      v.text(b.reason,300),actor];
-    return this.mutate(async c=>{
-      const {id}=await one(c,'SELECT public.subscription_grant_pending($1,$2,$3,$4,$5) AS id',args);
-      return this.detail(c,client,id);
-    });
+    throw new ServiceUnavailableException();
   }
 
   revoke(actor: string, client: string, entitlement: string, input: unknown) {

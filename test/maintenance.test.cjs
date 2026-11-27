@@ -149,7 +149,7 @@ test('Task 1.5.1 maintenance preserves security and historical financial state',
       {},{operationReference:'must-not-adjust',deltaUnits:'100',reason:'synthetic'},
       {operationReference:'must-not-waive',resolutionType:'WAIVE_UNRESOLVED_CHARGE',reason:'synthetic',evidenceReference:'fixture'}
     ];
-    const status=[503,400,409,503,503,503];
+    const status=[503,400,503,503,503,503];
     for(const [index,route] of routes.entries()) {
       const body=bodies[index];
       assert.equal((await http(route,{method:'POST',body})).status,401);

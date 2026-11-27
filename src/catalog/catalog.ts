@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { AdminDatabase } from '../admin/database.js';
 import { auditedMutation } from '../admin/mutation.js';
@@ -200,23 +200,15 @@ export class CatalogManagement {
   }
 
   createMapping(actor: string, source: string, input: unknown) {
-    const b=v.object(input,['productModelId','upstreamModelId']);
-    return this.mapping(actor,v.uuid(source),v.uuid(b.productModelId),modelIdentifier(b.upstreamModelId),true,true);
+    throw new ServiceUnavailableException();
   }
 
   updateMapping(actor: string, source: string, model: string, input: unknown) {
-    const b=patch(input,['upstreamModelId','active']);
-    return this.mapping(actor,v.uuid(source),v.uuid(model),optional(b.upstreamModelId,modelIdentifier),optional(b.active,v.boolean),false);
+    throw new ServiceUnavailableException();
   }
 
   private mapping(actor: string, source: string, model: string, upstream: string | null, active: boolean | null, create: boolean) {
-    return auditedMutation(this.db,actor,create ? 'SOURCE_MODEL_MAPPING_CREATE' : 'SOURCE_MODEL_MAPPING_UPDATE','source',async c=>{
-      await c.query('SELECT public.catalog_set_mapping($1,$2,$3,$4,$5,$6)',[
-        source,model,upstream,active,create,this.policy.approvedBaseUrls()
-      ]);
-      const row=await one(c,'SELECT * FROM public.source_model_mappings WHERE source_id=$1 AND product_model_id=$2',[source,model]);
-      return {id:source,result:row,metadata:{productModelId:model,active:row.active}};
-    });
+    throw new ServiceUnavailableException();
   }
 
   async listTariffs(product: string, model: string, query: unknown) {

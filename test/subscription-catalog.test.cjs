@@ -6,7 +6,7 @@ const {readFile}=require('node:fs/promises');
 const {Pool}=require('pg');
 const {database,provision}=require('./helpers.cjs');
 
-test('subscription catalog and pending grants on authenticated NestJS and restricted PostgreSQL',async t=>{
+test('subscription catalog, historical owner fixtures and deactivated commercial grants',async t=>{
   let posts=0;
   const mock=createServer((req,res)=>{if(req.method==='POST')posts++;res.end('{}');});
   let app,db,runtime,admin;
@@ -75,6 +75,12 @@ test('subscription catalog and pending grants on authenticated NestJS and restri
   const planInput=(tier,code='SYNTH_WEEK')=>({serviceTierId:tier,code,name:'Synthetic week',durationSeconds:604800});
   const publication=(tier,right)=>({serviceTierId:tier,durationSeconds:604800,priceAmount:'9007199254740993',currency:'XTR',modelRights:[{productModelId:right}]});
   const grantInput=(version,ref)=>({planVersionId:version,operationReference:ref,reason:'Synthetic grant'});
+  // Trusted owner fixtures model historical pending rows, never application authority.
+  async function historicalGrant(client,input) {
+    const id=(await sql('SELECT public.subscription_grant_pending($1,$2,$3,$4,$5) AS id',
+      [client,input.planVersionId,input.operationReference,input.reason,actor])).rows[0].id;
+    return http('GET',entitlements(client)+'/'+id);
+  }
   const financial=async()=>Object.fromEntries(await Promise.all([
     'credit_ledger','credit_reservations','billing_evidence','billing_resolutions','request_billing','api_requests'
   ].map(async table=>[table,(await sql('SELECT * FROM public.'+table+' ORDER BY 1')).rows])));
@@ -151,7 +157,7 @@ test('subscription catalog and pending grants on authenticated NestJS and restri
     const {id:unpublished}=(await sql(`INSERT INTO plan_versions(plan_id,product_id,service_tier_id,version,
       duration_seconds,price_amount,currency,publication_status,commercial_kind,tier_snapshot)
       VALUES($1,$2,$3,1,604800,1,'XTR','DRAFT','SUBSCRIPTION','{}') RETURNING id`,[draftPlan.id,product.id,tier.id])).rows[0];
-    await http('POST',entitlements(a.clientId),grantInput(unpublished,'blocked-unpublished'),409);
+    await http('POST',entitlements(a.clientId),grantInput(unpublished,'blocked-unpublished'),503);
     assert.deepEqual((await http('GET',versions(draftPlan.id))).data,[]);
     plan=await http('POST',productPath(product.id)+'/plans',planInput(tier.id));
     assert.equal(plan.commercial_kind,'SUBSCRIPTION');
@@ -201,54 +207,33 @@ test('subscription catalog and pending grants on authenticated NestJS and restri
     await assert.rejects(sql("UPDATE plan_versions SET commercial_kind='LEGACY_CREDIT' WHERE id=$1",[version.id]),{code:'23514'});
     await assert.rejects(sql('UPDATE plan_version_models SET tariff_id=NULL WHERE plan_version_id=$1',[version.id]),{code:'23514'});
     await assert.rejects(sql('UPDATE plans SET service_tier_id=$2 WHERE id=$1',[plan.id,otherTier.id]),{code:'23514'});
-    await http('POST',entitlements(a.clientId),grantInput(first.id,'retired-version'),409);
+    await http('POST',entitlements(a.clientId),grantInput(first.id,'retired-version'),503);
   });
 
-  await t.test('pending grants are independent and retry-safe with no activation or Credit',async()=>{
-    const existingCount=(await sql('SELECT count(*)::int AS n FROM api_keys WHERE client_id=$1',[a.clientId])).rows[0].n;
-    const preferred=entitlements(a.clientId);
+  await t.test('historical pending is independent and immutable; active grant and replay are unavailable',async()=>{
     const same=grantInput(version.id,'parallel-synthetic-grant');
-    await http('POST',preferred,{...same,activate:true},409);
-    assert.equal((await sql('SELECT 1 FROM entitlements WHERE client_id=$1 AND grant_reference=$2',[a.clientId,same.operationReference])).rowCount,0);
-    await http('POST',preferred,grantInput(legacy.plan_version_id,'financial-old-grant'),409);
-    const results=await concurrentUnderCoverageLock([
-      ()=>request('POST',preferred,same),()=>request('POST',preferred,{...same,activate:false})
-    ],'subscription_grant_pending');
-    assert.deepEqual(results.map(row=>row.status==='fulfilled'&&row.value.status),[201,201]);
-    firstGrant=results[0].value.data;
-    assert.equal(results[1].value.data.id,firstGrant.id);
-    const independent=await http('POST',preferred,grantInput(version.id,'independent-synthetic-grant'));
+    firstGrant=await historicalGrant(a.clientId,same);
+    assert.equal((await historicalGrant(a.clientId,same)).id,firstGrant.id);
+    const independent=await historicalGrant(a.clientId,grantInput(version.id,'independent-synthetic-grant'));
     assert.notEqual(independent.id,firstGrant.id);
-    assert.equal((await http('POST',preferred,same)).id,firstGrant.id);
-    await http('POST',preferred,{...same,reason:'Conflicting replay'},409);
-    await http('POST',preferred,{...same,adminId:actor},400);
-    const audit=(await sql("SELECT admin_id FROM admin_audit_logs WHERE action='ENTITLEMENT_GRANT' AND target_id=$1",[firstGrant.id])).rows;
-    assert.deepEqual(audit,[{admin_id:actor}]);
-    assert.equal((await sql('SELECT count(*)::int AS n FROM api_keys WHERE client_id=$1',[a.clientId])).rows[0].n,existingCount);
-    const firstPath=preferred+'/'+firstGrant.id;
-    const read=await http('GET',firstPath);
-    for(const item of [read,(await http('GET',preferred)).data.find(row=>row.id===read.id)]) {
-      assert.equal(item.commercial_kind,'SUBSCRIPTION');
-      assert.equal(item.lifecycle_condition,'PENDING_ACTIVATION');
-      assert.equal(item.credit_applicable,false);
-      assert.equal(item.source_allocation_status,'NOT_IMPLEMENTED');
-      assert.equal(item.duration_seconds,604800);
-      for(const field of ['starts_at','activated_at','expires_at','balance_units','reserved_units','available_units','credit_availability']) {
-        assert.equal(item[field],null,field);
-      }
-    }
+    const read=await http('GET',entitlements(a.clientId)+'/'+firstGrant.id);
+    assert.equal(read.status,'PENDING_ACTIVATION');
+    assert.equal(read.credit_applicable,false);
+    assert.equal(read.source_allocation_status,'NOT_IMPLEMENTED');
+    for(const field of ['starts_at','activated_at','expires_at','balance_units','reserved_units','available_units','credit_availability']) assert.equal(read[field],null,field);
     assert.equal(read.model_rights[0].hasSourceCoverage,null);
-    assert.ok((await http('GET',preferred+'/'+legacy.id)).model_rights[0].hasSourceCoverage);
-    // A compatible Customer-level Source still cannot activate the Subscription.
-    await sql("UPDATE sources SET supported_models=array_append(supported_models,'subscription-synthetic') WHERE id=$1",[source]);
-    await http('POST','/admin/sources/'+source+'/model-mappings',{productModelId:model.id,upstreamModelId:'subscription-synthetic'});
-    await http('POST',firstPath+'/activate',{},503);
-    assert.equal((await http('GET',firstPath)).activated_at,null);
-    assert.deepEqual((await http('GET',firstPath+'/ledger')).data,[]);
+    assert.ok((await http('GET',entitlements(a.clientId)+'/'+legacy.id)).model_rights[0].hasSourceCoverage);
+    const state=(await sql('SELECT * FROM entitlements ORDER BY id')).rows;
+    const audit=(await sql('SELECT * FROM admin_audit_logs ORDER BY id')).rows;
+    for(const input of [same,{...same,activate:true},{unexpected:true}]) await http('POST',entitlements(a.clientId),input,503);
+    assert.deepEqual((await sql('SELECT * FROM entitlements ORDER BY id')).rows,state);
+    assert.deepEqual((await sql('SELECT * FROM admin_audit_logs ORDER BY id')).rows,audit);
+    await http('POST',entitlements(a.clientId)+'/'+firstGrant.id+'/activate',{},503);
+    assert.deepEqual((await http('GET',entitlements(a.clientId)+'/'+firstGrant.id+'/ledger')).data,[]);
     assert.deepEqual(await financial(),before);
   });
 
-  await t.test('F01 requires every purchased model for a new grant while preserving history and replay',async()=>{
+  await t.test('F01 catalog availability and trusted historical owner grant predicates preserve every model',async()=>{
     const fixture=await http('POST',productPath(product.id)+'/models',{publicModelId:'f01-synthetic',protocol:'OPENAI_RESPONSES'});
     const fixturePath=productPath(product.id)+'/models/'+fixture.id;
     const unrelatedPath=productPath(otherProduct.id)+'/models/'+otherModel.id;
@@ -259,7 +244,7 @@ test('subscription catalog and pending grants on authenticated NestJS and restri
     const planPath=plans+'/'+offered.id;
     const preferred=entitlements(a.clientId);
     const originalInput=grantInput(offeredVersion.id,'f01-original');
-    const original=await http('POST',preferred,originalInput);
+    const original=await historicalGrant(a.clientId,originalInput);
     const originalDetail=await http('GET',preferred+'/'+original.id);
     const publishedDetail=await http('GET',versionPath);
     assert.equal(publishedDetail.model_rights.length,2);
@@ -275,32 +260,36 @@ test('subscription catalog and pending grants on authenticated NestJS and restri
     try {
       await http('PATCH',fixturePath,{status:'DISABLED'});
       const beforeReject=await counts();
-      await http('POST',preferred,grantInput(offeredVersion.id,'f01-disabled'),409);
+      await http('POST',preferred,grantInput(offeredVersion.id,'f01-disabled'),503);
       await assertAvailability(null);
       await assert.rejects(admin.query('SELECT public.subscription_grant_pending($1,$2,$3,$4,$5)',
-        [a.clientId,offeredVersion.id,'f01-direct','Synthetic direct grant',actor]),{code:'23514'});
+        [a.clientId,offeredVersion.id,'f01-direct','Synthetic direct grant',actor]),{code:'42501'});
+      await assert.rejects(historicalGrant(a.clientId,grantInput(offeredVersion.id,'f01-owner-disabled')),{code:'23514'});
       assert.deepEqual(await counts(),beforeReject);
       assert.deepEqual(await http('GET',preferred+'/'+original.id),originalDetail);
-      assert.equal((await http('POST',preferred,originalInput)).id,original.id);
-      await http('POST',preferred,{...originalInput,reason:'Conflicting replay'},409);
+      await http('POST',preferred,originalInput,503);
+      await http('POST',preferred,{...originalInput,reason:'Conflicting replay'},503);
       assert.deepEqual(await counts(),beforeReject);
       assert.deepEqual(await http('GET',versionPath),publishedDetail);
     } finally { await http('PATCH',fixturePath,{status:'ACTIVE'}); }
     try {
       await http('PATCH',unrelatedPath,{status:'DISABLED'});
       await assertAvailability(offeredVersion.id);
-      const newGrant=await http('POST',preferred,grantInput(offeredVersion.id,'f01-reenabled'));
+      const newGrant=await historicalGrant(a.clientId,grantInput(offeredVersion.id,'f01-reenabled'));
       assert.notEqual(newGrant.id,original.id);
       assert.deepEqual(await http('GET',versionPath),publishedDetail);
     } finally { await http('PATCH',unrelatedPath,{status:'ACTIVE'}); }
     assert.deepEqual(await financial(),before);
   });
 
-  await t.test('F01 serializes disable and grant and rechecks after a model row lock wait',async()=>{
+  await t.test('historical owner-only F01 grant serializes with model disable and rechecks row lock waits',async()=>{
     const modelPath=productPath(product.id)+'/models/'+model.id;
     const preferred=entitlements(a.clientId);
     const disable=()=>request('PATCH',modelPath,{status:'DISABLED'});
-    const grant=reference=>request('POST',preferred,grantInput(version.id,reference));
+    const grant=async reference=>{
+      try { return {status:201,data:await historicalGrant(a.clientId,grantInput(version.id,reference))}; }
+      catch(error) {if(error.code==='23514') return {status:409};throw error;}
+    };
     const grantQuery='SELECT public.subscription_grant_pending%';
     const disableQuery='SELECT pg_advisory_xact_lock(725190133)';
     async function waitForBlock(query,lock,blocker) {
@@ -357,7 +346,7 @@ test('subscription catalog and pending grants on authenticated NestJS and restri
       assert.equal(accepted.status,201);
       assert.equal(disabledLater.status,200);
       assert.deepEqual(await records('f01-grant-first'),[{id:accepted.data.id,audits:1}]);
-      assert.equal((await http('POST',preferred,grantInput(version.id,'f01-grant-first'))).id,accepted.data.id);
+      await http('POST',preferred,grantInput(version.id,'f01-grant-first'),503);
       await http('PATCH',modelPath,{status:'ACTIVE'});
 
       const [blockedAfterRowWait]=await atBarrier("UPDATE product_models SET status='DISABLED' WHERE id=$1",[model.id],
@@ -381,26 +370,26 @@ test('subscription catalog and pending grants on authenticated NestJS and restri
     assert.equal((await http('GET',plans+'/'+plan.id)).current_version_id,null);
     await http('POST',productPath(product.id)+'/plans',planInput(tier.id,'DISABLED_TIER'),409);
     await http('POST',versions(plan.id),publication(tier.id,model.id),409);
-    await http('POST',entitlements(a.clientId),grantInput(version.id,'blocked-tier'),409);
+    await http('POST',entitlements(a.clientId),grantInput(version.id,'blocked-tier'),503);
     assert.equal((await http('GET',own)).status,'PENDING_ACTIVATION');
     assert.deepEqual((await http('GET',own)).tier_snapshot,version.tier_snapshot);
     await http('PATCH',tierPath(product.id)+'/'+tier.id,{status:'ACTIVE'});
     await http('PATCH',categories+'/'+category.id,{status:'DISABLED'});
     await http('POST',tierPath(product.id),{code:'NO_NEW_TIER',name:'Unavailable'},409);
-    await http('POST',entitlements(a.clientId),grantInput(version.id,'blocked-category'),409);
+    await http('POST',entitlements(a.clientId),grantInput(version.id,'blocked-category'),503);
     await http('PATCH',categories+'/'+category.id,{status:'ACTIVE'});
     await http('POST',versions(plan.id)+'/'+version.id+'/retire',{});
-    await http('POST',entitlements(a.clientId),grantInput(version.id,'blocked-retired'),409);
+    await http('POST',entitlements(a.clientId),grantInput(version.id,'blocked-retired'),503);
     assert.equal((await http('GET',versions(plan.id)+'/'+version.id)).publication_status,'RETIRED');
     await http('POST',own+'/revoke',{reason:'Synthetic revocation'});
     const revoked=await http('GET',own);
     assert.equal(revoked.lifecycle_condition,'REVOKED');
     assert.equal(revoked.balance_units,null);
     assert.ok(revoked.revoked_at);
-    assert.equal((await http('POST',entitlements(a.clientId),grantInput(version.id,'parallel-synthetic-grant'))).status,'REVOKED');
+    await http('POST',entitlements(a.clientId),grantInput(version.id,'parallel-synthetic-grant'),503);
   });
 
-  await t.test('grant and publish roll back when their audit event cannot be written',async()=>{
+  await t.test('blocked grant stays inert and publication rolls back on audit failure',async()=>{
     version=await http('POST',versions(plan.id),publication(tier.id,model.id));
     await sql(`CREATE FUNCTION public.reject_subscription_test_audit() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN IF NEW.action IN ('ENTITLEMENT_GRANT','PLAN_VERSION_PUBLISH') THEN RAISE EXCEPTION 'Synthetic audit failure'; END IF; RETURN NEW; END; $$;
@@ -418,7 +407,7 @@ test('subscription catalog and pending grants on authenticated NestJS and restri
   });
 
   await t.test('owned Subscription can be preferred by both policy kinds while maintenance stays enforced',async()=>{
-    const pending=await http('POST',entitlements(a.clientId),grantInput(version.id,'subscription-policy'));
+    const pending=await historicalGrant(a.clientId,grantInput(version.id,'subscription-policy'));
     const policyPath=(client,key)=>'/admin/customers/'+client+'/api-keys/'+key+'/policy';
     const restricted={policyType:'RESTRICTED',preferredEntitlementId:pending.id,autoSwitch:false};
     const result=await http('PATCH',policyPath(a.clientId,a.id),restricted);
@@ -442,7 +431,7 @@ test('subscription catalog and pending grants on authenticated NestJS and restri
   });
 
   await t.test('database guards block cross-kind writes and normal roles cannot bypass the Subscription contract',async()=>{
-    const pending=await http('POST',entitlements(a.clientId),grantInput(version.id,'db-guard'));
+    const pending=await historicalGrant(a.clientId,grantInput(version.id,'db-guard'));
     const blocked=[
       ['UPDATE entitlements SET balance_units=1 WHERE id=$1',[pending.id]],
       ["UPDATE entitlements SET status='ACTIVE',activated_at=now(),starts_at=now(),expires_at=now()+interval '7 days' WHERE id=$1",[pending.id]],
@@ -479,17 +468,18 @@ test('subscription catalog and pending grants on authenticated NestJS and restri
     assert.deepEqual(await financial(),before);
   });
 
-  await t.test('Source assignment exclusivity and credential privacy remain active through Admin HTTP',async()=>{
+  await t.test('historical Source ownership and credential privacy survive blocked assignment and end',async()=>{
     const sourceDetail='/admin/sources/'+source;
     const data=await http('GET',sourceDetail);
     for(const field of ['credential','nonce','auth_tag','fingerprint','key_version']) assert.equal(field in data,false);
     const assignments='/admin/customers/'+a.clientId+'/sources';
     const wrong='/admin/customers/'+other.clientId+'/sources';
-    await http('POST',wrong,{sourceId:source},409);
+    await http('POST',wrong,{sourceId:source},503);
     const listing=await http('GET',assignments);
     const active=listing.data.find(row=>row.source_id===source && !row.ended_at);
-    await http('POST',assignments+'/'+active.id+'/end',{});
-    await http('POST',wrong,{sourceId:source},409);
+    await http('POST',assignments+'/'+active.id+'/end',{},503);
+    assert.equal((await sql('SELECT ended_at FROM source_assignments WHERE id=$1',[active.id])).rows[0].ended_at,null);
+    await http('POST',wrong,{sourceId:source},503);
     await assert.rejects(admin.query('SELECT credential FROM sources'),{code:'42501'});
     await assert.rejects(runtime.query('SELECT credential FROM sources'),{code:'42501'});
   });

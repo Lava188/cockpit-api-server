@@ -4,10 +4,10 @@ type TablePolicy=Record<string,Record<string,string[]|'*'>>;
 const adminPolicy: TablePolicy = {
   clients: {'SELECT':['id','name','active','created_at','updated_at'],'INSERT':'*','UPDATE':['name','active','updated_at']},
   api_keys: {'SELECT':['id','client_id','label','active','expires_at','revoked_at','created_at','policy_type','preferred_entitlement_id','auto_switch'],'INSERT':['id','client_id','key_hash','expires_at'],'UPDATE':['label','active','revoked_at','policy_type','preferred_entitlement_id','auto_switch']},
-  sources: {'SELECT':['id','name','provider','base_url','source_type','assignment_mode','supported_models','status','expires_at','created_at','updated_at'],'INSERT':'*','UPDATE':['status','updated_at']},
-  source_assignments: {'SELECT':'*','INSERT':'*','UPDATE':['ended_at','ended_by']},
+  sources: {'SELECT':['id','name','provider','base_url','source_type','assignment_mode','supported_models','status','expires_at','created_at','updated_at']},
+  source_assignments: {'SELECT':'*'},
   api_requests: {'SELECT':'*'},
-  schema_migrations: {},
+  schema_migrations: {'SELECT':['version']},
   admin_users: {'SELECT':['id','login','password_hash','display_name','role','active','created_at','updated_at','session_version']},
   admin_sessions: {'SELECT':'*','UPDATE':['revoked_at']},
   admin_audit_logs: {'SELECT':'*','INSERT':'*'},
@@ -38,6 +38,7 @@ const gatewayPolicy: TablePolicy = {
   request_billing: {'SELECT':['request_id','charged_units']},
 };
 const functions = [
+  ['public.source_disable(uuid)','admin',true],
   ['public.subscription_candidates(uuid,uuid,text)','gateway',true],
   ['public.subscription_interval_eligible(text,text,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz)',null,false],
   ['public.billing_complete_evidence(uuid,uuid)',null,true],
@@ -63,7 +64,7 @@ const functions = [
   ['public.subscription_create_tier(uuid,text,text,text,jsonb)','admin',true],
   ['public.subscription_create_plan(uuid,uuid,text,text,integer)','admin',true],
   ['public.subscription_publish_plan(uuid,uuid,integer,bigint,text,uuid[])','admin',true],
-  ['public.subscription_grant_pending(uuid,uuid,text,text,uuid)','admin',true],
+  ['public.subscription_grant_pending(uuid,uuid,text,text,uuid)',null,true],
   ['public.subscription_models_available(uuid,uuid)','admin',false],
   ['public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid)',null,true],
   ['public.issue_admin_session(uuid,uuid,text,timestamptz,text,bigint)','admin',true],
@@ -75,7 +76,7 @@ const functions = [
   ['public.catalog_number_ledger_entry()',null,false],
   ['public.catalog_eligible_sources(uuid,timestamptz,text[])','admin',false],
   ['public.catalog_covered_models(uuid,timestamptz,text[])','admin',false],
-  ['public.catalog_set_mapping(uuid,uuid,text,boolean,boolean,text[])','admin',true],
+  ['public.catalog_set_mapping(uuid,uuid,text,boolean,boolean,text[])',null,true],
   ['public.catalog_publish_plan(uuid,bigint,integer,bigint,text,uuid[],uuid[])',null,true],
   ['public.catalog_retire_version(uuid,uuid)','admin',true],
   ['public.catalog_audit(uuid,text,uuid,jsonb)',null,false],
@@ -92,13 +93,14 @@ export function validateAdminPrivileges(pool: Queryable) {
   return validatePrivileges(pool,'admin',adminPolicy);
 }
 export async function validateGatewayPrivileges(pool: Queryable) {
-  const migrations=await pool.query(`SELECT version FROM public.schema_migrations
-    WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql','013_subscription_gateway_foundation.sql')`);
-  if (migrations.rowCount!==3) throw new Error('Application privilege validation requires migrations 011, 012 and 013');
   await validatePrivileges(pool,'gateway',gatewayPolicy);
 }
 
 async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy) {
+  const migrations=await pool.query(`SELECT version FROM public.schema_migrations
+    WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
+      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql')`);
+  if (migrations.rowCount!==4) throw new Error('Application privilege validation requires migrations 011, 012, 013 and 014');
   const tables=Object.keys(adminPolicy);
   const flags=await pool.query(`
     SELECT r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls

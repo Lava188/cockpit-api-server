@@ -1,4 +1,4 @@
--- Apply as the database owner after migration 013, with old applications and workers stopped.
+-- Apply as the database owner after migration 014, with old applications and workers stopped.
 BEGIN;
 
 DO $migration$ BEGIN
@@ -8,6 +8,8 @@ DO $migration$ BEGIN
     THEN RAISE EXCEPTION 'Subscription commercial eligibility migration 012 required'; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='013_subscription_gateway_foundation.sql')
     THEN RAISE EXCEPTION 'Subscription Gateway foundation migration 013 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='014_legacy_fulfillment_deactivation.sql')
+    THEN RAISE EXCEPTION 'Legacy fulfillment deactivation migration 014 required'; END IF;
 END $migration$;
 
 DO $$
@@ -43,6 +45,7 @@ GRANT USAGE ON SCHEMA public TO source_admin;
 ALTER ROLE source_admin SET search_path=public;
 
 REVOKE ALL ON FUNCTION
+  public.source_disable(uuid),
   public.subscription_candidates(uuid,uuid,text),
   public.subscription_interval_eligible(text,text,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz),
   public.billing_complete_evidence(uuid,uuid),
@@ -97,11 +100,9 @@ GRANT SELECT(id,client_id,label,active,expires_at,revoked_at,created_at,policy_t
 GRANT INSERT(id,client_id,key_hash,expires_at) ON public.api_keys TO source_admin;
 GRANT UPDATE(label,active,revoked_at,policy_type,preferred_entitlement_id,auto_switch) ON public.api_keys TO source_admin;
 GRANT SELECT(id,name,provider,base_url,source_type,assignment_mode,supported_models,status,expires_at,created_at,updated_at) ON public.sources TO source_admin;
-GRANT INSERT ON public.sources TO source_admin;
-GRANT UPDATE(status,updated_at) ON public.sources TO source_admin;
 GRANT SELECT ON public.source_assignments TO source_admin;
-GRANT INSERT ON public.source_assignments TO source_admin;
-GRANT UPDATE(ended_at,ended_by) ON public.source_assignments TO source_admin;
+GRANT EXECUTE ON FUNCTION public.source_disable(uuid) TO source_admin;
+GRANT SELECT(version) ON public.schema_migrations TO source_admin;
 GRANT SELECT ON public.api_requests TO source_admin;
 GRANT SELECT(id,login,password_hash,display_name,role,active,created_at,updated_at,session_version) ON public.admin_users TO source_admin;
 GRANT SELECT ON public.admin_sessions TO source_admin;
@@ -133,12 +134,10 @@ GRANT EXECUTE ON FUNCTION public.subscription_create_product(uuid,text,text,text
 GRANT EXECUTE ON FUNCTION public.subscription_create_tier(uuid,text,text,text,jsonb) TO source_admin;
 GRANT EXECUTE ON FUNCTION public.subscription_create_plan(uuid,uuid,text,text,integer) TO source_admin;
 GRANT EXECUTE ON FUNCTION public.subscription_publish_plan(uuid,uuid,integer,bigint,text,uuid[]) TO source_admin;
-GRANT EXECUTE ON FUNCTION public.subscription_grant_pending(uuid,uuid,text,text,uuid) TO source_admin;
 GRANT EXECUTE ON FUNCTION public.subscription_models_available(uuid,uuid) TO source_admin;
 GRANT EXECUTE ON FUNCTION public.issue_admin_session(uuid,uuid,text,timestamptz,text,bigint) TO source_admin;
 GRANT EXECUTE ON FUNCTION public.catalog_eligible_sources(uuid,timestamptz,text[]) TO source_admin;
 GRANT EXECUTE ON FUNCTION public.catalog_covered_models(uuid,timestamptz,text[]) TO source_admin;
-GRANT EXECUTE ON FUNCTION public.catalog_set_mapping(uuid,uuid,text,boolean,boolean,text[]) TO source_admin;
 GRANT EXECUTE ON FUNCTION public.catalog_retire_version(uuid,uuid) TO source_admin;
 GRANT EXECUTE ON FUNCTION public.catalog_revoke(uuid,uuid,text,uuid) TO source_admin;
 
@@ -162,11 +161,8 @@ BEGIN
       ('api_keys','INSERT',ARRAY['id','client_id','key_hash','expires_at']::text[]),
       ('api_keys','UPDATE',ARRAY['label','active','revoked_at','policy_type','preferred_entitlement_id','auto_switch']::text[]),
       ('sources','SELECT',ARRAY['id','name','provider','base_url','source_type','assignment_mode','supported_models','status','expires_at','created_at','updated_at']::text[]),
-      ('sources','INSERT',NULL::text[]),
-      ('sources','UPDATE',ARRAY['status','updated_at']::text[]),
       ('source_assignments','SELECT',NULL::text[]),
-      ('source_assignments','INSERT',NULL::text[]),
-      ('source_assignments','UPDATE',ARRAY['ended_at','ended_by']::text[]),
+      ('schema_migrations','SELECT',ARRAY['version']::text[]),
       ('api_requests','SELECT',NULL::text[]),
       ('request_billing','SELECT',NULL::text[]),
       ('billing_evidence','SELECT',NULL::text[]),
@@ -214,6 +210,7 @@ BEGIN
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
       WHERE n.nspname='public' AND CASE WHEN c.relkind='S' THEN has_sequence_privilege('source_admin',c.oid,'SELECT,USAGE,UPDATE') ELSE false END)
     OR EXISTS(WITH expected(signature,allowed,definer) AS (VALUES
+      ('public.source_disable(uuid)',true,true),
       ('public.subscription_candidates(uuid,uuid,text)',false,true),
       ('public.subscription_interval_eligible(text,text,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz)',false,false),
       ('public.billing_complete_evidence(uuid,uuid)',false,true),
@@ -239,7 +236,7 @@ BEGIN
       ('public.subscription_create_tier(uuid,text,text,text,jsonb)',true,true),
       ('public.subscription_create_plan(uuid,uuid,text,text,integer)',true,true),
       ('public.subscription_publish_plan(uuid,uuid,integer,bigint,text,uuid[])',true,true),
-      ('public.subscription_grant_pending(uuid,uuid,text,text,uuid)',true,true),
+      ('public.subscription_grant_pending(uuid,uuid,text,text,uuid)',false,true),
       ('public.subscription_models_available(uuid,uuid)',true,false),
       ('public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid)',false,true),
       ('public.issue_admin_session(uuid,uuid,text,timestamptz,text,bigint)',true,true),
@@ -251,7 +248,7 @@ BEGIN
       ('public.catalog_number_ledger_entry()',false,false),
       ('public.catalog_eligible_sources(uuid,timestamptz,text[])',true,false),
       ('public.catalog_covered_models(uuid,timestamptz,text[])',true,false),
-      ('public.catalog_set_mapping(uuid,uuid,text,boolean,boolean,text[])',true,true),
+      ('public.catalog_set_mapping(uuid,uuid,text,boolean,boolean,text[])',false,true),
       ('public.catalog_publish_plan(uuid,bigint,integer,bigint,text,uuid[],uuid[])',false,true),
       ('public.catalog_retire_version(uuid,uuid)',true,true),
       ('public.catalog_audit(uuid,text,uuid,jsonb)',false,false),

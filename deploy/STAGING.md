@@ -1,5 +1,8 @@
 # Task 0.2.6.4 — Oracle ARM64 private staging
 
+> Historical deployment evidence. Current local checkpoint is Task 1.5.4A.1, migration 014 and both matching grants scripts. Legacy grant/import/assignment/mapping writes are disabled. Before any separately authorized deployment, stop/drain older instances, review and back up data, apply additive migrations as trusted owner, apply both grants scripts, verify effective privileges, then restart only the matching application version. See [current cutover contract](../docs/task-1.5.4a1-transition.md). No remote deployment or provider calls are authorized by this checkpoint.
+
+
 > Historical runbook. Live AI execution and financial recovery are unavailable in Task 1.5.3. The old live smoke commands and remote test aliases below apply to their original checkpoint. See the [current isolated local setup](../README.md#current-local-setup-powershell).
 
 This kit is prepared locally. No agent command in this checkpoint installs software,

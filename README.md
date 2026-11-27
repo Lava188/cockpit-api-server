@@ -2,7 +2,21 @@
 
 Standalone NestJS 12.5 / TypeScript service for Node.js 24. The existing `D:\cockpit-api-poc` is untouched. The provider adapter uses pinned native HTTP(S) connections and exact allowlisted base URLs; no provider-specific credentials belong in business modules.
 
-## Task 1.5.3 — Current Subscription Gateway foundation
+## Task 1.5.4A.1 — Current legacy deactivation checkpoint
+
+New commercial pending grants, Source import/assign/import-and-assign/replace/end and Source mapping writes are unavailable. All eight registered Admin mutation routes retain transport/session guards and return authenticated **503**, before business validation or database work. Services reject indirect calls too. The four consuming Source CLI commands exit nonzero with `Command unavailable` before stdin, configuration or connection processing; no flag can reopen them.
+
+Emergency Source disable remains supported through `public.source_disable(uuid)`, restricted to Source Admin. It takes coverage lock 725190133 then the Source row lock, updates only status and updated_at, and returns `{id}` through the existing HTTP/CLI service. Repeated disable succeeds without changing the timestamp; each successful authenticated HTTP call retains one transactional `source.disable` Audit. Audit failure rolls back containment. Unknown identity returns HTTP 404. Trusted CLI containment has no authenticated human Audit actor, as before.
+
+Admin sessions, Customer/Key controls, catalog metadata/publication/retirement, Entitlement reads/revocation, Source/assignment/mapping history and financial history reads remain available. No new purchase or activation pipeline exists. Public Gateway JSON/SSE and model discovery remain authenticated 503 with zero execution/provider calls. `current_version_id` is catalog availability; Source `available` is historical inventory metadata. Neither is commercial stock or permission to sell.
+
+Apply migrations through **014**, then both matching grants scripts, after stopping/draining older instances. Both startup validators, runtime preflight and retained Source CLI reject stale/excess privileges; Source Admin additionally needs only migration-version metadata SELECT. Owner credentials remain confined to trusted migration/bootstrap operations. Historical owner-only grant/mapping functions survive for fixtures and history; database ownership is outside the restricted application boundary and is not an application bypass.
+
+See [transition, regression classification and coordinated cutover](docs/task-1.5.4a1-transition.md). Approved R01–R13 and Task A design documents remain unchanged. Task B must introduce verified Source Identity/Compatibility before commercial inventory. No remote cutover or release is performed here.
+
+All older task sections below are checkpoint history. Their grant/import/assignment/mapping write examples are **not current supported operations**; use this section and the transition document for current authority.
+
+## Task 1.5.3 — Preserved technical foundation
 
 Public `POST /v1/responses` and `GET /v1/models` remain **503 after authentication**. No Subscription execution, dedicated Source allocation or activation is enabled. Legacy financial execution remains disabled.
 
@@ -17,11 +31,11 @@ Strict SSE now always serializes sanitized parsed JSON, including when duplicate
 
 No production DispatchAuthority exists. Task 1.5.4 must supply dedicated Entitlement-owned verified allowance/Source allocation, protected activation, atomic durable admission, single-use committed dispatch and non-financial persistence before transport can enter the application graph. TypeScript contracts alone do not authorize execution. Full native Agent/tool/state protocol compatibility and workload-limit review are Task 1.5.5.
 
-Apply migrations through **013** and both grants scripts in an isolated local database. Startup rejects stale checkpoints or excessive permissions. Gateway gains only EXECUTE on the read-only candidate function; no catalog table or Source credential reads. Migrations 001–012 are unchanged. Infrastructure rate/body/time/response/frame bounds remain in place; no new commercial quotas are added.
+Apply migrations through **014** and both grants scripts in an isolated local database. Startup rejects stale checkpoints or excessive permissions. Gateway gains only EXECUTE on the read-only candidate function; no catalog table or Source credential reads. Migrations 001–012 are unchanged. Infrastructure rate/body/time/response/frame bounds remain in place; no new commercial quotas are added.
 
 See [dependency audit](docs/subscription-gateway-dependency-audit.md), [future integration design](docs/subscription-gateway-integration.md) and [test classification](docs/subscription-gateway-test-inventory.md). Validation uses local PostgreSQL and synthetic loopback providers only.
 
-## Task 1.5.2 — Preserved Subscription catalog contract
+## Task 1.5.2 — Historical Subscription catalog checkpoint
 
 Admin can configure Category → Product → Service Tier → Plan → Plan Version. A new Product requires an active Category. A Plan fixes one Tier and one duration in exact seconds. Publishing snapshots the Tier name, code, description and requirements with the exact XTR integer price and explicit Model Rights. A new publication retires the previous current version atomically. Existing purchased terms and rights are immutable.
 
@@ -55,11 +69,11 @@ Version GET continues to expose published terms and Model Rights for historical 
 
 Gateway execution and discovery still return authenticated **503**. New Subscription grants create no Credit, API Key, Source allocation or execution rows. Owned pending Entitlements may be configured as preferred by Universal and Restricted keys. The API continues to report `live_gateway_policy_enforced: false`.
 
-Apply migrations through **013** and both current grants scripts for isolated local setup. Sales eligibility uses local catalog data. Provider capability verification, Source inventory and actual fulfillment are separate work. Dedicated Source allocation and compatibility verification need exact Product/Tier requirements, model mapping, Agent capabilities, remaining Source validity, upstream allowances/reset and independent allowance identity, Customer isolation, health/failure evidence, conversation continuity and commercial authorization.
+Apply migrations through **014** and both current grants scripts for isolated local setup. Sales eligibility uses local catalog data. Provider capability verification, Source inventory and actual fulfillment are separate work. Dedicated Source allocation and compatibility verification need exact Product/Tier requirements, model mapping, Agent capabilities, remaining Source validity, upstream allowances/reset and independent allowance identity, Customer isolation, health/failure evidence, conversation continuity and commercial authorization.
 
 ## Task 1.5.1 — Historical maintenance checkpoint
 
-> Historical record. Subscription-only publication and pending grants are now available through the Task 1.5.2 Admin contract above.
+> Historical record. Catalog publication remains supported; new pending grants are disabled by Task 1.5.4A.1.
 
 New AI execution and model discovery are temporarily unavailable. Valid TNS API keys receive a generic HTTP 503 from `POST /v1/responses` (JSON and SSE) and `GET /v1/models`. Authentication, per-Customer abuse limits and body-size bounds still apply. These requests create no new Usage, reservations or debits and send no upstream POST.
 
@@ -83,7 +97,7 @@ docker compose up -d postgres
 npm run migrate
 ```
 
-As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration **013**, apply both current grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
+As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration **014**, apply both current grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
 
 ```powershell
 Get-Content -Raw deploy/least-privilege.sql | docker compose exec -T postgres psql -U gateway -d gateway -v ON_ERROR_STOP=1
@@ -247,7 +261,7 @@ npm run mock:staging
 The standalone mock uses synthetic credentials. The current smoke checks liveness, key authentication, unavailable model discovery and the historical Usage read. It sends no execution request.
 
 
-## Task 1.1 manual source inventory
+## Task 1.1 — Historical Source import and assignment workflow
 
 > Historical milestone record. See current local setup above for the active migration and role requirements.
 
@@ -286,7 +300,7 @@ Final patch admission uses migration 003_request_admission.sql. Source selection
 
 ProviderService initializes encryption and connection policy once at application startup. Changing keys or allowlists requires application restart. Decrypted credentials remain request-local. DNS results are validated once and the connection lookup returns only that pinned address, with explicit family and autoSelectFamily disabled. Cancellation ends the wait for DNS and prevents a later connection, although an operating-system DNS lookup already in progress may finish in the background.
 
-## Task 1.2 — Admin Authentication & Management API
+## Task 1.2 — Historical Admin API checkpoint
 
 > Historical milestone record. See current local setup above for the active migration and startup checks.
 

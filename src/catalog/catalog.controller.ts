@@ -90,12 +90,12 @@ export class CatalogController {
 
   @Post('sources/:sourceId/model-mappings')
   createMapping(@Req() request: AdminRequest, @Param('sourceId') sourceId: string, @Body() body: unknown) {
-    return this.catalog.createMapping(request.admin.id, sourceId, body);
+    throw new ServiceUnavailableException();
   }
 
   @Patch('sources/:sourceId/model-mappings/:modelId')
   updateMapping(@Req() request: AdminRequest, @Param('sourceId') sourceId: string, @Param('modelId') modelId: string, @Body() body: unknown) {
-    return this.catalog.updateMapping(request.admin.id, sourceId, modelId, body);
+    throw new ServiceUnavailableException();
   }
 
   @Post('products/:productId/models/:modelId/tariffs')
@@ -148,7 +148,7 @@ export class CatalogController {
 
   @Post('customers/:customerId/entitlements')
   grant(@Req() request: AdminRequest, @Param('customerId') customerId: string, @Body() body: unknown) {
-    return this.entitlements.grant(request.admin.id, customerId, body);
+    throw new ServiceUnavailableException();
   }
 
   @Get('customers/:customerId/entitlements')

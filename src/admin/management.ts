@@ -1,6 +1,5 @@
-import { lockCoverage } from '../catalog/coverage.js';
 import { inventoryAvailability, inventoryState } from '../sources/inventory.js';
-import { Injectable, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { auditedMutation } from './mutation.js';
 import { AdminDatabase } from './database.js';
@@ -34,11 +33,7 @@ export class AdminManagement {
     if (active && !row.active) throw new ConflictException('Customer disabled');
     return row;
   }
-  private async assignment(c:PoolClient,customerId:string,id:string) {
-    const row=(await c.query('SELECT id FROM public.source_assignments WHERE id=$1 AND client_id=$2 AND ended_at IS NULL FOR UPDATE',[v.uuid(id),v.uuid(customerId)])).rows[0];
-    if (!row) throw new NotFoundException();
-    return row;
-  }
+
   private async mutate<T>(adminId:string,action:string,targetType:string,run:(c:PoolClient)=>Promise<{id:string;result:T;metadata?:v.Input}>) {
     try {
       return await auditedMutation(this.db,adminId,action,targetType,run);
@@ -96,13 +91,9 @@ export class AdminManagement {
   }
   approvedEndpoints() { return {data:this.policy.approvedEndpoints()}; }
   importSource(admin:string,body:unknown) {
-    const input=v.source(body);this.approve(input.baseUrl);
-    return this.mutate(admin,'source.import','source',async c=>{
-      const source=await this.sourceAdmin().importSource(input,input.apiKey,c);
-      return {id:source.id,result:source};
-    });
+    throw new ServiceUnavailableException();
   }
-  private approve(base:string) { try { this.policy.approve(base); } catch { throw new BadRequestException(); } }
+
   async listSources(query:unknown) {
     const q=v.object(query,['name','provider','sourceType','model','status','assigned','available','limit','offset']);const f=new Filters();
     f.values.push(this.policy.approvedBaseUrls());
@@ -132,35 +123,16 @@ export class AdminManagement {
       FROM public.source_assignments a JOIN public.sources s ON s.id=a.source_id`,f,q,'a');
   }
   assign(admin:string,id:string,body:unknown) {
-    v.uuid(id);const b=v.object(body,['sourceId','priority']);const sourceId=v.uuid(b.sourceId),priority=v.priority(b.priority);
-    return this.mutate(admin,'source.assign','assignment',async c=>{
-      await this.customer(c,id,true);const result=await this.sourceAdmin().assign(id,sourceId,priority,`admin:${admin}`,c);
-      return {id:result.id,result,metadata:{customerId:id,sourceId,priority}};
-    });
+    throw new ServiceUnavailableException();
   }
   importAndAssign(admin:string,id:string,body:unknown) {
-    v.uuid(id);const input=v.source(body,true);this.approve(input.baseUrl);
-    return this.mutate(admin,'source.import_and_assign','assignment',async c=>{
-      await this.customer(c,id,true);
-      const source=await this.sourceAdmin().importSource(input,input.apiKey,c);
-      const result=await this.sourceAdmin().assign(id,source.id,input.priority,`admin:${admin}`,c);
-      return {id:result.id,result:{sourceId:source.id,assignmentId:result.id},metadata:{customerId:id,sourceId:source.id}};
-    });
+    throw new ServiceUnavailableException();
   }
   replace(admin:string,id:string,assignmentId:string,body:unknown) {
-    v.uuid(id);v.uuid(assignmentId);const b=v.object(body,['sourceId','priority']);const sourceId=v.uuid(b.sourceId),priority=v.priority(b.priority);
-    return this.mutate(admin,'source.replace','assignment',async c=>{
-      await lockCoverage(c);await this.customer(c,id,true);await this.assignment(c,id,assignmentId);
-      const result=await this.sourceAdmin().replace(assignmentId,sourceId,priority,`admin:${admin}`,c);
-      return {id:result.id,result,metadata:{customerId:id,sourceId,previousAssignmentId:assignmentId}};
-    });
+    throw new ServiceUnavailableException();
   }
   end(admin:string,id:string,assignmentId:string,body:unknown) {
-    v.uuid(id);v.uuid(assignmentId);v.object(body ?? {},[]);
-    return this.mutate(admin,'source.end','assignment',async c=>{
-      await lockCoverage(c);await this.assignment(c,id,assignmentId);const result=await this.sourceAdmin().end(assignmentId,`admin:${admin}`,c);
-      return {id:assignmentId,result,metadata:{customerId:id}};
-    });
+    throw new ServiceUnavailableException();
   }
   private model(value:unknown) { const model=v.text(value);if(!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(model))return v.invalid();return model; }
   async usage(query:unknown,customerId?:string) {

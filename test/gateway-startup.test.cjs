@@ -109,11 +109,44 @@ test('real NestJS startup enforces Gateway ACLs with or without the Admin pool',
       finally { await db.pool.query('REVOKE EXECUTE ON FUNCTION public.subscription_candidates(uuid,uuid,text) FROM PUBLIC'); }
       assert.match((await start()).stdout,/READY/);
     });
+    await t.test('014 startup rejects stale mutation ACLs, missing disable authority and missing checkpoint',async()=>{
+      const sourceAdmin={ADMIN_DATABASE_URL:adminUrl.href};
+      const violations=[
+        ['GRANT EXECUTE ON FUNCTION public.subscription_grant_pending(uuid,uuid,text,text,uuid) TO source_admin','REVOKE ALL ON FUNCTION public.subscription_grant_pending(uuid,uuid,text,text,uuid) FROM source_admin',sourceAdmin],
+        ['GRANT EXECUTE ON FUNCTION public.catalog_set_mapping(uuid,uuid,text,boolean,boolean,text[]) TO source_admin','REVOKE ALL ON FUNCTION public.catalog_set_mapping(uuid,uuid,text,boolean,boolean,text[]) FROM source_admin',sourceAdmin],
+        ['GRANT INSERT ON sources TO source_admin','REVOKE INSERT ON sources FROM source_admin',sourceAdmin],
+        ['GRANT INSERT ON source_assignments TO source_admin','REVOKE INSERT ON source_assignments FROM source_admin',sourceAdmin],
+        ['GRANT UPDATE(status,updated_at) ON sources TO source_admin','REVOKE UPDATE(status,updated_at) ON sources FROM source_admin',sourceAdmin],
+        ['GRANT UPDATE(ended_at,ended_by) ON source_assignments TO source_admin','REVOKE UPDATE(ended_at,ended_by) ON source_assignments FROM source_admin',sourceAdmin],
+        ['GRANT INSERT ON sources TO gateway_runtime','REVOKE INSERT ON sources FROM gateway_runtime',{}],
+        ['GRANT UPDATE(status) ON sources TO PUBLIC','REVOKE UPDATE(status) ON sources FROM PUBLIC',{}],
+        ['GRANT EXECUTE ON FUNCTION public.source_disable(uuid) TO PUBLIC','REVOKE EXECUTE ON FUNCTION public.source_disable(uuid) FROM PUBLIC',{}],
+        ['GRANT EXECUTE ON FUNCTION public.source_disable(uuid) TO gateway_runtime','REVOKE EXECUTE ON FUNCTION public.source_disable(uuid) FROM gateway_runtime',{}],
+        ['REVOKE EXECUTE ON FUNCTION public.source_disable(uuid) FROM source_admin','GRANT EXECUTE ON FUNCTION public.source_disable(uuid) TO source_admin',sourceAdmin],
+        ["ALTER FUNCTION public.source_disable(uuid) SET search_path=public",'ALTER FUNCTION public.source_disable(uuid) SET search_path=pg_catalog,pg_temp',{}],
+        ['ALTER FUNCTION public.source_disable(uuid) SECURITY INVOKER','ALTER FUNCTION public.source_disable(uuid) SECURITY DEFINER',{}]
+      ];
+      for(const [change,restore,environment] of violations) {
+        await db.pool.query(change);
+        try {await denied(environment,/Database initialization failed|Application database role must be restricted/);}
+        finally {await db.pool.query(restore);}
+      }
+      await db.pool.query("UPDATE schema_migrations SET version='fixture-withheld' WHERE version='014_legacy_fulfillment_deactivation.sql'");
+      try {
+        await denied();
+        await denied(sourceAdmin,/Database initialization failed|requires migrations/);
+        // Admin validation independently checks the checkpoint, not only Gateway startup.
+        const {Pool}=require('pg');const p=new Pool({connectionString:adminUrl.href});
+        try {const {validateAdminPrivileges}=await import('../dist/admin/privileges.js');await assert.rejects(validateAdminPrivileges(p),/requires migrations/);}
+        finally {await p.end();}
+      } finally {await db.pool.query("UPDATE schema_migrations SET version='014_legacy_fulfillment_deactivation.sql' WHERE version='fixture-withheld'");}
+      assert.match((await start(sourceAdmin)).stdout,/READY/);
+    });
     await t.test('Admin startup rejects grant option and PUBLIC leakage on new Subscription objects',async()=>{
       const signature='public.subscription_grant_pending(uuid,uuid,text,text,uuid)';
       await db.pool.query('GRANT EXECUTE ON FUNCTION '+signature+' TO source_admin WITH GRANT OPTION');
       try { await denied({ADMIN_DATABASE_URL:adminUrl.href},/function privileges mismatch/); }
-      finally { await db.pool.query('REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION '+signature+' FROM source_admin'); }
+      finally { await db.pool.query('REVOKE ALL ON FUNCTION '+signature+' FROM source_admin'); }
       await db.pool.query('GRANT SELECT(requirements) ON service_tiers TO PUBLIC');
       try { await denied({ADMIN_DATABASE_URL:adminUrl.href}); }
       finally { await db.pool.query('REVOKE SELECT(requirements) ON service_tiers FROM PUBLIC'); }

@@ -2208,3 +2208,174 @@ Không có checkpoint blocker: accepted baseline đã xác minh. Implementation/
 `Shop_TNS_Task_1.5.4A_Business_Blueprint_Audit_Review.zip` được tạo **ngoài repository**, tại `/home/vietdh/RD_Code/Shop_TNS_Task_1.5.4A_Business_Blueprint_Audit_Review.zip`. Bao gồm năm docs/IMPLEMENTATION, unchanged source/security/SQL/grants/validator/test context, documentation-only complete.diff trên committed Task 1.5.3, sanitized baseline output, Git identity/checkpoint, migration SHA-256 và file manifest. Integrity/manifest/diff application/protected-file equality được xác minh; final SHA-256/member count báo riêng ở bàn giao để tránh self-reference.
 
 Archive không chứa real secrets/env secrets, customer data/dumps, node_modules/.git hoặc dist/build artifacts. Dừng tại A sau tài liệu và review evidence, chờ independent review và Project Owner approval trước implementation.
+
+# Task 1.5.4A.1 — Legacy Fulfillment Deactivation
+
+## 1. Checkpoint, authority và baseline
+
+HEAD thật giữ nguyên `02089585db644d8a0fc064cf430e9531f636afe6`, subject “Subscription Fulfillment Blueprint and Dependency Audit”; parent `c934c4246284fd590a1133162cb7a231829eb3fe`, “Subscription Gateway Foundation”. Task A diff đúng sáu tài liệu, working tree ban đầu sạch, không staged/unstaged/untracked. ZIP Task A SHA-256 `232a4f0e3eb58cdc6f9daff66d8475d083c6e1fbaa6e36ffa1a5ce40cbb8cb15`, CRC và 154 manifest entries hợp lệ; năm approved docs/IMPLEMENTATION khớp byte. Toàn bộ 136 application/config/test/protected files của application checkpoint và 001–013 được đối chiếu, gồm hai env examples ngoài archive.
+
+Baseline snapshot riêng ngoài repo: `/tmp/shop-tns-154a1-z0ouzw6_/baseline`, git archive của committed Task A, chỉ symlink node_modules; không copy env secrets, PostgreSQL/dist riêng. Original npm test exit 0, 165/165 (156 lá/9 cha), duration 226543.985093 ms. Node v24.22.0, npm 11.19.1, PostgreSQL 18.6, TypeScript 7.0.2; Ubuntu 24.04.1 LTS x86_64, Linux 7.0.0-44-generic. Không chữa baseline hoặc dùng dữ liệu/provider thật.
+
+Approved R01–R13 giữ nguyên toàn bộ; năm approved Task A documents không đổi. A.1 chỉ đóng legacy mutation conflicts D01/D05/D06. Không tạo pipeline Source Identity→Inventory→Reservation→Payment→Allocation→ACTIVE→Restricted Key. Không dùng manual complimentary grant thay thế.
+
+## 2. HTTP, services và CLI bị vô hiệu hóa
+
+Tám route vẫn đăng ký và giữ AdminTransportGuard/AdminGuard, valid Admin nhận 503 trước business DTO/transaction:
+
+- POST `/admin/customers/:customerId/entitlements`.
+- POST `/admin/sources`.
+- POST `/admin/customers/:customerId/sources`.
+- POST `/admin/customers/:customerId/sources/import-and-assign`.
+- POST `/admin/customers/:customerId/sources/:assignmentId/replace`.
+- POST `/admin/customers/:customerId/sources/:assignmentId/end`.
+- POST `/admin/sources/:sourceId/model-mappings`.
+- PATCH `/admin/sources/:sourceId/model-mappings/:modelId`.
+
+EntitlementManagement.grant, AdminManagement importSource/assign/importAndAssign/replace/end, SourceAdminService importSource/assign/replace/end, CatalogManagement createMapping/updateMapping và private mapping đều reject trực tiếp, không encrypt/validate endpoint/tạo transaction/Audit. Các helper FOR UPDATE obsolete bị loại khỏi live consumers, không phục hồi quyền UPDATE để giữ chúng chạy. Route/service cũ không có flag để mở lại.
+
+source-import/source-assign/source-replace/source-end báo generic “Command unavailable”, exit 1 trước đọc stdin/config/pool/query. Test giữ stdin mở và đặt TCP connection trap xác nhận không chờ credential hoặc connect. billing-recover vẫn bị khóa. source-list/source-assignments/source-disable giữ, nhưng phải có SOURCE_ADMIN_DATABASE_URL restricted và validateAdminPrivileges đủ 014; thiếu URL, owner hoặc Gateway URL đều reject, không fallback. Trusted migrate/admin-bootstrap/bootstrap/revoke giữ scope cũ, không có general SQL mutation CLI mới.
+
+## 3. SQL authority, migration 014 và disable contract
+
+Migration mới duy nhất `014_legacy_fulfillment_deactivation.sql`: revoke EXECUTE subscription_grant_pending(uuid,uuid,text,text,uuid) và catalog_set_mapping(uuid,uuid,text,boolean,boolean,text[]) từ hai app roles/PUBLIC; revoke table/column writes Sources/Assignments, cả REFERENCES/TRIGGER/MAINTAIN và các quyền ghi khác. Khi role chưa tồn tại lúc clean migrate thì bỏ qua role đó, hai provisioning scripts áp authority sau tạo role. Không DML/backfill business records, không đổi constraints pending-only hoặc timestamp semantics. Runner/checksum enforcement 001–013 giữ nguyên.
+
+`public.source_disable(uuid) RETURNS uuid` là new Source mutation authority duy nhất. SECURITY DEFINER của trusted schema/migration owner; fixed search_path=pg_catalog,pg_temp, fully qualified tables; PUBLIC/Gateway denied, Source Admin EXECUTE không grant option. Hàm lấy advisory xact lock 725190133 rồi Source FOR UPDATE; chỉ set DISABLED và updated_at. Source assigned/expired/INVALID vẫn disable được. Lặp disable thành công no-op, giữ timestamp lần disable đầu. Unknown Source P0002→HTTP 404 an toàn. Không trả credential/fingerprint, không đổi expiry/models/mapping/assignment/ownership hoặc dữ liệu tài chính.
+
+HTTP vẫn trả `{id}`/201 qua transaction cũ và đúng một source.disable Audit mỗi request thành công. SQL function không ghi Audit trùng; Audit INSERT fault làm rollback cả Source state. CLI containment trusted giữ phân biệt cũ: không có authenticated human actor nên không tự tạo Admin HTTP Audit. Concurrent HTTP disables dùng real PostgreSQL advisory barrier, trước release không state/Audit thay đổi, sau release state nhất quán.
+
+Hai grants scripts repeatable đồng bộ validator table/column/function matrices, definer/owner/path/PUBLIC/grant-option và elevation/membership/schema/database/sequence checks. Source Admin chỉ thêm SELECT(schema_migrations.version) tối thiểu để kiểm độc lập 011–014; không đọc checksum hoặc ghi migration. Gateway không có quyền mới. AdminDatabase, DatabaseService, CLI và runtime preflight dùng cùng validator. Existing runtime scripts gọi validator chung nên không tạo allowlist thứ hai. Actual Nest startup fail khi restore old grants, direct INSERT, column UPDATE, PUBLIC leak, thiếu disable EXECUTE/migration 014 hoặc sai definer/path; đúng grants start lại được.
+
+Historical owner-only grant/mapping definitions vẫn giữ cho trusted historical fixtures, không phải application bypass. Trusted database owner nằm ngoài boundary restricted application; không cấp owner URL cho HTTP/Source CLI.
+
+## 4. Các chức năng giữ lại và historical preservation
+
+Giữ login/logout/session revocation, Customer create/read/update/disable, Key issue/list/policy/revoke, Category/Product/Tier/Plan quản trị, publication/retirement/immutable rights, Entitlement list/detail/revoke, Source list/detail/approved endpoints, assignment/mapping history, Ledger/Usage/reconciliation/Audit reads. current_version_id chỉ availability catalog; Source available chỉ historical inventory metadata, không stock thương mại/quyền bán. Không checkout endpoint mới.
+
+Populated 013→014 test seed Customer/Key preference, Subscription pending/revoked, Legacy Credit, PUBLISHED/RETIRED versions, synthetic encrypted Sources, current/ended assignments, mappings, SETTLED/unresolved/HELD financial history, ledger/evidence/resolution/Usage/Audit. Chụp mọi public table trước/sau; mọi business row nguyên vẹn, 001–013 checksum/applied_at ledger nguyên vẹn. migrate lặp và cả hai grants scripts lặp giữ dữ liệu; apply accepted 013 grants trước upgrade, kể cả stale PUBLIC column grants, rồi verify restricted matrix sau cutover. Disable/revoke tường minh được kiểm riêng, không nhầm với bảo toàn lúc migration.
+
+Normal Gateway JSON/SSE/models vẫn auth→503, activation/Credit/tariff/resolution vẫn khóa. Zero normal upstream POST và new execution/financial writes. Không register DispatchAuthority, ExecutionMonitoring, BillingService/recovery/legacy forwarding. Transport/protocol/sanitizer/F01–F02 giữ nguyên byte; không thêm quota thương mại.
+
+## 5. Regression classification và kết quả thực chạy
+
+Chi tiết assertion-level KEEP/HISTORICAL/TRANSITION trong `docs/task-1.5.4a1-transition.md`; review JSON liệt kê đủ 165 baseline entries, source file, parent/leaf và successor. Không xóa/skip/bỏ chọn file cũ. Các HTTP grant/replay/assign/end success là historical tại committed Task A; successor mới kiểm unavailable/no mutation. Mixed subscription-catalog vẫn chạy toàn bộ metadata/publication/rights/ownership/policy/session/financial guards; historical pending và SQL grant concurrency dùng owner-only fixtures, không disable constraints hoặc trả grant cho app. Publication Audit rollback giữ, thêm Source disable Audit rollback. Test helper chỉ dựng history bằng owner synthetic SQL/encryption, không gọi service đã khóa. Original tests/runner được kèm archive và tái dựng từ checkpoint.
+
+subscription-migration và subscription-authorization giữ populated-upgrade assertions, cập nhật tổng migration 13→14. maintenance đổi legacy grant 409→503. gateway-startup giữ mọi test cũ, cleanup forbidden grant-option bằng revoke toàn EXECUTE, thêm 014 stale ACL checks. 15 earlier mixed files + billing-migration giữ historical classification cũ, không đưa file mới fail vào đó. Hai transition files mới được runner chọn cho cả full và integration.
+
+| Lệnh / nhóm thực chạy | Exit | Tổng/pass | Lá | Cha | Fail / cancel / skip / todo |
+| --- | --- | --- | --- | --- | --- |
+| npm test — isolated Task A | 0 | 165 | 156 | 9 | 0 / 0 / 0 / 0 |
+| npm test — current | 0 | 178 | 168 | 10 | 0 / 0 / 0 / 0 |
+| npm run test:integration | 0 | 117 | 109 | 8 | 0 / 0 / 0 / 0 |
+| Focused deactivation + populated upgrade | 0 | 12 | 11 | 1 | 0 / 0 / 0 / 0 |
+| Focused real Nest startup/privileges | 0 | 20 | 19 | 1 | 0 / 0 / 0 / 0 |
+| Focused catalog + migration + authorization | 0 | 43 | 40 | 3 | 0 / 0 / 0 / 0 |
+| Focused transport/SSE/protocol/security | 0 | 78 | 74 | 4 | 0 / 0 / 0 / 0 |
+| npm run build | 0 | Build PASS | — | — | — |
+| npm run check:secrets | 0 | Repository PASS | — | — | — |
+| git diff --check + new-file whitespace harness | 0 | PASS | — | — | — |
+
+Focused commands đầy đủ và logs có trong review/validation-summary.json và review/logs. Full suite 18 files; integration 9 transition files. PostgreSQL tests thật disposable local roles; synthetic relational positive candidates không chứng minh production ACTIVE/dispatch. Các ca business B–G P01–P36 chưa triển khai không được báo pass.
+
+Hai lỗi test trong các lượt đầu được ghi nguyên log: JSON null bị Express parser từ chối 400 trước handler (sửa case thành valid object sai DTO để test 503, không nới parser); authorization upgrade còn expect 13 và error matcher 013 (sửa count 14, checkpoint message liệt kê tường minh 011/012/013/014). Initial catalog exit 1 (13/15 pass, 1 leaf fail kéo parent fail); initial integration exit 1 (113/114 pass, 3 children chưa đến vì parent assertion). Không xóa/skip test lỗi; focused/full/integration cuối đều đạt.
+
+## 6. Migration checksums và protected files
+
+001–013 so byte với HEAD/application checkpoint và accepted Task A manifest; mọi hash trùng. 014 mới:
+
+| Migration | SHA-256 | Kết quả |
+| --- | --- | --- |
+| 001_initial.sql | `b0e2fa94cc09122012c79ff05d07408b36bd5d1406ce6e37f5a4a808a8483ee2` | Khớp HEAD và accepted archive |
+| 002_sources.sql | `76f1a37b96f175443b2de0e8b26a01de3dd03bcaa26fb392141bdd78bc19c463` | Khớp HEAD và accepted archive |
+| 003_request_admission.sql | `bb96f1fe47b13333687696e9190a079b99298a2646918fcb3ed138131069a02a` | Khớp HEAD và accepted archive |
+| 004_admin_management.sql | `139ef9b185cf91839459bfa300aabd4decefe0f47a63ddf9b9ecd43007c3967e` | Khớp HEAD và accepted archive |
+| 005_admin_session_safety.sql | `cb50076008f1e6f783a80e754a94a756f3061c0cf142045fd1a75472928274c3` | Khớp HEAD và accepted archive |
+| 006_product_catalog_credit_engine.sql | `4645fdaced0e74d48c310682fbb1ae0e790967134d46e1adb18c9f04eec18500` | Khớp HEAD và accepted archive |
+| 007_financial_integrity_source_policy.sql | `9b3b4a26de19a4e13a292e4d9d51203d0d4b75fde61738bfa095bbc9ab59ccc7` | Khớp HEAD và accepted archive |
+| 008_gateway_billing_integration.sql | `e34913c87f8e28b905c61c2a73af10db2fdde8294201bdc3735df065b8225fa8` | Khớp HEAD và accepted archive |
+| 009_gateway_billing_review_corrections.sql | `fdf4154dc6a7e885f6e405a3db6f960fcae9b8d435a1f276ba0da11cf44b266d` | Khớp HEAD và accepted archive |
+| 010_billing_evidence_readiness.sql | `a891ede6c2ff6bbb6a656945a0462a1fa58bf85a724e4beb5c4662760424edcf` | Khớp HEAD và accepted archive |
+| 011_subscription_catalog.sql | `dabeae13ece7756417b0558d162554c764eb7f4683f606bcb95b33b0e39cab61` | Khớp HEAD và accepted archive |
+| 012_subscription_commercial_eligibility.sql | `8063142b8e5b6f2e2251f60d43ed7022838739c4024f5e3e5a1d341393444376` | Khớp HEAD và accepted archive |
+| 013_subscription_gateway_foundation.sql | `5c8e9c14502d68623f8ffb9fa185597859d2c2978928671b0e45d82602172c24` | Khớp HEAD và accepted archive |
+| 014_legacy_fulfillment_deactivation.sql | `a52fb109048722031bfe3eda81ba60968828e6d96e77243a850e248f2cf49a04` | Mới, additive |
+
+121 tracked files ngoài intended diff giữ nguyên SHA-256, gồm năm approved docs, hai env examples, runtime config/package/lock, migration runner, transports/protocol và toàn bộ 001–013. Không sửa env secrets. Phần lịch sử IMPLEMENTATION trước heading này giữ nguyên byte prefix. Không staged/commit/push/deploy, HEAD vẫn Task A. Metadata protected-file list đầy đủ và before/after migration manifests nằm trong archive.
+
+## 7. Acceptance Criteria AC01–AC28 — tự kiểm tra
+
+| AC | Bằng chứng |
+| --- | --- |
+| AC01 | Exact HEAD/parent/subjects + Task A docs-only archive byte comparison |
+| AC02 | Original snapshot npm test 165/165, 156 lá/9 cha |
+| AC03 | Approved R01–R13/docs giữ nguyên |
+| AC04 | Grant HTTP/service 503, denied replay, no mutation |
+| AC05 | Năm Source routes và mọi consuming service bị khóa |
+| AC06 | Hai mapping routes + indirect helpers khóa |
+| AC07 | Bốn consuming CLI trước stdin/pool, connection trap |
+| AC08 | Grant/mapping EXECUTE denied both roles/PUBLIC |
+| AC09 | Source/Assignment table + column writes denied |
+| AC10 | source_disable narrow signature/owner/definer/path/ACL |
+| AC11 | Actual HTTP Audit fault rollback |
+| AC12 | Assigned/expired containment, Customer/Key/revoke còn hoạt động |
+| AC13 | Historical reads/Customer scope/confidentiality tests |
+| AC14 | Historical pending/Source/assignment/mapping snapshot equality |
+| AC15 | Populated financial/ledger/evidence/resolution/Usage equality |
+| AC16 | 001–013 byte/hash preservation |
+| AC17 | Clean 014, populated 013→014, repeat migrate |
+| AC18 | Repeat both grants + common effective validator/CLI/preflight |
+| AC19 | Actual startup restored/stale grants/missing state fail closed |
+| AC20 | Admin/Customer auth/session/rate/transport guards retained |
+| AC21 | Actual restricted SQL financial/unbilled denial |
+| AC22 | Actual JSON/SSE/discovery auth 503, zero POST/records |
+| AC23 | 78/78 focused transport/security/protocol, unchanged F01/F02 bytes |
+| AC24 | No ACTIVE/fulfillment/schema business authority added |
+| AC25 | 165-entry file-attributed classification, mixed assertions retained |
+| AC26 | Build/full/integration/focused/secrets/whitespace final PASS |
+| AC27 | Current README/deployment/transition docs + appended report |
+| AC28 | Complete patch, baseline/current source, logs, manifests; ZIP and forward/reverse application verification |
+
+Đây là kết quả implementation và tự kiểm tra local, không tuyên bố independent Technical Reviewer acceptance.
+
+## 8. Changed-file inventory
+
+Tổng 27 tệp: 21 modified, 6 new, 0 deleted. Modified:
+
+- `IMPLEMENTATION.md`
+- `README.md`
+- `deploy/READINESS.md`
+- `deploy/STAGING.md`
+- `deploy/least-privilege.sql`
+- `deploy/source-admin-privileges.sql`
+- `scripts/test-maintenance.cjs`
+- `src/admin/admin.module.ts`
+- `src/admin/management.ts`
+- `src/admin/privileges.ts`
+- `src/catalog/catalog.controller.ts`
+- `src/catalog/catalog.ts`
+- `src/catalog/entitlements.ts`
+- `src/cli.ts`
+- `src/sources/sources.module.ts`
+- `test/gateway-startup.test.cjs`
+- `test/helpers.cjs`
+- `test/maintenance.test.cjs`
+- `test/subscription-authorization.test.cjs`
+- `test/subscription-catalog.test.cjs`
+- `test/subscription-migration.test.cjs`
+
+Tệp mới:
+
+- `docs/task-1.5.4a1-transition.md`
+- `migrations/014_legacy_fulfillment_deactivation.sql`
+- `test/fixtures/013-application-privileges.sql`
+- `test/historical-source-fixture.cjs`
+- `test/legacy-fulfillment-deactivation.test.cjs`
+- `test/legacy-fulfillment-upgrade.test.cjs`
+
+## 9. Review archive và giới hạn
+
+Archive ngoài repository: `/home/vietdh/RD_Code/Shop_TNS_Task_1.5.4A.1_Legacy_Fulfillment_Deactivation_Review.zip`. Bao gồm source/context hiện tại, 001–014, hai grants/validators/startup/CLI, tests/runner/013 role fixtures, original accepted checkpoint tests, approved docs/README/report, complete diff trên Task A, checkpoint, migration/protected-file manifests, dependency correction matrix, detailed baseline/current inventories và sanitized baseline/final/initial-correction logs. Forward application tái dựng đúng current files; reverse application khôi phục accepted checkpoint bytes. ZIP CRC, mọi manifest size/hash và archive secret scan được kiểm ngoài archive; final SHA-256/exact count báo ở bàn giao để tránh self-reference.
+
+README và deploy docs ghi cutover tương lai: stop/drain old instances → review/backup → owner additive migrate → cả hai grants → verify effective ACL → matching version restart. Không thực hiện remote cutover trong task này. Chỉ PostgreSQL disposable và mock loopback local; không Neon/staging/production, real payment/AI, commit/push/deploy. Source Identity/Compatibility thuộc Task B; inventory/payment/fulfillment/admission/Usage/native Agent/health còn hoãn. Trusted owner luôn có quyền ngoài app boundary; không hứa chặn malicious owner. Không vận hành import hoặc commercial grant tạm bằng owner.
+
+Dừng A.1 tại local validation, tài liệu và verified review archive. Chờ Independent Technical Reviewer acceptance và Project Owner approval trước commit hoặc Task B.

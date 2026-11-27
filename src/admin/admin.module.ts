@@ -2,7 +2,7 @@ import { BillingController, BillingManagement } from '../billing/admin.js';
 import { CatalogController } from '../catalog/catalog.controller.js';
 import { CatalogManagement } from '../catalog/catalog.js';
 import { EntitlementManagement } from '../catalog/entitlements.js';
-import { Body, Controller, Get, Module, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Module, Param, Patch, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
 import { ApiKeysModule } from '../api-keys/api-keys.module.js';
 import { ClientsModule } from '../clients/clients.module.js';
 import { ProviderModule } from '../provider/provider.module.js';
@@ -20,16 +20,16 @@ export class AdminController {
   @Post('customers/:customerId/api-keys') issue(@Req() r:AdminRequest,@Param('customerId') id:string,@Body() b:unknown) { return this.service.issueKey(r.admin.id,id,b); }
   @Get('customers/:customerId/api-keys') keys(@Param('customerId') id:string,@Query() q:unknown) { return this.service.listKeys(id,q); }
   @Post('customers/:customerId/api-keys/:apiKeyId/revoke') revoke(@Req() r:AdminRequest,@Param('customerId') id:string,@Param('apiKeyId') key:string,@Body() b:unknown) { return this.service.revokeKey(r.admin.id,id,key,b); }
-  @Post('sources') import(@Req() r:AdminRequest,@Body() b:unknown) { return this.service.importSource(r.admin.id,b); }
+  @Post('sources') import(@Req() r:AdminRequest,@Body() b:unknown) { throw new ServiceUnavailableException(); }
   @Get('sources') sources(@Query() q:unknown) { return this.service.listSources(q); }
   @Get('sources/approved-endpoints') endpoints() { return this.service.approvedEndpoints(); }
   @Get('sources/:sourceId') source(@Param('sourceId') id:string) { return this.service.getSource(id); }
   @Post('sources/:sourceId/disable') disable(@Req() r:AdminRequest,@Param('sourceId') id:string,@Body() b:unknown) { return this.service.disableSource(r.admin.id,id,b); }
   @Get('customers/:customerId/sources') assignments(@Param('customerId') id:string,@Query() q:unknown) { return this.service.assignments(id,q); }
-  @Post('customers/:customerId/sources') assign(@Req() r:AdminRequest,@Param('customerId') id:string,@Body() b:unknown) { return this.service.assign(r.admin.id,id,b); }
-  @Post('customers/:customerId/sources/import-and-assign') direct(@Req() r:AdminRequest,@Param('customerId') id:string,@Body() b:unknown) { return this.service.importAndAssign(r.admin.id,id,b); }
-  @Post('customers/:customerId/sources/:assignmentId/replace') replace(@Req() r:AdminRequest,@Param('customerId') id:string,@Param('assignmentId') a:string,@Body() b:unknown) { return this.service.replace(r.admin.id,id,a,b); }
-  @Post('customers/:customerId/sources/:assignmentId/end') end(@Req() r:AdminRequest,@Param('customerId') id:string,@Param('assignmentId') a:string,@Body() b:unknown) { return this.service.end(r.admin.id,id,a,b); }
+  @Post('customers/:customerId/sources') assign(@Req() r:AdminRequest,@Param('customerId') id:string,@Body() b:unknown) { throw new ServiceUnavailableException(); }
+  @Post('customers/:customerId/sources/import-and-assign') direct(@Req() r:AdminRequest,@Param('customerId') id:string,@Body() b:unknown) { throw new ServiceUnavailableException(); }
+  @Post('customers/:customerId/sources/:assignmentId/replace') replace(@Req() r:AdminRequest,@Param('customerId') id:string,@Param('assignmentId') a:string,@Body() b:unknown) { throw new ServiceUnavailableException(); }
+  @Post('customers/:customerId/sources/:assignmentId/end') end(@Req() r:AdminRequest,@Param('customerId') id:string,@Param('assignmentId') a:string,@Body() b:unknown) { throw new ServiceUnavailableException(); }
   @Get('usage') usage(@Query() q:unknown) { return this.service.usage(q); }
   @Get('customers/:customerId/usage') customerUsage(@Param('customerId') id:string,@Query() q:unknown) { return this.service.usage(q,id); }
   @Get('audit-logs') audit(@Query() q:unknown) { return this.service.audits(q); }

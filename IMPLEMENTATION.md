@@ -2107,3 +2107,104 @@ Tổng 10 changed files, không có source file mới hoặc file bị xóa tron
 `review/correction.diff` áp lên working tree Task 1.5.3 đã review; `review/complete.diff` áp lên committed 1.5.2 HEAD. Review metadata gồm original archive SHA/manifest identity, file manifest SHA-256, migration before/after checksums, sanitized baseline/final logs, reproduction harness/observations và baseline/final test inventories. Hai đường áp diff được kiểm tra và tái dựng đúng bytes mọi source/context member; CRC/member hashes và archive secret scan cũng được xác minh.
 
 Archive không chứa real secrets/credentials, customer content, env secrets, dumps, node_modules, .git hoặc dist/build artifacts. ZIP SHA-256 và actual member count báo riêng ở bàn giao để tránh self-reference. Đây là báo cáo triển khai và tự kiểm tra; không tuyên bố independent reviewer acceptance. Dừng ở bản vá F01–F02, chờ independent review và Project Owner approval.
+
+# Task 1.5.4A — Business Blueprint & Dependency Audit
+
+## 1. Phạm vi và kết quả
+
+**Chỉ audit/thiết kế; không triển khai business flow mới.** Đã tạo năm tài liệu tiếng Việt: approved business blueprint, actual legacy dependency audit, technical design/ERD/API, staged roadmap và future regression plan. Source ứng dụng, migrations, grants/privilege validator, runtime config và automated tests giữ nguyên. Không tạo migration 014, Order/payment/hold/allocation, không activation hoặc public Gateway execution mới.
+
+## 2. Git checkpoint và baseline
+
+HEAD thực tế: `c934c4246284fd590a1133162cb7a231829eb3fe`, commit “Subscription Gateway Foundation”, 27/11/2026 15:54:20 +0700; parent là `0152ec9709ee4f4c043b4f54c8b0f2b1f33e7dbc`. HEAD đã chứa Task 1.5.3 và Final Patch F01–F02. Đối chiếu original Final Patch review ZIP: 157 manifest entries khớp, source/context member khớp bytes. Ban đầu staged/unstaged/untracked đều sạch. Không dùng hash 1.5.2 làm current HEAD, không commit/stash/revert gì trong audit.
+
+Đã tạo baseline snapshot ngoài repository bằng git archive tại `/tmp/shop-tns-154a-baseline-w9uy4qkf`, node_modules chỉ symlink, dist và PostgreSQL test data riêng. `npm test` tại snapshot exit 0: **165/165**, **156 ca lá, 9 ca cha**, failed/cancelled/skipped đều 0; duration **209362.358835 ms**. Suite bao gồm build và actual Nest/role/maintenance/security/history/Subscription/SSE tests. Node **v24.22.0**, npm **11.19.1**, TypeScript **7.0.2**, embedded PostgreSQL **18.6**. Không sửa hoặc chữa test baseline, không tuyên bố đã test functionality tương lai.
+
+## 3. Approved R01–R13 và các yêu cầu bị thay thế
+
+Authority mới là yêu cầu Project Owner trong Task 1.5.4A; ghi đầy đủ ở `docs/task-1.5.4-approved-business-blueprint.md`:
+
+- R01–R03: stock suy ra từ distinct independent allowance units, số hiển thị tham khảo, PostgreSQL checkout revalidation/claim; giữ Source trước payment request, TTL mặc định 10 phút cấu hình được, release theo payment state an toàn.
+- R04–R06: verified payment tự fulfill/activate, không purchased-but-inactive thông thường hoặc Customer activation; starts_at đúng verified payment success time, expires_at cộng immutable duration; mỗi purchase có Restricted Key mặc định đúng Entitlement, vẫn additional Universal Keys.
+- R07–R09: dedicated compatible Source/allowance cho từng Entitlement; khác credential không chứng minh khác allowance; MANUAL→EXTERNAL_PURCHASED→shortest sufficient validity→Admin priority→stable ID sau compatibility; bảo toàn Product/Tier/all Model Rights/capabilities đã mua.
+- R10–R13: không mandatory Credit/Shop commercial quotas/caps/charges; tôn trọng upstream quota/reset, không quota replacement/retry; không auto cross-Customer restock; late/duplicate/payment/fulfillment failures thành obligation/review, không steal/cấp trùng/thu lại do local failure.
+
+Bị thay thế: new Admin pending grant không payment/Order; delayed/manual activation cho gói mới; starts_at theo activation/fulfillment clock; default purchase Key Universal; Customer-wide Source coverage làm entitlement authority. Lịch sử và các quyết định security/no retries/immutable rights vẫn giữ. Tài liệu integration 1.5.3 trước đó được giữ nguyên làm lịch sử; phần conflict được ghi rõ là superseded, không âm thầm đổi history.
+
+## 4. Dependency findings và deactivation recommendation
+
+Ma trận D01–D11 có exact source/SQL ranges, current callability, R rules, target/action, milestone, ACL changes, regression, severity và checkpoint recommendation trong `docs/task-1.5.4-legacy-dependency-audit.md`.
+
+D01: Admin grant HTTP → EntitlementManagement.grant → subscription_grant_pending vẫn live và source_admin có SQL EXECUTE; không Order/reservation/payment. D02: activation HTTP/legacy financial SQL đã denied cho app roles, cần giữ. D03: pending-only/identity guard cùng equality activated_at=starts_at ở 006/013 cần thay có điều kiện khi thực hiện D, không nới tại A. D04: fixtures có historical pending; không kiểm production, không auto activate/delete/reinterpret.
+
+D05/D06: Source import/assign/replace/end/disable và mapping có HTTP/CLI/direct SQL entry points; grants direct INSERT/UPDATE có thể bỏ qua service checks/audit, chưa biết allowance/claim. Customer coverage không bảo đảm dedicated package. Không có credential/validity update HTTP/CLI hiện tại; expiresAt chỉ tại import, app roles không được UPDATE các secret/date fields. D07: current_version_id là catalog F01 sale eligibility, không stock/readiness. D08: CSPRNG/HMAC tốt nhưng default issue hiện Universal, hash không recover raw, policy writes cần guard cho future default package key. D11 ghi rõ catalog_revoke/Key/Customer mutations chưa có global-order fencing và phải giữ security revoke khi thay wrapper. D09/D10: candidate/transport an toàn trong current maintenance boundary nhưng thiếu dedicated admission, durable authority/attribution/Usage.
+
+**Khuyến nghị A.1 checkpoint độc lập trước B**: đóng new pending commercial grant, legacy Source import/assign/import-and-assign/replace/end/mapping mutations cả HTTP/service/CLI/SQL; revoke corresponding direct grants/EXECUTE; giữ historical reads và security disable qua disable-only protected function. Không chỉ tắt Controller. Không triển khai deactivation trong A. Catalog/key/security controls còn cần coordinated protected writes khi C/D/E thực hiện.
+
+## 5. Schema và transaction đề xuất
+
+`docs/task-1.5.4-technical-design.md` mô tả upstream account, canonical independent counter scope, credential/Source aliases, verified capability profiles/evidence, claim/reservation/Order/payment provenance, allocation/fulfillment/default key delivery và non-financial execution. ERD và bảng cho từng object ghi PK/FK/composite ownership/unique/state/immutability/index/permissions/migration strategy. Không tạo duplicate Customer/catalog/Key systems và không dựa fingerprint/label làm proof.
+
+Authority inventory đề xuất là **một bảng inventory_claims chung**, row claim ID bất biến và partial UNIQUE allowance unit phủ RESERVED/ALLOCATED/QUARANTINED. Reserve→allocate cập nhật cùng row; historical claim IDs không bị đổi khi release/reserve mới, nên FKs cũ không gãy. Deferred guards hai phía buộc reservation/allocation active khớp claim state/owner. Stock AVAILABLE được suy ra, không manual counter. Có ví dụ Plan 7/14/30 ngày chung pool và lý do không cộng stock counts.
+
+Hold expiry là local deadline, không proof unpaid. Payment unknown giữ blocking claim hoặc quarantine tới trusted reconciliation/finality; không tự restock sau 10 phút. Fulfillment payment fact unique và verified tồn tại riêng để local rollback không xóa nghĩa vụ; transaction cấp đúng một allocation/ACTIVE Entitlement/Restricted default key/audit. Callback trễ dùng payment timestamp thật, actual activated_at/fulfilled_at ghi riêng; cập nhật equality/predicate 006/011/013 trong future additive migration D với provenance và historical branches, không giả dates để tương thích.
+
+Keys chỉ có hash trong DB. Post-commit one-time disclosure khi có authenticated Customer receiver; asynchronous/lost delivery dùng delivery metadata và explicit reauth controlled rotation, không đọc lại hash/plaintext hoặc tạo thêm gói/thu tiền. Channel/policy chi tiết cần review Q05. Payment, commit và delivery là ba failure domains, không hứa exactly-once xuyên hệ thống.
+
+## 6. API, security và concurrency
+
+API inventory trong technical design: Admin identity/evidence/profile review; read-only stock; authenticated scoped checkout/Order/cancel; internal synthetic payment verification/fulfillment; safe credential disclosure/reissue; future protected admission/discovery/Usage. Không có Customer standalone activation, paid flag/timestamp từ body hoặc raw key trong callback/audit/outbox.
+
+MVP đề xuất global advisory lock 725190133 trước row locks, sau đó total order Customer→Order/payment→catalog→allowance/claim/reservation→Source/evidence/mapping/assignment→Entitlement/allocation→Key/delivery→execution/audit. Tất cả mutations phải cùng protocol; revalidate clock_timestamp và revision sau lock waits; không DB transaction trong external payment/AI/delivery calls. Serialization này là invariant kỹ thuật, không commercial concurrency quota. Claim committed single-use trước credential access/POST; uncertain response không resend. History reads, encryption, DNS/IP/TLS/allowlist, F01/F02 SSE và no financial mutations production được giữ.
+
+## 7. Quyết định còn cần review/approval và roadmap
+
+R01–R13 đã duyệt, không yêu cầu duyệt lại. Q01–Q08 ở blueprint gồm provider/evidence/canonical independence; freshness/safety/finality; timestamp authority/skew; late payments/refund/compensation/SLA; key delivery/rotation; same-Customer reuse và alias merge; Source operational loss; checkout auth/retention. Default unknown fail closed hoặc obligation/review, không tự quyết refund/reuse/quota.
+
+Roadmap: A.1 deactivation → B Source Identity/Compatibility → C Dynamic Inventory/Reservation/Order tối thiểu → D Dedicated Allocation/Verified Synthetic Payment/Immediate Fulfillment → E Admission/Dispatch → F Usage/Gateway synthetic integration → G E2E acceptance. Mỗi milestone có dependencies, expected files/migrations/API/ACL/tests/release gate trong `docs/task-1.5.4-implementation-roadmap.md`. Migrations 014–019 là numbering đề xuất, **không tạo tại A**. Native Agent/state/conversation 1.5.5, Source Health/replacement 1.5.6.
+
+## 8. Validation đã thực hiện và planned regression
+
+| Command/check thực tế | Exit / kết quả |
+| --- | --- |
+| git rev-parse HEAD, git log, git status --porcelain=v1 --untracked-files=all | 0; đúng c934c424…; working tree ban đầu sạch |
+| SHA-256 migrations/*.sql + so original review/archive và HEAD | 0; 001–013 nguyên byte, 011/012/013 đúng expected |
+| node --version; npm --version; embedded postgres --version; ./node_modules/.bin/tsc --version | 0; v24.22.0 / 11.19.1 / 18.6 / 7.0.2 |
+| npm test trong isolated HEAD snapshot | 0; 165 total/pass, 156 leaf, 9 parent, fail/cancel/skip=0 |
+| Read-only rg/nl/source/schema/ACL/entry-point audit | Đọc source/fixtures local, không thực thi Source CLI/remote/provisioning |
+| git diff --check + no-index whitespace checks cho new docs | Tracked check exit 0; từng no-index trả 1 vì file mới khác /dev/null, không có whitespace diagnostic; checking harness exit 0 |
+| npm run check:secrets | Exit 0; repository và archive scans đạt, không in local secret values |
+| Verify protected files/HEAD hashes, documentation-only diff application, ZIP CRC/manifest | Exit 0/PASS; 136 protected tracked files nguyên byte, history IMPLEMENTATION prefix giữ nguyên; diff apply và CRC/manifest khớp |
+
+`docs/task-1.5.4-regression-plan.md` liệt kê P01–P36 **chưa thực hiện**: last item, alias allowance, overlapping Plans, reservation/payment races, replay/wrong payment, late/reallocated Source, rollback/audit failure/lost commit, key delivery, two purchases independence, ACTIVE provenance/cross-owner guards, pending/Restricted policy, revoke/claim replay/no retry, non-financial Usage/history và F01/F02. Không báo pass giả cho functionality chưa có.
+
+## 9. Acceptance Criteria AC01–AC20
+
+| AC | Bằng chứng audit/design |
+| --- | --- |
+| AC01 | HEAD full hash, sạch ban đầu, review archive comparison, snapshot baseline 165 đạt |
+| AC02–AC03 | Blueprint R01–R13 và superseded business requirements rõ ràng |
+| AC04–AC05 | D01–D11, D05 operation matrix, HTTP/service/CLI/SQL/grants và A.1 recommendation |
+| AC06 | Canonical account/allowance/credential/Source/evidence distinction, fail-closed compatibility |
+| AC07–AC08 | Distinct dynamic stock/overlap example, common claim/exclusivity/expiry/payment design |
+| AC09–AC10 | Verified-payment provenance, immediate transaction, R05 dates/replay/exception obligations |
+| AC11–AC12 | Restricted default-key slot/delivery/rotation; historical pending giữ ineligible |
+| AC13–AC14 | E/F admission/claim/credential/Usage/recovery/discovery; schema/API/ERD/locks |
+| AC15–AC16 | P01–P36 planned regression và staged A.1/B–G boundaries |
+| AC17–AC18 | Hash toàn bộ protected tracked files; 001–013/source/permissions/config/tests không đổi |
+| AC19 | Normal Gateway code giữ 503; actual baseline maintenance/auth/zero public POST/history tests |
+| AC20 | Documentation diff + source context, validation/migration/file manifests và verified ZIP ngoài repo |
+
+Đây là kết quả triển khai audit/design và tự kiểm tra, không phải independent Technical Reviewer acceptance.
+
+## 10. Changed-file inventory và giới hạn
+
+Chỉ thêm `docs/task-1.5.4-approved-business-blueprint.md`, `docs/task-1.5.4-legacy-dependency-audit.md`, `docs/task-1.5.4-technical-design.md`, `docs/task-1.5.4-implementation-roadmap.md`, `docs/task-1.5.4-regression-plan.md`; append section này vào IMPLEMENTATION.md, giữ nguyên toàn bộ history trước. Không sửa README hoặc tài liệu 1.5.3 cũ. Không thêm/sửa source, migrations, grants, config hoặc tests.
+
+Không có checkpoint blocker: accepted baseline đã xác minh. Implementation/real release còn phụ thuộc các Q decisions, acceptance A.1–G, provider compatibility/commercial authorization và operational readiness. Audit không kiểm dữ liệu production, không chứng minh upstream thật. Tests baseline dùng owner fixtures/financial history và mock POST trong PostgreSQL/loopback cô lập; normal public Gateway vẫn zero POST/không execution hoặc financial writes mới. Không gọi Neon/staging/production, real payment/AI; không commit/push/deploy hay bắt đầu B.
+
+## 11. Review archive
+
+`Shop_TNS_Task_1.5.4A_Business_Blueprint_Audit_Review.zip` được tạo **ngoài repository**, tại `/home/vietdh/RD_Code/Shop_TNS_Task_1.5.4A_Business_Blueprint_Audit_Review.zip`. Bao gồm năm docs/IMPLEMENTATION, unchanged source/security/SQL/grants/validator/test context, documentation-only complete.diff trên committed Task 1.5.3, sanitized baseline output, Git identity/checkpoint, migration SHA-256 và file manifest. Integrity/manifest/diff application/protected-file equality được xác minh; final SHA-256/member count báo riêng ở bàn giao để tránh self-reference.
+
+Archive không chứa real secrets/env secrets, customer data/dumps, node_modules/.git hoặc dist/build artifacts. Dừng tại A sau tài liệu và review evidence, chờ independent review và Project Owner approval trước implementation.

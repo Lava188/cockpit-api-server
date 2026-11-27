@@ -145,16 +145,17 @@ test('Task 1.5.1 maintenance preserves security and historical financial state',
     const bodies=[
       {version:2,inputRateUnits:'100',outputRateUnits:'100'},
       {creditUnits:'100',durationSeconds:3600,priceAmount:'1',currency:'XTR',modelRights:[{productModelId:r.product_model_id,tariffId:r.tariff_id}]},
-      {planVersionId:r.plan_version_id,operationReference:'must-not-grant',reason:'synthetic',activate:true},
+      {planVersionId:r.plan_version_id,operationReference:'must-not-grant',reason:'synthetic',activate:false},
       {},{operationReference:'must-not-adjust',deltaUnits:'100',reason:'synthetic'},
       {operationReference:'must-not-waive',resolutionType:'WAIVE_UNRESOLVED_CHARGE',reason:'synthetic',evidenceReference:'fixture'}
     ];
+    const status=[503,400,409,503,503,503];
     for(const [index,route] of routes.entries()) {
       const body=bodies[index];
       assert.equal((await http(route,{method:'POST',body})).status,401);
       const response=await http(route,{method:'POST',body,key:token});
-      assert.equal(response.status,503);
-      assert.deepEqual(response.body,unavailable);
+      assert.equal(response.status,status[index]);
+      if (status[index]===503) assert.deepEqual(response.body,unavailable);
     }
     await assert.rejects(run(process.execPath,['dist/cli.js','billing-recover','1'],{
       env:process.env,windowsHide:true,timeout:8000

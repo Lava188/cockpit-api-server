@@ -1616,3 +1616,236 @@ Sẵn sàng cho independent review về deactivation cục bộ. Gateway tạm n
 ## 20. Hồ sơ review
 
 Gói `Shop_TNS_Task_1.5.1_Legacy_Deactivation_Review.zip` gồm mọi file thay đổi/mới và source, migration, test liên quan. `review/complete.diff` là diff đầy đủ từ checkpoint 1.4. Manifest ghi path, SHA-256, checkpoint và migration checksums. Validation summary chỉ chứa số liệu và trạng thái đã làm sạch. Đối chiếu ACL theo `src/admin/privileges.ts`, hai file `deploy/*-privilege*.sql`, và bằng chứng `test/maintenance.test.cjs` cùng `test/gateway-startup.test.cjs`. Không suy ra reviewer đã chấp nhận.
+
+# Task 1.5.2 — Subscription & Product Catalog Refactor
+
+## 1. Tổng quan kết quả
+
+Admin có thể cấu hình Category, Product, Service Tier, Plan, publish Plan Version Subscription và cấp Entitlement độc lập ở trạng thái chờ. Gateway vẫn ở maintenance. Kết quả thuộc phạm vi kiểm thử cục bộ và chờ review độc lập.
+
+## 2. Git checkpoint và baseline Task 1.5.1
+
+HEAD sạch `3ee0f5cdf46cd53e1fb662c6aa4543188b9e3eb6` với subject `Legacy logic audit and safe deactivation`. Không có thay đổi staged, unstaged hay untracked trước patch. Đã chạy `git archive HEAD` ở `D:/Shop_TNS_Task_1.5.2_Baseline`, ngoài working tree, và ghi SHA-256 của source và migrations. `npm test` tại snapshot đạt 43/43 PASS, 41 leaf và 2 parent, FAIL 0, CANCEL 0, SKIP 0. Baseline Task 1.4 tại `2ffea73ff30c070d3c71f3d4241983a9ea150fca` có 200/200 PASS theo bằng chứng Task 1.5.1, không chạy lại trong nhiệm vụ này.
+
+## 3. Quyết định nghiệp vụ Q1–Q8
+
+| Quyết định | Cách triển khai hoặc ranh giới |
+| --- | --- |
+| Q1 | Thêm phân loại và cấu hình thương mại cho AI Agent API, không seed provider thực hoặc thêm fulfillment. |
+| Q2 | Source riêng theo mỗi Entitlement vẫn thuộc Task 1.5.4. Ownership lịch sử cấp Customer giữ nguyên. |
+| Q3 | Reference khác nhau tạo Entitlement độc lập. Chỉ grant chờ kích hoạt. |
+| Q4 | Giữ nhiều TNS Key, Universal/Restricted, preference và auto-switch. Không tự cấp key khi grant. |
+| Q5 | Mô tả upstream allowance/reset bằng metadata. Không có giới hạn thương mại mới hoặc switching tự động. |
+| Q6 | Giữ thao tác Source thủ công hiện hữu. Chưa có health/failure classification hoặc auto replacement. |
+| Q7 | Subscription chờ kích hoạt không có thời điểm bắt đầu/hết hạn. DB chặn activation sớm. |
+| Q8 | Admin cấu hình Category, Product, Tier, thời hạn, XTR giá và model rights trên protocol đã hỗ trợ. |
+
+## 4. Dependency audit và phương án tránh conflict
+
+| Dependency | Actual checkpoint path | Decision / verification |
+| --- | --- | --- |
+| D01 | 006 plan_versions.credit_units positive; catalog_publish_plan called by inactive legacy service | Allow NULL only for SUBSCRIPTION; keep legacy positive and legacy owner fixtures; new publish path |
+| D02 | 006 plan_version_models.tariff_id NOT NULL, composite financial FK and catalog rights INNER JOIN | Conditional kind+tariff check, version kind FK; preserve old financial FK and LEFT JOIN rights |
+| D03 | EntitlementManagement derives EXHAUSTED from zero; 007 activate writes dates and a GRANT | Kind-aware reads suppress wallet fields; transition CHECK denies activation and nonzero balances; insert guards deny Ledger/reservation |
+| D04–D05 | SourceAdminService and 007 coverage use Customer assignments; PackageSelectionService legacy DI already removed | Keep Source ownership, make coverage explicit legacy only, do not allocate or infer Subscription coverage |
+| D06–D07 | Gateway maintenance module returns 503; legacy-forwarding and migrations 008–010 contain financial admission/evidence | Retain isolation and attribution history; no schema or DI for live subscription execution |
+| D08 | application JSON bounds, API key and per-Customer rate guards, provider deadline/DNS/IP/TLS | Preserve exact technical boundaries |
+| ACL / CLI | Task 1.5.1 deployment and startup allowlists restrict old functions; CLI manual provisioning and Source commands | New narrowly scoped functions, explicit new col/table ACL; no legacy execution/recovery; startup schema check |
+| Test paths | test-maintenance runner, owner fixtures, 008/009/010 upgrade tests and mixed historical tests | Preserve legacy fixture defaults; pin baseline snapshot; adapt only active maintenance assertions whose contract changes; restore reusable security cases |
+
+## 5. Database schema và ERD mới
+
+```text
+Category 1 ── * Product 1 ── * Service Tier
+Product  1 ── * Product Model
+Product + Service Tier + duration option ── Plan (SUBSCRIPTION)
+Plan     1 ── * Plan Version (tier snapshot, XTR price)
+Plan Version 1 ── * Plan Version Model * ── 1 Product Model
+Customer 1 ── * Entitlement * ── 1 Plan Version
+Customer 1 ── * API Key ── 0..1 Entitlement của cùng Customer
+LEGACY_CREDIT Entitlement ── lịch sử Ledger/Reservation/Billing
+```
+
+Category nullable ở Product lịch sử. Tier thuộc một Product, có unique code theo Product. Các FK kép giữ Product/Tier, Plan/kind, Version/kind và Plan/Tier/duration. Composite FK preference theo Customer của API Key giữ nguyên. Không có bảng Subscription song song, Source allocation mới hoặc Billing Mode có thể chọn.
+
+## 6. Migration 011 và bảo toàn lịch sử
+
+`migrations/011_subscription_catalog.sql` chỉ thêm bảng, cột, constraints và các hàm/trigger. Thêm discriminator với default lịch sử để giữ giá trị hiện có và owner fixture cũ. Credit của Version lịch sử vẫn dương. Subscription Version yêu cầu Credit NULL. Tariff giữ bắt buộc cho quyền lịch sử và NULL cho quyền Subscription. Không đặt Category giả, chuyển loại bản ghi hay sửa financial rows.
+
+## 7. Category, Product và Service Tier
+
+`src/catalog/catalog.ts` dùng Admin transaction/audit hiện hữu. Category có code duy nhất và trạng thái ACTIVE/DISABLED. Product mới yêu cầu Category active. Product cũ tiếp tục đọc với category NULL. Service Tier có code/name cấu hình được, mô tả và requirements JSONB. `requiredCapabilities` lưu tối đa 32 nhãn phân biệt, dài tối đa 64 ký tự. `usageAllowanceRef` và `resetPolicyRef` là chuỗi mô tả tối đa 160 ký tự. Không chứa quota được thực thi hoặc tuyên bố upstream đã xác minh.
+
+## 8. Subscription Plan và Version
+
+`subscription_create_plan` giữ cố định Product, Tier, loại thương mại và duration. `subscription_publish_plan` kiểm tra Plan và Category/Product/Tier, dùng advisory lock hiện hữu và khóa hàng Plan. Hàm chụp Tier code, name, description và requirements, lưu giá XTR nguyên dạng BIGINT, tạo rights và đổi phiên bản đang publish trong một transaction. Unique index chỉ cho một published version. Audit lỗi rollback luôn phiên bản đã retire trong cùng transaction. Thay Tier hoặc duration tạo Plan khác.
+
+## 9. Subscription Model Rights
+
+Quyền model là tập 1–200 ID duy nhất, bắt buộc đúng Product, model active và protocol `OPENAI_RESPONSES`. Version/detail đọc rights qua LEFT JOIN tariff để giữ Subscription rights có tariff NULL. Trigger gốc bảo vệ quyền và terms đã publish.
+
+## 10. Entitlement lifecycle và idempotency
+
+`subscription_grant_pending` khóa Customer, kiểm tra reference theo Customer, so sánh version và reason đã chuẩn hóa, rồi cấp gói cùng Audit. Replay tương đương trả cùng bản ghi, kể cả phiên bản đã retire hoặc gói đã revoke. Replay mâu thuẫn trả 409. Subscription mới chỉ PENDING_ACTIVATION, ngày bắt đầu/kích hoạt/hết hạn NULL. Có thể revoke và không hồi phục từ REVOKED. API tách Credit với `credit_applicable=false`, wallet fields NULL và `source_allocation_status=NOT_IMPLEMENTED`. CHECK và trigger khóa mọi đường active/nonzero. `activate: true` trả 409 trước khi tạo grant, route activate trả 503.
+
+## 11. Chính sách API Key
+
+Policy vẫn dùng FK `(preferred_entitlement_id,client_id)`, công tác kiểm tra ownership trong HTTP và giữ cả Universal/Restricted. Issue và list giữ một lần lộ raw TNS key ở issuance, HMAC giữ nguyên. Không cấp key trong grant. Mọi response policy vẫn báo `live_gateway_policy_enforced=false`.
+
+## 12. Admin REST API inventory
+
+| HTTP | Đường dẫn dưới `/admin` | Hợp đồng |
+| --- | --- | --- |
+| POST/GET | `/categories` | Create/list |
+| GET/PATCH | `/categories/:categoryId` | Detail, sửa metadata hoặc disable |
+| POST/PATCH | `/products`, `/products/:productId` tương ứng | Category hợp lệ cho Product |
+| POST/GET | `/products/:productId/service-tiers` | Create/list Tier |
+| GET/PATCH | `/products/:productId/service-tiers/:tierId` | Đọc hoặc sửa Tier trong Product, disable bằng PATCH |
+| POST/GET | `/products/:productId/plans` | Create Subscription Plan, list gồm lịch sử |
+| GET/PATCH | `/plans/:planId` | Đọc/sửa metadata, giữ identity |
+| POST/GET | `/plans/:planId/versions` | Publish Subscription và list rights |
+| GET | `/plans/:planId/versions/:versionId` | Terms và rights đã chụp |
+| POST | `/plans/:planId/versions/:versionId/retire` | Retire giữ nguyên purchased terms |
+| POST/GET | `/customers/:customerId/entitlements` | Grant pending hoặc list sở hữu |
+| GET | `/customers/:customerId/entitlements/:entitlementId` | Detail có commercial kind và allocation status |
+| POST | `/customers/:customerId/entitlements/:entitlementId/revoke` | Revocation lưu lịch sử |
+| POST | `/customers/:customerId/entitlements/:entitlementId/activate` | 503 |
+| PATCH | `/customers/:customerId/api-keys/:apiKeyId/policy` | Same-Customer policy, vẫn maintenance |
+
+Tariff POST, Credit adjustment và reconciliation resolve tiếp tục 503. GET lịch sử và security/inventory endpoints còn lại giữ hợp đồng.
+
+## 13. Legacy financial isolation
+
+Active roles không lấy lại EXECUTE của `catalog_*` tài chính, `billing_*` hoặc `admit_request`. Các trigger trên Ledger/Reservation từ chối Entitlement Subscription. Ràng buộc kind giữ version, rights và entitlement nhất quán. Request billing attribution vẫn gắn reservation cũ qua FK. Legacy owner fixture có thể tái dựng tài chính lịch sử với kind mặc định, nhưng không kích hoạt/cấp Credit cho Subscription.
+
+## 14. ACL và startup
+
+Hai grants scripts yêu cầu migration 011. Dùng danh sách cột tường minh trên bảng mở rộng, Category/Tier và chỉ các hàm mutation Subscription cần cho `source_admin`. Role Gateway giữ quyền đọc auth và usage, không có quyền bảng/hàm Subscription mới. SQL và `src/admin/privileges.ts` tiếp tục xác nhận PUBLIC, grant option, quyền hiệu lực, owner và `search_path`. NestJS startup test kết nối thật với quyền sai, grant option, PUBLIC và migration row thiếu, rồi xác nhận khôi phục đúng ACL.
+
+## 15. Gateway maintenance
+
+`GET /v1/models` và `POST /v1/responses` trả 503 với key hợp lệ. App không đăng ký BillingService, legacy execution hay worker recovery. Test lưu snapshot Usage, Ledger, reservation và evidence rồi xác nhận không thay đổi sau khi tạo gói và gọi Gateway. Mock upstream nhận 0 POST từ Gateway.
+
+## 16. Automated tests và regression classification
+
+`scripts/test-maintenance.cjs` kiểm kê toàn bộ file test. Suite active giữ parser/transport, configuration, startup, historical Ledger/migration phù hợp và maintenance. `test/billing-migration.test.cjs` giữ nguyên assertion so sánh `SELECT *` của Entitlement 007→008 tại snapshot 1.5.1, vì 011 thêm discriminator. Test populated 010→011 mới đối chiếu toàn bộ cột lịch sử và kiểm tra kind. Các 15 file lịch sử/hỗn hợp còn lại vẫn thuộc Task 1.4 snapshot. `test/maintenance.test.cjs` giữ kiểm tra 503/0 POST và đổi publish legacy sai DTO sang 400, grant legacy sang 409. Các assertion Subscription phiên bản/kind hợp lệ bổ sung ở file mới. Test startup giữ nguyên các ca cũ và thêm ca 011/ACL mới. Kiểm thử bảo mật được phục hồi qua session revoke, cross-Customer, audit rollback, Source exclusivity, credential ACL và preference FK. Các cuộc đua publish/replay đợi hai transaction thật trong `pg_stat_activity` rồi mới nhả lock.
+
+## 17. Populated migration upgrade evidence
+
+`test/subscription-migration.test.cjs` áp 001–010, seed settled, HELD chưa đối soát, waiver có resolution, evidence, Ledger, Audit, Plan Version, Entitlement và Key Restricted với preference cũ. Apply rồi rerun 011. So sánh cột lịch sử từng bảng theo PK, checksum/applied_at cũ, key association, và kiểm tra kind vẫn LEGACY_CREDIT, Category/Tier trống. Clean-migrate và restricted-role boot được kiểm chứng riêng.
+
+## 18. Actual validation và SHA-256
+
+| Lệnh | Exit | Tổng | Leaf | Parent | PASS | FAIL | CANCEL | SKIP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `npm test` tại snapshot 1.5.1 | 0 | 43 | 41 | 2 | 43 | 0 | 0 | 0 |
+| `npm test` hiện tại | 0 | 58 | 55 | 3 | 58 | 0 | 0 | 0 |
+| `npm run test:integration` | 0 | 22 | 20 | 2 | 22 | 0 | 0 | 0 |
+| `node --test --test-concurrency=1 test/subscription-catalog.test.cjs test/subscription-migration.test.cjs` | 0 | 12 | 11 | 1 | 12 | 0 | 0 | 0 |
+
+`npm run build`, `npm run check:secrets`, `git diff --check`, `git status --short`, `git diff --stat` và `git ls-files --others --exclude-standard` đều exit 0. Đã kiểm tra whitespace của file mới. Lượt thử đầu bắt được lỗi delimiter trong phần kiểm tra migration của hai ACL scripts. Đã sửa delimiter và chạy lại suite. Những lượt cuối không có thất bại ngoài dự kiến. Node 24.22.0, npm 11.19.1, PostgreSQL nhúng 18.6, Windows 11 Pro 10.0.26200. Không chạy remote checks hay triển khai.
+
+| Migration | SHA-256 |
+| --- | --- |
+| 001 | `b0e2fa94cc09122012c79ff05d07408b36bd5d1406ce6e37f5a4a808a8483ee2` |
+| 002 | `76f1a37b96f175443b2de0e8b26a01de3dd03bcaa26fb392141bdd78bc19c463` |
+| 003 | `bb96f1fe47b13333687696e9190a079b99298a2646918fcb3ed138131069a02a` |
+| 004 | `139ef9b185cf91839459bfa300aabd4decefe0f47a63ddf9b9ecd43007c3967e` |
+| 005 | `cb50076008f1e6f783a80e754a94a756f3061c0cf142045fd1a75472928274c3` |
+| 006 | `4645fdaced0e74d48c310682fbb1ae0e790967134d46e1adb18c9f04eec18500` |
+| 007 | `9b3b4a26de19a4e13a292e4d9d51203d0d4b75fde61738bfa095bbc9ab59ccc7` |
+| 008 | `e34913c87f8e28b905c61c2a73af10db2fdde8294201bdc3735df065b8225fa8` |
+| 009 | `fdf4154dc6a7e885f6e405a3db6f960fcae9b8d435a1f276ba0da11cf44b266d` |
+| 010 | `a891ede6c2ff6bbb6a656945a0462a1fa58bf85a724e4beb5c4662760424edcf` |
+| 011 | `dabeae13ece7756417b0558d162554c764eb7f4683f606bcb95b33b0e39cab61` |
+
+001–010 khớp snapshot byte-for-byte. Migration mới 011 có checksum riêng.
+
+## 19. Acceptance Criteria AC01–AC20
+
+| Tiêu chí | Bằng chứng |
+| --- | --- |
+| AC01–AC03 | Snapshot 1.5.1 PASS, SHA-256 001–010 khớp, clean và populated migration |
+| AC04–AC07 | Suite Subscription HTTP quản lý Category/Tier, publish untariffed, exact XTR, lock concurrency và snapshot immutable |
+| AC08–AC11 | Upgrade giữ history, grant độc lập/replay/audit, NULL wallet, activation guard |
+| AC12–AC16 | Same-Customer preference, ACL của role, guards tài chính và maintenance 503/0 POST, Source status NOT_IMPLEMENTED |
+| AC17–AC18 | Session/Auth/Source/Audit/ACL regressions và các lệnh ở mục 18 |
+| AC19–AC20 | Diff phạm vi Task 1.5.2, ZIP có manifest và sanitized evidence cho independent review |
+
+## 20. Danh sách thay đổi
+
+- File mới gồm `migrations/011_subscription_catalog.sql`, `test/subscription-catalog.test.cjs`, `test/subscription-migration.test.cjs`.
+- Catalog/API gồm `src/catalog/catalog.ts`, `src/catalog/catalog.controller.ts`, `src/catalog/entitlements.ts`.
+- ACL/startup gồm `deploy/least-privilege.sql`, `deploy/source-admin-privileges.sql`, `src/admin/privileges.ts`, `src/database/database.module.ts`.
+- Suite và docs gồm `scripts/test-maintenance.cjs`, `test/gateway-startup.test.cjs`, `test/maintenance.test.cjs`, `README.md`, `IMPLEMENTATION.md`, `deploy/STAGING.md`. Không xóa file.
+
+## 21. Sai khác so với thiết kế đề xuất
+
+Dùng cùng tables và nullable category cho Products cũ. Version có `tier_snapshot` JSONB cố định, Plan giữ duration bắt buộc trùng ở publication. Giữ structural zero cho columns balance/reserved cũ và chỉ trả NULL cho Subscription. Model Rights chứa tariff NULL có thể đọc, historical fields giữ nguyên giá trị. Không thêm field marketing quota, mode selection hoặc activation API mới.
+
+## 22. Giới hạn và technical backlog
+
+Source compatibility trong tương lai cần đúng Product/Tier, chứng cứ model mapping và Agent capabilities, hạn Source, allowance/reset và identity allowance độc lập, Customer isolation, healthy/failure evidence, continuity và quyền thương mại. Activation, Source allocation, authorization live và xử lý khoản unresolved lịch sử cần review riêng. Neon, staging, production và upstream thật ở trạng thái NOT VERIFIED.
+
+## 23. File review package
+
+`Shop_TNS_Task_1.5.2_Subscription_Catalog_Review.zip` chứa các file tại mục 20 cùng migrations 001–010, source/test context, diff đầy đủ, dependency matrix, phân loại test, validation summary và manifest SHA-256 theo path. Các file review chính gồm migration 011, Catalog/Entitlement services, hai ACL script, startup validator và test mới.
+
+## 24. Kết luận
+
+Checkpoint sẵn sàng review độc lập về cấu hình thương mại và cấp gói chờ trên database cô lập. Gateway tiếp tục maintenance và không phát sinh Credit mới. Không commit, push, deploy hoặc bắt đầu Task 1.5.3. Quyền phê duyệt thuộc Project Owner.
+
+# Task 1.5.2 — Final Patch F01
+
+## 1. Nguyên nhân
+
+Migration 011 kiểm tra Product Model khi publish. Hàm cấp Entitlement kiểm tra loại gói, trạng thái Customer và catalog, nhưng thiếu bước xác nhận Model Rights tại lúc cấp mới. Truy vấn tóm tắt Plan cũng bỏ qua trạng thái model, nên một phiên bản đã publish có thể tiếp tục hiện là đang mở bán sau khi một model bắt buộc bị tắt.
+
+## 2. Tái hiện trước bản vá
+
+Chạy lại `npm test` trên bản sao khớp với gói review Task 1.5.2 và ghi nhận 58/58 đạt (55 ca lá, 3 ca cha). Qua HTTP Admin có xác thực trên NestJS và PostgreSQL cục bộ, publish gói có hai model, cấp thành công một Entitlement, rồi tắt một model. POST cấp mới vẫn trả HTTP 201 thay vì HTTP 409. Ca tái hiện thoát mã 1 với chênh lệch này trước khi sửa phần triển khai.
+
+## 3. Thay đổi
+
+`migrations/012_subscription_commercial_eligibility.sql` bổ sung `subscription_models_available` và thay thân hàm `subscription_grant_pending`. `src/catalog/catalog.ts` dùng cùng hàm kiểm tra model cho Plan list và detail. `deploy/least-privilege.sql`, `deploy/source-admin-privileges.sql` và `src/admin/privileges.ts` đồng bộ checkpoint và ACL. Ba test file Subscription, migration và Gateway startup mở rộng hồi quy. README cập nhật hợp đồng API và thiết lập cục bộ qua 012.
+
+## 4. Kiểm tra trong PostgreSQL
+
+Cấp mới vẫn yêu cầu Subscription, Customer hoạt động, Category, Product, Service Tier và Plan hoạt động, cùng Plan Version hiện hành ở trạng thái PUBLISHED. Phiên bản phải có ít nhất một Model Right bất biến. Mỗi quyền phải thuộc đúng Product, tham chiếu model hoạt động và dùng giao thức `OPENAI_RESPONSES`. Hàm cấp trả SQLSTATE `23514` khi quy tắc model không được đáp ứng. API ánh xạ thành HTTP 409 (`Operation conflict`). Việc ghi Entitlement và Audit duy trì cùng giao dịch.
+
+## 5. Ý nghĩa của current_version_id
+
+Plan list và detail trả cùng UUID khi catalog đủ điều kiện mở bán, hoặc `null` nếu bất kỳ model bắt buộc nào không khả dụng. Điều kiện của Customer được kiểm tra khi cấp. Version GET vẫn đọc được điều khoản và model rights. Khi mọi model bắt buộc hoạt động trở lại, cùng phiên bản trở lại trạng thái có thể mở bán nếu các điều kiện catalog khác vẫn đáp ứng.
+
+## 6. Quyền đã cấp
+
+Thay đổi model chỉ tác động đến cấp mới. Entitlement đã cấp giữ nguyên trạng thái, mã tham chiếu, thời điểm hiệu lực và quyền model tại lúc publish. Migration 012 chỉ thay định nghĩa hàm và ACL. Phiên bản giữ trạng thái publish khi model bị tắt hoặc bật. Hồi quy so sánh Entitlement, quyền đã publish và lịch sử tài chính trước và sau các thao tác.
+
+## 7. Replay và đồng thời
+
+Replay tương đương theo Customer và mã tham chiếu trả lại Entitlement ban đầu trước khi kiểm tra điều kiện cấp mới. Version hoặc lý do khác với lần cấp gốc vẫn trả 409. Publish, cập nhật trạng thái model qua Admin và grant dùng chung advisory lock `725190133`. Grant giữ khóa trên Customer, Plan, Product/Category/Tier và các model theo thứ tự ID. Retire khóa cùng Plan. Grant đọc lại trạng thái model bằng câu lệnh riêng sau khi khóa hàng. Kiểm thử quan sát `pg_blocking_pids` để xác nhận thứ tự tắt trước (409), cấp trước (201, một Entitlement và một Audit), và đọc lại sau khi chờ một hàng model (409).
+
+## 8. Migration và ACL
+
+SHA-256 của 001–011 đối chiếu trước và sau đều khớp theo byte. Migration 011 giữ nguyên `dabeae13ece7756417b0558d162554c764eb7f4683f606bcb95b33b0e39cab61`. SHA-256 của 012 là `8063142b8e5b6f2e2251f60d43ed7022838739c4024f5e3e5a1d341393444376`. Hai grants scripts yêu cầu 011 và 012. Gateway startup kiểm tra cả hai bản ghi. Hàm kiểm tra model chạy với quyền caller và chỉ `source_admin` được cấp EXECUTE ở tầng ứng dụng. Hàm grant vẫn chạy SECURITY DEFINER với owner tin cậy và `search_path=pg_catalog,pg_temp`. PUBLIC không có EXECUTE. Test xác nhận role Admin gọi thẳng hàm grant cũng bị từ chối khi model bị tắt.
+
+## 9. Hồi quy và nghiệm thu
+
+| Phạm vi | Tổng | Ca lá | Ca cha | Đạt | Lỗi | Hủy | Bỏ qua |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline Task 1.5.2 | 58 | 55 | 3 | 58 | 0 | 0 | 0 |
+| `npm test` | 63 | 60 | 3 | 63 | 0 | 0 | 0 |
+| `npm run test:integration` | 25 | 23 | 2 | 25 | 0 | 0 | 0 |
+| Hai file Subscription, chạy tuần tự | 15 | 14 | 1 | 15 | 0 | 0 | 0 |
+
+`npm run build`, `npm run check:secrets` và `git diff --check` đều đạt. So sánh tên test giữa baseline và bộ hiện hành xác nhận giữ cả 58 ca trước bản vá.
+
+Clean install áp 001–012 và khởi động dưới role giới hạn. Nâng cấp 011→012 trên dữ liệu Subscription đã cấp với model bị tắt giữ nguyên quyền, Entitlement, Audit và dấu thời gian/checksum migration trước đó. Migration chạy lại không đổi lịch sử. Replay trả đúng ID cũ, cấp mới bị chặn đến khi model hoạt động trở lại. Test nâng cấp chứa dữ liệu Credit lịch sử vẫn đạt.
+
+## 10. Giới hạn
+
+Điều kiện mở bán chỉ dựa trên catalog cục bộ. Bước xác minh khả năng upstream, tồn kho Source và thực hiện Subscription vẫn thuộc phạm vi sau. Kiểm thử dùng PostgreSQL cục bộ và HTTP loopback với dữ liệu tổng hợp. Neon, staging, production và upstream thật nằm ngoài đợt nghiệm thu.
+
+## 11. Gói review
+
+`Shop_TNS_Task_1.5.2_Final_Patch_Review.zip` chứa các file của bản vá, migration 011 nguyên gốc và 012, ngữ cảnh Catalog/Entitlement, ACL và test. `review/manifest.json` liệt kê SHA-256 từng file trong ZIP trừ chính manifest. `review/migration-checksums.json` ghi checksum 001–012. `review/validation-summary.json` ghi kết quả đã lọc. `review/correction.diff` áp lên bản Task 1.5.2 đã review. `review/complete.diff` áp lên checkpoint Task 1.5.1 `3ee0f5c`. Không có commit, push hoặc deploy trong đợt này.

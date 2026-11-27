@@ -7,12 +7,18 @@ import { one, page } from './catalog.js';
 import { UpstreamPolicy } from '../sources/upstream-policy.js';
 import { adjustmentUnits } from './credit.js';
 
-const summary=`e.id,e.client_id,e.plan_version_id,e.status,e.starts_at,e.expires_at,e.activated_at,e.revoked_at,
-  e.balance_units,e.reserved_units,e.balance_units-e.reserved_units AS available_units,e.grant_reference,e.created_at,
+const summary=`e.id,e.client_id,e.plan_version_id,e.commercial_kind,e.status,e.starts_at,e.expires_at,e.activated_at,e.revoked_at,
+  e.commercial_kind='LEGACY_CREDIT' AS credit_applicable,
+  CASE WHEN e.commercial_kind='SUBSCRIPTION' THEN 'NOT_IMPLEMENTED' END AS source_allocation_status,
+  CASE WHEN e.commercial_kind='LEGACY_CREDIT' THEN e.balance_units END AS balance_units,
+  CASE WHEN e.commercial_kind='LEGACY_CREDIT' THEN e.reserved_units END AS reserved_units,
+  CASE WHEN e.commercial_kind='LEGACY_CREDIT' THEN e.balance_units-e.reserved_units END AS available_units,
+  pv.duration_seconds,pv.service_tier_id,pv.currency,e.grant_reference,e.created_at,
   CASE WHEN e.status='ACTIVE' AND e.expires_at<=statement_timestamp() THEN 'EXPIRED'
-       WHEN e.status='ACTIVE' AND e.balance_units=0 THEN 'EXHAUSTED'
+       WHEN e.commercial_kind='LEGACY_CREDIT' AND e.status='ACTIVE' AND e.balance_units=0 THEN 'EXHAUSTED'
        ELSE e.status END AS lifecycle_condition,
-  CASE WHEN e.status<>'ACTIVE' OR statement_timestamp()<e.starts_at OR e.expires_at<=statement_timestamp() THEN 'INELIGIBLE'
+  CASE WHEN e.commercial_kind='SUBSCRIPTION' THEN NULL
+       WHEN e.status<>'ACTIVE' OR statement_timestamp()<e.starts_at OR e.expires_at<=statement_timestamp() THEN 'INELIGIBLE'
        WHEN e.balance_units=0 THEN 'NO_CREDIT'
        WHEN e.reserved_units=e.balance_units THEN 'FULLY_RESERVED'
        ELSE 'AVAILABLE' END AS credit_availability`;
@@ -22,14 +28,13 @@ export class EntitlementManagement {
   constructor(private readonly db: AdminDatabase, private readonly policy: UpstreamPolicy) {}
 
   private detail(db: Pick<Pool,'query'>, client: string, entitlement: string) {
-    return one(db,`SELECT ${summary},pv.product_id,pv.plan_id,pv.version,pv.credit_units,pv.duration_seconds,
-      pv.currency,pv.price_amount,(
+    return one(db,`SELECT ${summary},pv.product_id,pv.plan_id,pv.version,pv.credit_units,pv.tier_snapshot,pv.price_amount,(
         SELECT coalesce(jsonb_agg(jsonb_build_object(
           'productModelId',m.id,'publicModelId',m.public_model_id,'tariffId',r.tariff_id,
-          'hasSourceCoverage',EXISTS (
+          'hasSourceCoverage',CASE WHEN e.commercial_kind='LEGACY_CREDIT' THEN EXISTS (
             SELECT 1 FROM public.catalog_eligible_sources(e.client_id,statement_timestamp(),$3) s
             WHERE s.product_model_id=m.id
-          )
+          ) END
         ) ORDER BY m.public_model_id),'[]'::jsonb)
         FROM public.plan_version_models r JOIN public.product_models m ON m.id=r.product_model_id
         WHERE r.plan_version_id=pv.id
@@ -42,7 +47,7 @@ export class EntitlementManagement {
 
   async list(client: string, query: unknown) {
     await one(this.db.pool,'SELECT id FROM public.clients WHERE id=$1',[v.uuid(client)]);
-    return page(this.db.pool,`SELECT ${summary} FROM public.entitlements e
+    return page(this.db.pool,`SELECT ${summary} FROM public.entitlements e JOIN public.plan_versions pv ON pv.id=e.plan_version_id
       WHERE e.client_id=$1 ORDER BY e.created_at DESC,e.id DESC`,[client],query);
   }
 
@@ -53,20 +58,12 @@ export class EntitlementManagement {
 
   grant(actor: string, client: string, input: unknown) {
     const b=v.object(input,['planVersionId','operationReference','reason','activate']);
+    if (b.activate!==undefined && v.boolean(b.activate)) throw new ConflictException('Subscription activation unavailable');
     const args=[v.uuid(client),v.uuid(b.planVersionId),v.text(b.operationReference,128),
-      v.text(b.reason,300),b.activate===undefined ? false : v.boolean(b.activate),actor,this.policy.approvedBaseUrls()];
+      v.text(b.reason,300),actor];
     return this.mutate(async c=>{
-      const {id}=await one(c,'SELECT public.catalog_grant($1,$2,$3,$4,$5,$6,$7) AS id',args);
+      const {id}=await one(c,'SELECT public.subscription_grant_pending($1,$2,$3,$4,$5) AS id',args);
       return this.detail(c,client,id);
-    });
-  }
-
-  activate(actor: string, client: string, entitlement: string, input: unknown) {
-    v.object(input ?? {},[]);
-    const args=[v.uuid(client),v.uuid(entitlement),actor,this.policy.approvedBaseUrls()];
-    return this.mutate(async c=>{
-      await c.query('SELECT public.catalog_activate($1,$2,$3,$4)',args);
-      return this.detail(c,client,entitlement);
     });
   }
 

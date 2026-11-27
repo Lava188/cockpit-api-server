@@ -2,7 +2,45 @@
 
 Standalone NestJS 12.5 / TypeScript service for Node.js 24. The existing `D:\cockpit-api-poc` is untouched. A provider adapter uses native `fetch` and a configured base URL; no provider-specific credentials belong in business modules.
 
-## Task 1.5.1 — Current maintenance checkpoint
+## Task 1.5.2 — Current Subscription catalog checkpoint
+
+Admin can configure Category → Product → Service Tier → Plan → Plan Version. A new Product requires an active Category. A Plan fixes one Tier and one duration in exact seconds. Publishing snapshots the Tier name, code, description and requirements with the exact XTR integer price and explicit Model Rights. A new publication retires the previous current version atomically. Existing purchased terms and rights are immutable.
+
+New commercial records are `SUBSCRIPTION`. Historical `LEGACY_CREDIT` records retain their original values, Ledger order and authorized read access. Subscription versions have `credit_units: null`. Model Rights have `tariffId: null`. Pending Subscription Entitlements have `credit_applicable: false`, NULL wallet and validity fields, and `source_allocation_status: "NOT_IMPLEMENTED"`.
+
+| Admin route | Contract |
+| --- | --- |
+| `POST /admin/categories`, `GET /admin/categories`, `GET/PATCH /admin/categories/:categoryId` | Create, list, inspect and update Category metadata or status |
+| `POST /admin/products`, `PATCH /admin/products/:productId` | Set `categoryId` on new or existing Products |
+| `POST/GET /admin/products/:productId/service-tiers`, `GET/PATCH /admin/products/:productId/service-tiers/:tierId` | Manage Product-scoped Tiers. PATCH `status` to `DISABLED` to stop new commercial use. |
+| `POST /admin/products/:productId/plans`, `POST/GET /admin/plans/:planId/versions`, `GET /admin/plans/:planId/versions/:versionId` | Configure stable Plan identity, publish and read immutable purchased terms |
+| `POST /admin/plans/:planId/versions/:versionId/retire` | Retire a version without altering purchased terms |
+| `POST/GET /admin/customers/:customerId/entitlements`, `GET /admin/customers/:customerId/entitlements/:entitlementId` | Grant independently, read scoped history, or replay a grant with the same Customer reference and terms |
+| `POST /admin/customers/:customerId/entitlements/:entitlementId/revoke` | Revoke a pending grant while retaining history |
+
+Representative synthetic Tier requirements and publication DTOs follow. Capability identifiers are unique lowercase labels of up to 64 characters, at most 32 per Tier. The two descriptive references accept up to 160 characters each. These fields declare requirements for future verification and perform no quota enforcement.
+
+```json
+{"code":"SYNTH_PLUS","name":"Synthetic Plus","requirements":{"requiredCapabilities":["response.streaming"],"usageAllowanceRef":"synthetic-allowance","resetPolicyRef":"synthetic-reset"}}
+```
+
+```json
+{"serviceTierId":"00000000-0000-4000-8000-000000000001","durationSeconds":604800,"priceAmount":"250","currency":"XTR","modelRights":[{"productModelId":"00000000-0000-4000-8000-000000000002"}]}
+```
+
+The publication Tier and duration must match the Plan. `priceAmount` is an exact nonnegative decimal string. Grant with `planVersionId`, `operationReference` and `reason`. Omitting `activate` or setting it to `false` creates a pending grant. `activate: true` returns 409 and creates no grant. The standalone `/activate` endpoint remains 503 even when Customer-level Source coverage exists. Tariff creation, Credit adjustments and financial resolution remain disabled.
+
+For a new grant, the Customer and catalog must be active and the Subscription version must be the current published version. The version must include at least one Model Right. Every included Product Model must belong to the Plan's Product, be active and use the supported `OPENAI_RESPONSES` protocol. If any included model is unavailable, a new grant returns HTTP 409 (`Operation conflict`). Plan list and detail both return `current_version_id: null` while the catalog is ineligible for sale. Customer eligibility is checked during the grant.
+
+Version GET continues to expose published terms and Model Rights for historical reads. Disabling a model preserves existing Entitlements and allows equivalent grant retries to return the original Entitlement. A conflicting retry returns HTTP 409. Re-enabling every required model makes the same published version available again when the other catalog conditions hold.
+
+Gateway execution and discovery still return authenticated **503**. New Subscription grants create no Credit, API Key, Source allocation or execution rows. Owned pending Entitlements may be configured as preferred by Universal and Restricted keys. The API continues to report `live_gateway_policy_enforced: false`.
+
+Apply migrations through **012** and both current grants scripts for isolated local setup. Sales eligibility uses local catalog data. Provider capability verification, Source inventory and actual fulfillment are separate work. Dedicated Source allocation and compatibility verification need exact Product/Tier requirements, model mapping, Agent capabilities, remaining Source validity, upstream allowances/reset and independent allowance identity, Customer isolation, health/failure evidence, conversation continuity and commercial authorization.
+
+## Task 1.5.1 — Historical maintenance checkpoint
+
+> Historical record. Subscription-only publication and pending grants are now available through the Task 1.5.2 Admin contract above.
 
 New AI execution and model discovery are temporarily unavailable. Valid TNS API keys receive a generic HTTP 503 from `POST /v1/responses` (JSON and SSE) and `GET /v1/models`. Authentication, per-Customer abuse limits and body-size bounds still apply. These requests create no new Usage, reservations or debits and send no upstream POST.
 
@@ -26,7 +64,7 @@ docker compose up -d postgres
 npm run migrate
 ```
 
-As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration 008, apply both grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
+As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration **012**, apply both current grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
 
 ```powershell
 Get-Content -Raw deploy/least-privilege.sql | docker compose exec -T postgres psql -U gateway -d gateway -v ON_ERROR_STOP=1
@@ -43,7 +81,7 @@ Bootstrap prints `{clientId, apiKeyId, apiKey}` once after committing. Deliver i
 
 ## Neon Cloud PostgreSQL (Task 0.2)
 
-> Historical milestone record. The current checkout requires migration 008 and both grants scripts before application startup. The Final Patch was verified on isolated local PostgreSQL.
+> Historical milestone record. See the current local setup above for migration and ACL requirements.
 
 Keep the existing `pg` driver and repositories. Runtime uses a restricted SQL-created `gateway_runtime` role on the pooled endpoint. Put its `DATABASE_URL` in `.env`; put the owner's unpooled `DATABASE_DIRECT_URL` in the separately protected `.env.admin` (see `.env.admin.example`). Both must target the same branch/database. URL encode passwords. For example:
 
@@ -126,7 +164,7 @@ npm run test:integration
 
 Tests use mock upstreams and isolated real PostgreSQL clusters in `.test-data`. The `embedded-postgres` dev dependency supplies binaries; Windows uses `pg_ctl` to drop an administrator token, and Linux should run as a regular user. The helper automatically hydrates required binary links. No global service or OS user is installed. Test passwords are random and clusters are removed after success. Interrupted tests can leave directories; stop the corresponding test cluster before removal. Allow sufficient disk space.
 
-`npm test` runs the active maintenance contract and compatible unchanged baseline tests. `npm run test:integration` selects maintenance integration tests. `scripts/test-maintenance.cjs` lists historical and mixed contract files, whose original names and assertions run against the isolated Task 1.4 snapshot at `2ffea73ff30c070d3c71f3d4241983a9ea150fca`. See `IMPLEMENTATION.md` for both actual results. The old remote smoke aliases were removed from this checkout.
+`npm test` runs the active Subscription catalog, retained maintenance and compatible historical regression tests. `npm run test:integration` selects the three active integration files for Subscription, populated migration and maintenance. Run `npm test` in the isolated Task 1.5.1 snapshot at `3ee0f5cdf46cd53e1fb662c6aa4543188b9e3eb6` for its original contract. `scripts/test-maintenance.cjs` identifies the remaining Task 1.4 historical and mixed files, preserved at `2ffea73ff30c070d3c71f3d4241983a9ea150fca`.
 
 ### Real end-to-end verification (Task 0.2)
 

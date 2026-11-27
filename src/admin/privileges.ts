@@ -11,20 +11,22 @@ const adminPolicy: TablePolicy = {
   admin_users: {'SELECT':['id','login','password_hash','display_name','role','active','created_at','updated_at','session_version']},
   admin_sessions: {'SELECT':'*','UPDATE':['revoked_at']},
   admin_audit_logs: {'SELECT':'*','INSERT':'*'},
-  products: {'SELECT':'*','INSERT':['code','name','description','status'],'UPDATE':['name','description','status','updated_at']},
+  products: {'SELECT':['id','code','name','description','status','created_at','updated_at','category_id'],'UPDATE':['name','description','status','updated_at','category_id']},
   product_models: {'SELECT':'*','INSERT':['product_id','public_model_id','protocol','status'],'UPDATE':['status','updated_at']},
   source_model_mappings: {'SELECT':'*'},
-  plans: {'SELECT':'*','INSERT':['product_id','code','name'],'UPDATE':['name','status','updated_at']},
-  plan_versions: {'SELECT':'*'},
+  plans: {'SELECT':['id','product_id','code','name','status','created_at','updated_at','commercial_kind','service_tier_id','duration_seconds'],'UPDATE':['name','status','updated_at']},
+  plan_versions: {'SELECT':['id','plan_id','product_id','version','credit_units','duration_seconds','price_amount','currency','publication_status','created_at','published_at','commercial_kind','service_tier_id','tier_snapshot']},
   model_tariffs: {'SELECT':'*'},
-  plan_version_models: {'SELECT':'*'},
-  entitlements: {'SELECT':'*'},
+  plan_version_models: {'SELECT':['plan_version_id','product_id','product_model_id','tariff_id','commercial_kind']},
+  entitlements: {'SELECT':['id','client_id','plan_version_id','status','starts_at','expires_at','activated_at','revoked_at','balance_units','reserved_units','grant_reference','grant_reason','grant_actor','grant_immediate','created_at','commercial_kind']},
   credit_ledger: {'SELECT':'*'},
   credit_reservations: {},
   request_billing: {'SELECT':'*'},
   billing_evidence: {'SELECT':'*'},
   billing_resolutions: {'SELECT':'*'},
 
+  categories: {'SELECT':['id','code','name','description','status','created_at','updated_at'],'INSERT':['code','name','description','status'],'UPDATE':['name','description','status','updated_at']},
+  service_tiers: {'SELECT':['id','product_id','code','name','description','status','requirements','created_at','updated_at'],'UPDATE':['name','description','status','requirements','updated_at']},
   catalog_source_coverage: {'SELECT':'*'},
 };
 // Maintenance runtime can authenticate and read Customer-scoped historical Usage.
@@ -49,6 +51,18 @@ const functions = [
   ['public.billing_recover(integer)',null,true],
   ['public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint)',null,true],
 
+  ['public.subscription_valid_requirements(jsonb)','admin',false],
+  ['public.subscription_guard_identity()',null,false],
+  ['public.subscription_guard_financial_insert()',null,false],
+  ['public.subscription_require_category(uuid)','admin',false],
+  ['public.subscription_guard_product_category()',null,false],
+  ['public.subscription_create_product(uuid,text,text,text,text)','admin',true],
+  ['public.subscription_require_tier(uuid,uuid)',null,false],
+  ['public.subscription_create_tier(uuid,text,text,text,jsonb)','admin',true],
+  ['public.subscription_create_plan(uuid,uuid,text,text,integer)','admin',true],
+  ['public.subscription_publish_plan(uuid,uuid,integer,bigint,text,uuid[])','admin',true],
+  ['public.subscription_grant_pending(uuid,uuid,text,text,uuid)','admin',true],
+  ['public.subscription_models_available(uuid,uuid)','admin',false],
   ['public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid)',null,true],
   ['public.issue_admin_session(uuid,uuid,text,timestamptz,text,bigint)','admin',true],
   ['public.revoke_admin_sessions_on_disable()',null,true],
@@ -75,8 +89,11 @@ type Queryable=Pick<Pool,'query'>;
 export function validateAdminPrivileges(pool: Queryable) {
   return validatePrivileges(pool,'admin',adminPolicy);
 }
-export function validateGatewayPrivileges(pool: Queryable) {
-  return validatePrivileges(pool,'gateway',gatewayPolicy);
+export async function validateGatewayPrivileges(pool: Queryable) {
+  const migrations=await pool.query(`SELECT version FROM public.schema_migrations
+    WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql')`);
+  if (migrations.rowCount!==2) throw new Error('Application privilege validation requires migrations 011 and 012');
+  await validatePrivileges(pool,'gateway',gatewayPolicy);
 }
 
 async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy) {
@@ -104,7 +121,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
     CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES')) p(operation)
     WHERE n.nspname='public' AND c.relname=ANY($1) AND a.attnum>0 AND NOT a.attisdropped
   `,[tables])).rows;
-  if (new Set(rows.map(row=>row.relname)).size!==tables.length) throw new Error('Application privilege validation requires migration 010');
+  if (new Set(rows.map(row=>row.relname)).size!==tables.length) throw new Error('Application privilege validation requires migration 011');
   for (const row of rows) {
     const permitted=policy[row.relname]?.[row.operation];
     if (row.public_acl || row.grantable || row.allowed!==(permitted==='*' || (permitted?.includes(row.attname) ?? false))) {

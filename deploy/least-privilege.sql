@@ -1,5 +1,12 @@
--- Apply as the database owner after migration 010, with old applications and workers stopped.
+-- Apply as the database owner after migration 012, with old applications and workers stopped.
 BEGIN;
+
+DO $migration$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='011_subscription_catalog.sql')
+    THEN RAISE EXCEPTION 'Subscription Catalog migration 011 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='012_subscription_commercial_eligibility.sql')
+    THEN RAISE EXCEPTION 'Subscription commercial eligibility migration 012 required'; END IF;
+END $migration$;
 
 DO $$
 DECLARE t record;
@@ -15,7 +22,7 @@ BEGIN
   -- Table REVOKE does not clear column ACLs. Reset both, including PUBLIC grants.
   FOR t IN SELECT c.relname,string_agg(quote_ident(a.attname),',' ORDER BY a.attnum) AS columns
     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
-    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions')
+    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions')
       AND a.attnum>0 AND NOT a.attisdropped
     GROUP BY c.relname LOOP
     EXECUTE format('REVOKE ALL ON TABLE public.%I FROM gateway_runtime,PUBLIC',t.relname);
@@ -64,7 +71,19 @@ REVOKE ALL ON FUNCTION
   public.catalog_revoke(uuid,uuid,text,uuid),
   public.catalog_adjust(uuid,uuid,text,bigint,text,uuid),
   public.catalog_reserve(uuid,text,uuid,uuid,bigint),
-  public.catalog_finish_reservation(text,text,bigint)
+  public.catalog_finish_reservation(text,text,bigint),
+  public.subscription_valid_requirements(jsonb),
+  public.subscription_guard_identity(),
+  public.subscription_guard_financial_insert(),
+  public.subscription_require_category(uuid),
+  public.subscription_guard_product_category(),
+  public.subscription_create_product(uuid,text,text,text,text),
+  public.subscription_require_tier(uuid,uuid),
+  public.subscription_create_tier(uuid,text,text,text,jsonb),
+  public.subscription_create_plan(uuid,uuid,text,text,integer),
+  public.subscription_publish_plan(uuid,uuid,integer,bigint,text,uuid[]),
+  public.subscription_grant_pending(uuid,uuid,text,text,uuid),
+  public.subscription_models_available(uuid,uuid)
 FROM gateway_runtime,PUBLIC;
 
 GRANT SELECT(id,active) ON public.clients TO gateway_runtime;
@@ -93,14 +112,14 @@ BEGIN
     SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
     CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES')) p(operation)
     LEFT JOIN allowed g ON g.relation=c.relname AND g.operation=p.operation
-    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions')
+    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions')
       AND a.attnum>0 AND NOT a.attisdropped
       AND (has_column_privilege('gateway_runtime',c.oid,a.attnum,p.operation)
         IS DISTINCT FROM (g.relation IS NOT NULL AND (g.columns IS NULL OR a.attname=ANY(g.columns)))
         OR has_column_privilege('gateway_runtime',c.oid,a.attnum,p.operation||' WITH GRANT OPTION')
         OR EXISTS (SELECT 1 FROM aclexplode(a.attacl) WHERE grantee=0)))
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions')
+      WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions')
         AND (has_table_privilege('gateway_runtime',c.oid,'DELETE,TRUNCATE,TRIGGER')
           OR CASE WHEN current_setting('server_version_num')::integer>=170000
             THEN has_table_privilege('gateway_runtime',c.oid,'MAINTAIN') ELSE false END
@@ -121,6 +140,18 @@ BEGIN
       ('public.billing_recover(integer)',false,true),
       ('public.billing_resolve(uuid,uuid,text,text,text,text,bigint,bigint,bigint)',false,true),
 
+      ('public.subscription_valid_requirements(jsonb)',false,false),
+      ('public.subscription_guard_identity()',false,false),
+      ('public.subscription_guard_financial_insert()',false,false),
+      ('public.subscription_require_category(uuid)',false,false),
+      ('public.subscription_guard_product_category()',false,false),
+      ('public.subscription_create_product(uuid,text,text,text,text)',false,true),
+      ('public.subscription_require_tier(uuid,uuid)',false,false),
+      ('public.subscription_create_tier(uuid,text,text,text,jsonb)',false,true),
+      ('public.subscription_create_plan(uuid,uuid,text,text,integer)',false,true),
+      ('public.subscription_publish_plan(uuid,uuid,integer,bigint,text,uuid[])',false,true),
+      ('public.subscription_grant_pending(uuid,uuid,text,text,uuid)',false,true),
+      ('public.subscription_models_available(uuid,uuid)',false,false),
       ('public.admit_request(uuid,uuid,uuid,text,text,uuid,uuid)',false,true),
       ('public.issue_admin_session(uuid,uuid,text,timestamptz,text,bigint)',false,true),
       ('public.revoke_admin_sessions_on_disable()',false,true),

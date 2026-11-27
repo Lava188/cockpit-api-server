@@ -13,7 +13,6 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
   async onModuleInit() {
     try {
-      await this.pool.query('SELECT 1 FROM schema_migrations LIMIT 1');
       await validateGatewayPrivileges(this.pool);
     } catch {
       await this.onModuleDestroy().catch(()=>{});

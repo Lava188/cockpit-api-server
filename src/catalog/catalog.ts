@@ -41,16 +41,68 @@ function patch(value: unknown, fields: string[]) {
 const operationStatus=(value: unknown)=>v.enumeration(value,['ACTIVE','DISABLED']);
 const description=(value: unknown)=>value===null || value===undefined ? null : v.text(value,2000);
 
+function duration(value: unknown) {
+  return v.integer(value,0,1,315360000) || v.invalid();
+}
+
+function tierRequirements(value: unknown) {
+  const input=v.object(value,['requiredCapabilities','usageAllowanceRef','resetPolicyRef']);
+  const requirements: v.Input={};
+  for (const key of ['usageAllowanceRef','resetPolicyRef']) {
+    if (input[key]!==undefined) requirements[key]=v.text(input[key],160);
+  }
+  const capabilities=input.requiredCapabilities;
+  if (capabilities!==undefined) {
+    if (!Array.isArray(capabilities) || capabilities.length>32 || new Set(capabilities).size!==capabilities.length
+      || capabilities.some(item=>typeof item!=='string' || !/^[a-z][a-z0-9_.-]{0,63}$/.test(item))) return v.invalid();
+    requirements.requiredCapabilities=capabilities;
+  }
+  return JSON.stringify(requirements);
+}
+
 const rightsSummary=`SELECT coalesce(jsonb_agg(jsonb_build_object(
   'productModelId',m.id,'publicModelId',m.public_model_id,'tariffId',t.id,'tariffVersion',t.version,
   'inputRateUnits',t.input_rate_units::text,'outputRateUnits',t.output_rate_units::text
 ) ORDER BY m.public_model_id),'[]'::jsonb)
 FROM public.plan_version_models r JOIN public.product_models m ON m.id=r.product_model_id
-JOIN public.model_tariffs t ON t.id=r.tariff_id WHERE r.plan_version_id=pv.id`;
+LEFT JOIN public.model_tariffs t ON t.id=r.tariff_id WHERE r.plan_version_id=pv.id`;
+
+const planSummary=`SELECT p.*,CASE WHEN p.commercial_kind='SUBSCRIPTION' AND p.status='ACTIVE'
+  AND product.status='ACTIVE' AND category.status='ACTIVE' AND tier.status='ACTIVE'
+  AND public.subscription_models_available(pv.id,p.product_id) THEN pv.id END AS current_version_id
+  FROM public.plans p JOIN public.products product ON product.id=p.product_id
+  LEFT JOIN public.categories category ON category.id=product.category_id
+  LEFT JOIN public.service_tiers tier ON tier.id=p.service_tier_id
+  LEFT JOIN public.plan_versions pv ON pv.plan_id=p.id AND pv.publication_status='PUBLISHED'`;
 
 @Injectable()
 export class CatalogManagement {
   constructor(private readonly db: AdminDatabase, private readonly policy: UpstreamPolicy) {}
+
+  getCategory(id: string) {
+    return one(this.db.pool,'SELECT * FROM public.categories WHERE id=$1',[v.uuid(id)]);
+  }
+  listCategories(query: unknown) {
+    return page(this.db.pool,'SELECT * FROM public.categories ORDER BY created_at DESC,id DESC',[],query);
+  }
+  createCategory(actor: string, input: unknown) {
+    const b=v.object(input,['code','name','description','status']);
+    const args=[code(b.code),v.text(b.name),description(b.description),optional(b.status,operationStatus) ?? 'ACTIVE'];
+    return auditedMutation(this.db,actor,'CATEGORY_CREATE','category',async c=>{
+      const row=await one(c,'INSERT INTO public.categories(code,name,description,status) VALUES($1,$2,$3,$4) RETURNING *',args);
+      return {id:row.id,result:row};
+    });
+  }
+  updateCategory(actor: string, id: string, input: unknown) {
+    const b=patch(input,['name','description','status']);
+    const args=[v.uuid(id),optional(b.name,v.text),Object.hasOwn(b,'description'),description(b.description),optional(b.status,operationStatus)];
+    return auditedMutation(this.db,actor,'CATEGORY_UPDATE','category',async c=>{
+      await lockCoverage(c);
+      const row=await one(c,`UPDATE public.categories SET name=coalesce($2,name),description=CASE WHEN $3 THEN $4 ELSE description END,
+        status=coalesce($5,status),updated_at=clock_timestamp() WHERE id=$1 RETURNING *`,args);
+      return {id,result:row,metadata:{fields:Object.keys(b)}};
+    });
+  }
 
   private product(id: string) {
     return one(this.db.pool,'SELECT * FROM public.products WHERE id=$1',[v.uuid(id)]);
@@ -61,23 +113,53 @@ export class CatalogManagement {
   }
 
   createProduct(actor: string, input: unknown) {
-    const b=v.object(input,['code','name','description','status']);
-    const params=[code(b.code),v.text(b.name),description(b.description),optional(b.status,operationStatus) ?? 'ACTIVE'];
+    const b=v.object(input,['categoryId','code','name','description','status']);
+    const params=[v.uuid(b.categoryId),code(b.code),v.text(b.name),description(b.description),optional(b.status,operationStatus) ?? 'ACTIVE'];
     return auditedMutation(this.db,actor,'PRODUCT_CREATE','product',async c=>{
-      const row=await one(c,'INSERT INTO public.products(code,name,description,status) VALUES($1,$2,$3,$4) RETURNING *',params);
-      return {id:row.id,result:row};
+      const {id}=await one(c,'SELECT public.subscription_create_product($1,$2,$3,$4,$5) AS id',params);
+      return {id,result:await one(c,'SELECT * FROM public.products WHERE id=$1',[id])};
     });
   }
 
   updateProduct(actor: string, id: string, input: unknown) {
-    const b=patch(input,['name','description','status']);
-    const params=[v.uuid(id),optional(b.name,v.text),Object.hasOwn(b,'description'),description(b.description),optional(b.status,operationStatus)];
+    const b=patch(input,['categoryId','name','description','status']);
+    const params=[v.uuid(id),optional(b.name,v.text),Object.hasOwn(b,'description'),description(b.description),
+      optional(b.status,operationStatus),optional(b.categoryId,v.uuid)];
     return auditedMutation(this.db,actor,'PRODUCT_UPDATE','product',async c=>{
       await lockCoverage(c);
       const row=await one(c,`UPDATE public.products SET name=coalesce($2,name),
-        description=CASE WHEN $3 THEN $4 ELSE description END,status=coalesce($5,status),updated_at=clock_timestamp()
+        description=CASE WHEN $3 THEN $4 ELSE description END,status=coalesce($5,status),
+        category_id=coalesce($6,category_id),updated_at=clock_timestamp()
         WHERE id=$1 RETURNING *`,params);
       return {id,result:row,metadata:{fields:Object.keys(b)}};
+    });
+  }
+
+  getTier(product: string, id: string) {
+    return one(this.db.pool,'SELECT * FROM public.service_tiers WHERE product_id=$1 AND id=$2',[v.uuid(product),v.uuid(id)]);
+  }
+  async listTiers(product: string, query: unknown) {
+    await this.product(product);
+    return page(this.db.pool,'SELECT * FROM public.service_tiers WHERE product_id=$1 ORDER BY created_at DESC,id DESC',[product],query);
+  }
+  createTier(actor: string, product: string, input: unknown) {
+    const b=v.object(input,['code','name','description','requirements']);
+    const args=[v.uuid(product),code(b.code),v.text(b.name),description(b.description),tierRequirements(b.requirements===undefined ? {} : b.requirements)];
+    return auditedMutation(this.db,actor,'SERVICE_TIER_CREATE','service_tier',async c=>{
+      const {id}=await one(c,'SELECT public.subscription_create_tier($1,$2,$3,$4,$5) AS id',args);
+      return {id,result:await one(c,'SELECT * FROM public.service_tiers WHERE id=$1',[id]),metadata:{productId:product}};
+    });
+  }
+  updateTier(actor: string, product: string, id: string, input: unknown) {
+    const b=patch(input,['name','description','status','requirements']);
+    const args=[v.uuid(product),v.uuid(id),optional(b.name,v.text),Object.hasOwn(b,'description'),description(b.description),
+      optional(b.status,operationStatus),optional(b.requirements,tierRequirements)];
+    return auditedMutation(this.db,actor,'SERVICE_TIER_UPDATE','service_tier',async c=>{
+      await lockCoverage(c);
+      const row=await one(c,`UPDATE public.service_tiers SET name=coalesce($3,name),description=CASE WHEN $4 THEN $5 ELSE description END,
+        status=coalesce($6,status),requirements=coalesce($7,requirements),updated_at=clock_timestamp()
+        WHERE product_id=$1 AND id=$2 RETURNING *`,args);
+      return {id,result:row,metadata:{productId:product,fields:Object.keys(b)}};
     });
   }
 
@@ -155,25 +237,20 @@ export class CatalogManagement {
   }
 
   getPlan(id: string) {
-    return one(this.db.pool,`SELECT p.*,CASE WHEN p.status='ACTIVE' AND product.status='ACTIVE' THEN pv.id END AS current_version_id
-      FROM public.plans p JOIN public.products product ON product.id=p.product_id
-      LEFT JOIN public.plan_versions pv ON pv.plan_id=p.id AND pv.publication_status='PUBLISHED' WHERE p.id=$1`,[v.uuid(id)]);
+    return one(this.db.pool,`${planSummary} WHERE p.id=$1`,[v.uuid(id)]);
   }
 
   async listPlans(product: string, query: unknown) {
     await this.product(product);
-    return page(this.db.pool,`SELECT p.*,CASE WHEN p.status='ACTIVE' AND product.status='ACTIVE' THEN pv.id END AS current_version_id
-      FROM public.plans p JOIN public.products product ON product.id=p.product_id
-      LEFT JOIN public.plan_versions pv ON pv.plan_id=p.id AND pv.publication_status='PUBLISHED'
-      WHERE p.product_id=$1 ORDER BY p.created_at DESC,p.id DESC`,[product],query);
+    return page(this.db.pool,`${planSummary} WHERE p.product_id=$1 ORDER BY p.created_at DESC,p.id DESC`,[product],query);
   }
 
   createPlan(actor: string, product: string, input: unknown) {
-    const b=v.object(input,['code','name']);
-    const params=[v.uuid(product),code(b.code),v.text(b.name)];
+    const b=v.object(input,['serviceTierId','durationSeconds','code','name']);
+    const params=[v.uuid(product),v.uuid(b.serviceTierId),code(b.code),v.text(b.name),duration(b.durationSeconds)];
     return auditedMutation(this.db,actor,'PLAN_CREATE','plan',async c=>{
-      const row=await one(c,'INSERT INTO public.plans(product_id,code,name) VALUES($1,$2,$3) RETURNING *',params);
-      return {id:row.id,result:row,metadata:{productId:product}};
+      const {id}=await one(c,'SELECT public.subscription_create_plan($1,$2,$3,$4,$5) AS id',params);
+      return {id,result:await one(c,'SELECT * FROM public.plans WHERE id=$1',[id]),metadata:{productId:product}};
     });
   }
 
@@ -194,24 +271,23 @@ export class CatalogManagement {
   getVersion(plan: string, id: string) { return this.version(this.db.pool,plan,id); }
   async listVersions(plan: string, query: unknown) {
     await this.getPlan(plan);
-    return page(this.db.pool,`SELECT * FROM public.plan_versions
-      WHERE plan_id=$1 AND publication_status<>'DRAFT' ORDER BY version DESC`,[plan],query);
+    return page(this.db.pool,`SELECT pv.*,(${rightsSummary}) AS model_rights FROM public.plan_versions pv
+      WHERE pv.plan_id=$1 AND pv.publication_status<>'DRAFT' ORDER BY pv.version DESC`,[plan],query);
   }
 
   publishVersion(actor: string, plan: string, input: unknown) {
-    const b=v.object(input,['creditUnits','durationSeconds','priceAmount','currency','modelRights']);
-    const credit=exactInteger(b.creditUnits,1n).toString(),price=exactInteger(b.priceAmount).toString();
-    const duration=v.integer(b.durationSeconds,0,1,315360000);
+    const b=v.object(input,['serviceTierId','durationSeconds','priceAmount','currency','modelRights']);
+    const price=exactInteger(b.priceAmount).toString();
     const currency=v.enumeration(b.currency,['XTR']);
-    if (!duration || !Array.isArray(b.modelRights) || !b.modelRights.length || b.modelRights.length>200) return v.invalid();
+    if (!Array.isArray(b.modelRights) || !b.modelRights.length || b.modelRights.length>200) return v.invalid();
     const rights=b.modelRights.map(item=>{
-      const r=v.object(item,['productModelId','tariffId']);
-      return {model:v.uuid(r.productModelId).toLowerCase(),tariff:v.uuid(r.tariffId)};
+      const r=v.object(item,['productModelId']);
+      return v.uuid(r.productModelId).toLowerCase();
     });
-    if (new Set(rights.map(r=>r.model)).size!==rights.length) return v.invalid();
-    const params=[v.uuid(plan),credit,duration,price,currency,rights.map(r=>r.model),rights.map(r=>r.tariff)];
+    if (new Set(rights).size!==rights.length) return v.invalid();
+    const params=[v.uuid(plan),v.uuid(b.serviceTierId),duration(b.durationSeconds),price,currency,rights];
     return auditedMutation(this.db,actor,'PLAN_VERSION_PUBLISH','plan_version',async c=>{
-      const {id}=await one(c,'SELECT public.catalog_publish_plan($1,$2,$3,$4,$5,$6,$7) AS id',params);
+      const {id}=await one(c,'SELECT public.subscription_publish_plan($1,$2,$3,$4,$5,$6) AS id',params);
       return {id,result:await this.version(c,plan,id),metadata:{planId:plan,modelCount:rights.length}};
     });
   }

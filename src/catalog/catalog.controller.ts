@@ -8,6 +8,26 @@ import { EntitlementManagement } from './entitlements.js';
 export class CatalogController {
   constructor(private readonly catalog: CatalogManagement, private readonly entitlements: EntitlementManagement) {}
 
+  @Post('categories')
+  createCategory(@Req() request: AdminRequest, @Body() body: unknown) {
+    return this.catalog.createCategory(request.admin.id, body);
+  }
+
+  @Get('categories')
+  listCategories(@Query() query: unknown) {
+    return this.catalog.listCategories(query);
+  }
+
+  @Get('categories/:categoryId')
+  getCategory(@Param('categoryId') categoryId: string) {
+    return this.catalog.getCategory(categoryId);
+  }
+
+  @Patch('categories/:categoryId')
+  updateCategory(@Req() request: AdminRequest, @Param('categoryId') categoryId: string, @Body() body: unknown) {
+    return this.catalog.updateCategory(request.admin.id, categoryId, body);
+  }
+
   @Post('products')
   createProduct(@Req() request: AdminRequest, @Body() body: unknown) {
     return this.catalog.createProduct(request.admin.id, body);
@@ -26,6 +46,26 @@ export class CatalogController {
   @Patch('products/:productId')
   updateProduct(@Req() request: AdminRequest, @Param('productId') productId: string, @Body() body: unknown) {
     return this.catalog.updateProduct(request.admin.id, productId, body);
+  }
+
+  @Post('products/:productId/service-tiers')
+  createTier(@Req() request: AdminRequest, @Param('productId') productId: string, @Body() body: unknown) {
+    return this.catalog.createTier(request.admin.id, productId, body);
+  }
+
+  @Get('products/:productId/service-tiers')
+  listTiers(@Param('productId') productId: string, @Query() query: unknown) {
+    return this.catalog.listTiers(productId, query);
+  }
+
+  @Get('products/:productId/service-tiers/:tierId')
+  getTier(@Param('productId') productId: string, @Param('tierId') tierId: string) {
+    return this.catalog.getTier(productId, tierId);
+  }
+
+  @Patch('products/:productId/service-tiers/:tierId')
+  updateTier(@Req() request: AdminRequest, @Param('productId') productId: string, @Param('tierId') tierId: string, @Body() body: unknown) {
+    return this.catalog.updateTier(request.admin.id, productId, tierId, body);
   }
 
   @Post('products/:productId/models')
@@ -87,7 +127,9 @@ export class CatalogController {
   }
 
   @Post('plans/:planId/versions')
-  publishVersion(): never { throw new ServiceUnavailableException(); }
+  publishVersion(@Req() request: AdminRequest, @Param('planId') planId: string, @Body() body: unknown) {
+    return this.catalog.publishVersion(request.admin.id, planId, body);
+  }
 
   @Get('plans/:planId/versions')
   listVersions(@Param('planId') planId: string, @Query() query: unknown) {
@@ -105,7 +147,9 @@ export class CatalogController {
   }
 
   @Post('customers/:customerId/entitlements')
-  grant(): never { throw new ServiceUnavailableException(); }
+  grant(@Req() request: AdminRequest, @Param('customerId') customerId: string, @Body() body: unknown) {
+    return this.entitlements.grant(request.admin.id, customerId, body);
+  }
 
   @Get('customers/:customerId/entitlements')
   list(@Param('customerId') customerId: string, @Query() query: unknown) {

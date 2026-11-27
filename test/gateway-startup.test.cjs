@@ -64,6 +64,9 @@ test('real NestJS startup enforces Gateway ACLs with or without the Admin pool',
       ['direct unbilled request INSERT','GRANT INSERT(id) ON api_requests TO gateway_runtime','REVOKE INSERT(id) ON api_requests FROM gateway_runtime'],
       ['Credit Ledger table SELECT','GRANT SELECT ON credit_ledger TO gateway_runtime','REVOKE SELECT ON credit_ledger FROM gateway_runtime'],
       ['API Key column SELECT','GRANT SELECT(label) ON api_keys TO gateway_runtime','REVOKE SELECT(label) ON api_keys FROM gateway_runtime'],
+      ['Subscription Category SELECT','GRANT SELECT(id) ON categories TO gateway_runtime','REVOKE SELECT(id) ON categories FROM gateway_runtime'],
+      ['Subscription grant EXECUTE','GRANT EXECUTE ON FUNCTION public.subscription_grant_pending(uuid,uuid,text,text,uuid) TO gateway_runtime','REVOKE EXECUTE ON FUNCTION public.subscription_grant_pending(uuid,uuid,text,text,uuid) FROM gateway_runtime'],
+      ['Subscription availability EXECUTE','GRANT EXECUTE ON FUNCTION public.subscription_models_available(uuid,uuid) TO gateway_runtime','REVOKE EXECUTE ON FUNCTION public.subscription_models_available(uuid,uuid) FROM gateway_runtime'],
       ['financial function EXECUTE',
         'GRANT EXECUTE ON FUNCTION public.catalog_finish_reservation(text,text,bigint) TO gateway_runtime',
         'REVOKE EXECUTE ON FUNCTION public.catalog_finish_reservation(text,text,bigint) FROM gateway_runtime']
@@ -76,11 +79,33 @@ test('real NestJS startup enforces Gateway ACLs with or without the Admin pool',
         assert.match((await start()).stdout,/READY/);
       });
     }
+    await t.test('startup refuses the missing 011 migration record even when objects exist',async()=>{
+      await db.pool.query("UPDATE schema_migrations SET version='fixture-withheld' WHERE version='011_subscription_catalog.sql'");
+      try { await denied(); }
+      finally { await db.pool.query("UPDATE schema_migrations SET version='011_subscription_catalog.sql' WHERE version='fixture-withheld'"); }
+      assert.match((await start()).stdout,/READY/);
+    });
     await t.test('configured Admin pool keeps its independent mandatory validation',async()=>{
       await db.pool.query(`CREATE ROLE source_admin LOGIN NOINHERIT PASSWORD '${adminUrl.password}'`);
       await db.pool.query(await readFile('deploy/source-admin-privileges.sql','utf8'));
       assert.match((await start({ADMIN_DATABASE_URL:adminUrl.href})).stdout,/READY/);
       await denied({ADMIN_DATABASE_URL:db.url},/Application database role must be restricted/);
+    });
+    await t.test('startup refuses the missing 012 migration record even when objects exist',async()=>{
+      await db.pool.query("UPDATE schema_migrations SET version='fixture-withheld' WHERE version='012_subscription_commercial_eligibility.sql'");
+      try { await denied(); }
+      finally { await db.pool.query("UPDATE schema_migrations SET version='012_subscription_commercial_eligibility.sql' WHERE version='fixture-withheld'"); }
+      assert.match((await start()).stdout,/READY/);
+    });
+    await t.test('Admin startup rejects grant option and PUBLIC leakage on new Subscription objects',async()=>{
+      const signature='public.subscription_grant_pending(uuid,uuid,text,text,uuid)';
+      await db.pool.query('GRANT EXECUTE ON FUNCTION '+signature+' TO source_admin WITH GRANT OPTION');
+      try { await denied({ADMIN_DATABASE_URL:adminUrl.href},/function privileges mismatch/); }
+      finally { await db.pool.query('REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION '+signature+' FROM source_admin'); }
+      await db.pool.query('GRANT SELECT(requirements) ON service_tiers TO PUBLIC');
+      try { await denied({ADMIN_DATABASE_URL:adminUrl.href}); }
+      finally { await db.pool.query('REVOKE SELECT(requirements) ON service_tiers FROM PUBLIC'); }
+      assert.match((await start({ADMIN_DATABASE_URL:adminUrl.href})).stdout,/READY/);
     });
   } finally { await db.close(); }
 });

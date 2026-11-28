@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 2,
+  "runId": "5b6bbc79-725f-4144-b440-d7f4010801fd",
+  "approvalRef": "example-direct-approval",
+  "operatorApprovalRef": "operator-approval-pending",
+  "scopeRef": "example-direct-project",
+  "workloads": [
+    "B203",
+    "B204"
+  ],
+  "limits": {
+    "requestCount": 2,
+    "maxOutputTokens": 32,
+    "maxDurationMs": 10000
+  },
+  "maxInputBytes": 64,
+  "requestTimeoutMs": 4000,
+  "joinRetentionMs": 900000,
+  "measurementMode": "RESPONSE_ONLY"
+}

@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 2,
+  "synthetic": true,
+  "stage": "direct-loopback",
+  "runId": "5b6bbc79-725f-4144-b440-d7f4010801fd",
+  "approvalRef": "example-direct-approval",
+  "operatorApprovalRef": "operator-approval-pending",
+  "providerAlias": "loopback-mock",
+  "modelAlias": "mock-direct-model-v1",
+  "scopeAlias": "example-direct-project",
+  "startedAt": "2026-11-28T14:00:00.000Z",
+  "endedAt": "2026-11-28T14:00:00.100Z",
+  "authorizedCount": 2,
+  "attemptedCount": 1,
+  "independentEvidenceAvailability": "SYNTHETIC_RECORDS_ONLY",
+  "attributionConfidence": "NOT_VERIFIED",
+  "limitations": [
+    "SYNTHETIC_ONLY",
+    "NO_PROVIDER_ACCOUNT_EVIDENCE"
+  ],
+  "attempts": [
+    {
+      "workload": "B203",
+      "httpStatus": 200,
+      "outcome": "completed",
+      "modelMatched": true,
+      "semanticMatch": true,
+      "latencyMs": {
+        "firstEvent": null,
+        "firstText": null,
+        "total": 10
+      },
+      "usage": {
+        "state": "valid",
+        "inputTokens": "0",
+        "outputTokens": "0",
+        "totalTokens": "0"
+      },
+      "correlation": {
+        "providerRequestAlias": null,
+        "providerResponseAlias": null
+      }
+    }
+  ]
+}

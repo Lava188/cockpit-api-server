@@ -1,0 +1,272 @@
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { createServer } = require('node:http');
+const { mkdir, writeFile } = require('node:fs/promises');
+const { resolve, join } = require('node:path');
+const { createBudget, readDocument } = require('../upstream-harness/controls.cjs');
+const { createCorrelationCollector } = require('../upstream-harness/evidence.cjs');
+const { prepare, planDigest, consumeAuthorization, WORKLOADS, ACK, bodyFor } = require('./authorization.cjs');
+const { createJoinKey, cleanupJoinKey, compareSynthetic, validReport } = require('./report.cjs');
+const baseApproval = require('../fixtures/upstream-direct/approval.example.json');
+const basePlan = require('../fixtures/upstream-direct/run.example.json');
+const baseReview = require('../fixtures/upstream-direct/review.example.json');
+
+const DIRECTORY = resolve(__dirname, '../../.test-data/upstream-direct');
+const CREDENTIAL = 'synthetic-b2-only-credential';
+const MODEL = 'mock-direct-model-v1';
+const PROVIDER_RECORDS = Object.freeze([
+  { requestId: 'req_json_demo', usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 } },
+  { requestId: 'req_sse_demo', usage: { input_tokens: 8, output_tokens: 4, total_tokens: 12 } },
+]);
+
+function configuration(approval) {
+  return { TEST_UPSTREAM_BASE_URL: approval.endpoint, TEST_UPSTREAM_MODEL: approval.model };
+}
+
+// Synthetic fixture approval. The external CLI has no sender and never reads a credential.
+function syntheticPlan(now = Date.now(), limits = basePlan.limits) {
+  const approval = { ...structuredClone(baseApproval), status: 'APPROVED', provider: 'loopback-mock', model: MODEL,
+    validFrom: new Date(now - 1000).toISOString(), validUntil: new Date(now + 120000).toISOString() };
+  const plan = { ...structuredClone(basePlan), runId: randomUUID(), operatorApprovalRef: randomUUID(), limits: structuredClone(limits) };
+  const review = { ...structuredClone(baseReview), status: 'APPROVED', operatorApprovalRef: plan.operatorApprovalRef,
+    planSha256: planDigest(approval, plan) };
+  return { approval, plan, review, configuration: configuration(approval) };
+}
+
+const nullUsage = () => ({ state: 'incomplete', inputTokens: null, outputTokens: null, totalTokens: null });
+const frame = value => 'data: ' + JSON.stringify(value) + '\n\n';
+
+function acknowledgement(response) {
+  if (!Array.isArray(response?.output)) return false;
+  const messages = response.output.filter(item => item?.type === 'message' && item.role === 'assistant');
+  const content = messages[0]?.content;
+  return messages.length === 1 && Array.isArray(content) && content.length === 1 &&
+    content[0]?.type === 'output_text' && content[0]?.text === ACK;
+}
+
+async function readStream(response, observer, observeEvent, signal) {
+  if (!response.body || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
+    throw new Error('INVALID_STREAM');
+  }
+  for await (const chunk of response.body) {
+    signal.throwIfAborted();
+    const frames = observer.push(chunk);
+    for (let index = 0; index < frames.length; index++) {
+      const line = frames[index].split('\n').find(value => value.startsWith('data: '));
+      const event = line && line !== 'data: [DONE]' ? JSON.parse(line.slice(6)) : null;
+      observeEvent(event, observer.frameObservations[index]);
+    }
+  }
+  signal.throwIfAborted();
+  return observer.finish();
+}
+
+async function attemptDirect({ policy, base, plan, model, workload, key, budget, parentSignal, releaseTerminal }) {
+  const { readJson } = await import('../../dist/provider/sanitize.js');
+  const { authoritativeJson } = await import('../../dist/protocol/responses.js');
+  const { UsageObservation } = await import('../../dist/protocol/usage.js');
+  const { SseObserver } = await import('../../dist/gateway/sse.js');
+  const stream = workload === 'B204';
+  const request = bodyFor(model, stream, plan.limits);
+  if (Buffer.byteLength(request.input) > plan.maxInputBytes) throw new Error('INPUT_LIMIT');
+  const collector = createCorrelationCollector('synthetic', key, CREDENTIAL);
+  const timer = AbortSignal.timeout(Math.min(plan.requestTimeoutMs, budget.remainingMs()));
+  const transportAbort = new AbortController();
+  const signal = AbortSignal.any([timer, transportAbort.signal, parentSignal]);
+  signal.throwIfAborted();
+  budget.attempt(request.max_output_tokens);
+  const start = performance.now();
+  const elapsed = () => Math.round(performance.now() - start);
+  const usage = new UsageObservation();
+  let httpStatus = null, outcome = 'failed', firstEvent = null, firstText = null;
+  let modelMatched = false, semanticMatch = false, lifecycleComplete = false;
+  function observeResponse(response) {
+    if (response?.object !== 'response') return;
+    collector.observeResponseId(response.id);
+    modelMatched = response.model === model;
+    semanticMatch = acknowledgement(response);
+  }
+  try {
+    const response = await policy.request(base, CREDENTIAL, signal, request, Date.now() + budget.remainingMs(), observation => {
+      httpStatus = observation.status;
+      collector.observeHeaders({ 'x-request-id': observation.requestId });
+    });
+    if (!stream || !response.ok) {
+      if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+        throw new Error('INVALID_JSON_CONTENT_TYPE');
+      }
+      const raw = await readJson(response, signal);
+      signal.throwIfAborted();
+      const terminal = authoritativeJson(raw, response.ok);
+      usage.observe(terminal.usage);
+      lifecycleComplete = true;
+      outcome = response.ok ? terminal.status : 'failed';
+      if (response.ok) observeResponse(raw);
+    } else {
+      let status, deltaText = '', sequence = -1;
+      const observer = new SseObserver(CREDENTIAL, undefined, true);
+      const clean = await readStream(response, observer, (event, frameResult) => {
+        if (event) firstEvent ??= elapsed();
+        if (event?.sequence_number !== undefined) {
+          if (!Number.isSafeInteger(event.sequence_number) || event.sequence_number <= sequence) throw new Error('INVALID_SEQUENCE');
+          sequence = event.sequence_number;
+        }
+        if (event?.type === 'response.output_text.delta' && typeof event.delta === 'string' && event.delta) {
+          if (status) throw new Error('DELTA_AFTER_TERMINAL');
+          firstText ??= elapsed();
+          releaseTerminal();
+          deltaText = (deltaText + event.delta.slice(0, ACK.length + 1)).slice(0, ACK.length + 1);
+        }
+        if (frameResult.terminal) {
+          status = frameResult.outcome;
+          usage.observe(frameResult.usage);
+          if (status === 'completed') observeResponse(event?.response);
+        }
+      }, signal);
+      lifecycleComplete = clean && status !== undefined;
+      outcome = lifecycleComplete ? status : 'incomplete';
+      semanticMatch &&= deltaText === ACK;
+    }
+  } catch {
+    outcome = parentSignal.aborted ? 'cancelled' : timer.aborted || budget.remainingMs() === 0 ? 'timeout' :
+      firstEvent !== null ? 'incomplete' : 'failed';
+    lifecycleComplete = false;
+  } finally {
+    transportAbort.abort();
+  }
+  return { workload, httpStatus, outcome, modelMatched, semanticMatch,
+    latencyMs: { firstEvent, firstText, total: elapsed() }, usage: usage.summary(lifecycleComplete),
+    correlation: collector.summary() };
+}
+
+async function runLocal(root, { mode = 'normal', artifacts = syntheticPlan(), signal = new AbortController().signal } = {}) {
+  assert.ok(['normal', 'missing', 'conflict', 'redirect', 'timeout', 'wrong-model', 'missing-id'].includes(mode));
+  const { approval, plan, review, configuration: config } = structuredClone(artifacts);
+  // Explicit local-only fixture identity. No caller-supplied endpoint or bearer reaches transport.
+  if (approval.provider !== 'loopback-mock' || approval.model !== MODEL) throw new Error('SYNTHETIC_IDENTITY_REQUIRED');
+  const preflight = await prepare(approval, plan, review, config);
+  if (preflight.configuration !== 'VALID') throw new Error(preflight.configuration);
+  signal.throwIfAborted();
+  await consumeAuthorization(join(root, 'ledger'), plan.operatorApprovalRef, plan.runId, review.planSha256, approval.validUntil);
+  const key = await createJoinKey(root, plan.runId, Date.now() + plan.joinRetentionMs);
+  const { UpstreamPolicy } = await import('../../dist/sources/upstream-policy.js');
+  let requests = 0;
+  const terminalGate = Promise.withResolvers();
+  const server = createServer(async (req, res) => {
+    try {
+      requests++;
+      if (req.method !== 'POST' || req.url !== '/v1/responses') { res.writeHead(404).end(); return; }
+      if (req.headers.authorization !== 'Bearer ' + CREDENTIAL) { res.writeHead(401).end(); return; }
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const request = JSON.parse(Buffer.concat(chunks));
+      const stream = requests === 2;
+      assert.deepEqual(request, bodyFor(approval.model, stream, plan.limits));
+      if (mode === 'timeout') return;
+      if (mode === 'redirect') { res.writeHead(302, { location: '/must-not-follow' }).end(); return; }
+      const record = PROVIDER_RECORDS[Number(stream)];
+      const headers = { 'content-type': stream ? 'text/event-stream' : 'application/json',
+        'set-cookie': 'synthetic=' + CREDENTIAL, 'x-ignored': CREDENTIAL };
+      if (mode !== 'missing-id') headers['x-request-id'] = record.requestId;
+      const response = { object: 'response', id: 'resp_demo_' + requests, status: 'completed',
+        model: mode === 'wrong-model' ? 'wrong' : approval.model, error: null,
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: ACK }] }],
+        usage: mode === 'missing' ? undefined : record.usage };
+      res.writeHead(200, headers);
+      if (!stream) { res.end(JSON.stringify(response)); return; }
+      res.write(frame({ type: 'response.created', sequence_number: 0 }));
+      res.write(frame({ type: 'response.output_text.delta', sequence_number: 1, delta: ACK.slice(0, 8) }));
+      await terminalGate.promise;
+      if (res.destroyed) return;
+      res.write(frame({ type: 'response.output_text.delta', sequence_number: 2, delta: ACK.slice(8) }));
+      res.write(frame({ type: 'response.completed', sequence_number: 3, response }));
+      if (mode === 'conflict') res.write(frame({ type: 'response.completed', sequence_number: 4,
+        response: { ...response, usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 } } }));
+      res.end();
+    } catch { res.destroy(); }
+  });
+  const startedAt = new Date().toISOString();
+  const budget = createBudget(plan.limits), attempts = [];
+  try {
+    await new Promise((done, fail) => {
+      server.once('error', fail);
+      server.listen(0, '127.0.0.1', done);
+    });
+    const base = 'http://127.0.0.1:' + server.address().port + '/v1';
+    const policy = new UpstreamPolicy({ SOURCE_INTERNAL_ENDPOINTS: JSON.stringify([{ baseUrl: base, addresses: ['127.0.0.1'] }]) });
+    for (const workload of WORKLOADS) {
+      if (!budget.remainingMs() || signal.aborted) break;
+      let observation;
+      try { observation = await attemptDirect({ policy, base, plan, model: approval.model,
+        workload, key, budget, parentSignal: signal, releaseTerminal: terminalGate.resolve }); }
+      catch (error) { if (signal.aborted || error.message === 'RUN_DEADLINE') break; throw error; }
+      attempts.push(observation);
+      if (observation.outcome !== 'completed' || !observation.modelMatched || !observation.semanticMatch ||
+          ['invalid', 'conflicting', 'incomplete'].includes(observation.usage.state)) break;
+    }
+    budget.stop();
+    const report = { schemaVersion: 2, synthetic: true, stage: 'direct-loopback', runId: plan.runId,
+      approvalRef: approval.approvalRef, operatorApprovalRef: plan.operatorApprovalRef,
+      providerAlias: approval.provider, modelAlias: approval.model, scopeAlias: approval.scopeRef,
+      startedAt, endedAt: new Date().toISOString(), authorizedCount: plan.limits.requestCount, attemptedCount: budget.attempted,
+      independentEvidenceAvailability: 'SYNTHETIC_RECORDS_ONLY', attributionConfidence: 'NOT_VERIFIED',
+      limitations: ['SYNTHETIC_ONLY', 'NO_PROVIDER_ACCOUNT_EVIDENCE'], attempts };
+    if (!validReport(report)) throw new Error('INVALID_REPORT');
+    const publicDirectory = join(root, 'reports');
+    await mkdir(publicDirectory, { recursive: true });
+    await writeFile(join(publicDirectory, report.runId + '.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
+    return { report, requests };
+  } finally {
+    terminalGate.resolve();
+    server.closeAllConnections();
+    await new Promise(done => server.close(done));
+  }
+}
+
+function syntheticRecords(report) {
+  return PROVIDER_RECORDS.map(entry => ({ ...entry, providerAlias: 'loopback-mock',
+    scopeAlias: report.scopeAlias, modelAlias: MODEL, observedAt: report.endedAt }));
+}
+
+async function main([command, ...args], env) {
+  if (command === 'fingerprint' && args.length === 2) {
+    const [approval, plan] = await Promise.all(args.map(readDocument));
+    console.log(JSON.stringify({ planSha256: planDigest(approval, plan), externalExecution: 'DISABLED' }));
+    return 0;
+  }
+  if (command === 'preflight' && (args.length === 0 || args.length === 3)) {
+    const [approval, plan, review] = args.length ? await Promise.all(args.map(readDocument)) :
+      [baseApproval, basePlan, baseReview];
+    const result = await prepare(approval, plan, review,
+      { TEST_UPSTREAM_BASE_URL: env.TEST_UPSTREAM_BASE_URL, TEST_UPSTREAM_MODEL: env.TEST_UPSTREAM_MODEL });
+    console.log(JSON.stringify(result));
+    return result.configuration === 'VALID' ? 0 : 1;
+  }
+  if (command === 'local' && args.length === 0) {
+    const { report } = await runLocal(DIRECTORY);
+    assert.equal(report.attemptedCount, 2);
+    assert.ok(report.attempts.every(a => a.outcome === 'completed' && a.semanticMatch && a.modelMatched));
+    const joinEvidence = await compareSynthetic(DIRECTORY, report, syntheticRecords(report));
+    assert.ok(joinEvidence.matches.every(match => match.status === 'MATCHED_USAGE'));
+    const evidenceFile = join(DIRECTORY, 'reports', report.runId + '-join.json');
+    await writeFile(evidenceFile, JSON.stringify(joinEvidence, null, 2) + '\n', { flag: 'wx' });
+    console.log(JSON.stringify({ runId: report.runId, attempted: report.attemptedCount,
+      attributionConfidence: report.attributionConfidence, reportDirectory: '.test-data/upstream-direct/reports' }));
+    return 0;
+  }
+  if (command === 'cleanup-mock-join' && args.length === 1) {
+    await cleanupJoinKey(DIRECTORY, args[0]);
+    console.log(JSON.stringify({ status: 'MOCK_JOIN_MATERIAL_REMOVED' }));
+    return 0;
+  }
+  console.log(JSON.stringify({ configuration: 'INVALID_COMMAND', externalExecution: 'DISABLED' }));
+  return 1;
+}
+
+if (require.main === module) main(process.argv.slice(2), process.env).then(code => {
+  process.exitCode = code;
+}).catch(() => {
+  console.error('DIRECT_HARNESS_FAILED');
+  process.exitCode = 1;
+});
+module.exports = { runLocal, syntheticPlan, syntheticRecords };

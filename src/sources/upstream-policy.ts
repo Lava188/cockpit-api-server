@@ -16,6 +16,11 @@ export function publicAddress(address: string): boolean {
   return family === 4 ? !blocked.check(address,'ipv4') : family === 6 && globalV6.check(address,'ipv6') && !blocked.check(address,'ipv6');
 }
 
+export interface UpstreamResponseMetadata {
+  readonly status: number;
+  readonly requestId: string | null;
+}
+
 export class UpstreamPolicy {
   private readonly publicBases: string[];
   private readonly internal: InternalEndpoint[];
@@ -77,7 +82,8 @@ export class UpstreamPolicy {
     if (!addresses.length || !addresses.every(a=>internal ? internal.addresses.includes(a.address) : publicAddress(a.address))) throw new Error('Unsafe upstream destination');
     return addresses[0];
   }
-  async request(base: string, credential: string, signal: AbortSignal, body: object, executionDeadline?: number): Promise<Response> {
+  async request(base: string, credential: string, signal: AbortSignal, body: object, executionDeadline?: number,
+    observe?: (metadata: UpstreamResponseMetadata) => void): Promise<Response> {
     const destination = await this.destination(base, signal);
     signal.throwIfAborted();
     if(executionDeadline!==undefined && Date.now()>=executionDeadline) throw new Error('Upstream execution deadline expired');
@@ -93,6 +99,14 @@ export class UpstreamPolicy {
         headers:{Authorization:`Bearer ${credential}`,'Content-Type':'application/json',Accept:'application/json, text/event-stream'},
       }, response=>{
         const status = response.statusCode ?? 502;
+        if (observe) {
+          // Bound this observation to the response callback of this POST.
+          const ids = response.headersDistinct['x-request-id'];
+          const requestId = ids?.length === 1 && ids[0].length <= 100 &&
+            /^req_[A-Za-z0-9_-]{1,96}$/.test(ids[0]) && !ids[0].includes(credential) ? ids[0] : null;
+          try { observe({ status, requestId }); }
+          catch { response.destroy(); reject(new Error('Upstream metadata observer failed')); return; }
+        }
         if (status >= 300 && status < 400) { response.destroy(); reject(new Error('Upstream redirect rejected')); return; }
         const headers = new Headers();
         if (response.headers['content-type']) headers.set('content-type',response.headers['content-type']);

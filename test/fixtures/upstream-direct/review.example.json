@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "status": "NOT_APPROVED",
+  "approvalRef": "example-direct-approval",
+  "operatorApprovalRef": "operator-approval-pending",
+  "reviewerRef": "reviewer-pending",
+  "providerDocumentationRef": "application-api-doc-pending",
+  "planSha256": "pending",
+  "costEvidence": {
+    "mechanism": "PROVIDER_ENFORCED_BOUND",
+    "controlRef": "provider-control-pending",
+    "scopeRef": "example-direct-project",
+    "enforcementRef": "enforcement-pending",
+    "worstCaseRef": "worst-case-pending",
+    "delayedEnforcementRef": "overage-bound-pending"
+  }
+}

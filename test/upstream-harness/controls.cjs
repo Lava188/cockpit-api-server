@@ -156,4 +156,4 @@ if (require.main === module) {
     process.exitCode = result.configuration === 'VALID' ? 0 : 1;
   });
 }
-module.exports = { createBudget, externalPreflight, main, RESULT_DIRECTORY, RUN_ID, WORKLOADS, STOP_CONDITIONS };
+module.exports = { createBudget, externalPreflight, main, readDocument, RESULT_DIRECTORY, RUN_ID, WORKLOADS, STOP_CONDITIONS };

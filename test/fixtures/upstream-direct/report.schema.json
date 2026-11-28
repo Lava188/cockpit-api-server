@@ -1,0 +1,296 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Synthetic direct provider verification",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "enum": [
+        2
+      ]
+    },
+    "synthetic": {
+      "enum": [
+        true
+      ]
+    },
+    "stage": {
+      "enum": [
+        "direct-loopback"
+      ]
+    },
+    "runId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "maxLength": 36
+    },
+    "approvalRef": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "maxLength": 64
+    },
+    "operatorApprovalRef": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "maxLength": 64
+    },
+    "providerAlias": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "maxLength": 64
+    },
+    "modelAlias": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$",
+      "maxLength": 128
+    },
+    "scopeAlias": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "maxLength": 64
+    },
+    "startedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "endedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "authorizedCount": {
+      "enum": [
+        2
+      ]
+    },
+    "attemptedCount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2
+    },
+    "independentEvidenceAvailability": {
+      "enum": [
+        "SYNTHETIC_RECORDS_ONLY"
+      ]
+    },
+    "attributionConfidence": {
+      "enum": [
+        "NOT_VERIFIED"
+      ]
+    },
+    "limitations": {
+      "type": "array",
+      "maxItems": 4,
+      "minItems": 2,
+      "items": {
+        "enum": [
+          "SYNTHETIC_ONLY",
+          "NO_PROVIDER_ACCOUNT_EVIDENCE"
+        ]
+      }
+    },
+    "attempts": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "properties": {
+          "workload": {
+            "enum": [
+              "B203",
+              "B204"
+            ]
+          },
+          "httpStatus": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 599
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "enum": [
+              "completed",
+              "failed",
+              "incomplete",
+              "timeout",
+              "cancelled"
+            ]
+          },
+          "modelMatched": {
+            "type": "boolean"
+          },
+          "semanticMatch": {
+            "type": "boolean"
+          },
+          "latencyMs": {
+            "type": "object",
+            "properties": {
+              "firstEvent": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "firstText": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              }
+            },
+            "required": [
+              "firstEvent",
+              "firstText",
+              "total"
+            ],
+            "additionalProperties": false
+          },
+          "usage": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "enum": [
+                  "valid",
+                  "missing",
+                  "invalid",
+                  "incomplete",
+                  "conflicting"
+                ]
+              },
+              "inputTokens": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]{0,19})$",
+                    "maxLength": 20
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "outputTokens": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]{0,19})$",
+                    "maxLength": 20
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "totalTokens": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]{0,19})$",
+                    "maxLength": 20
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "state",
+              "inputTokens",
+              "outputTokens",
+              "totalTokens"
+            ],
+            "additionalProperties": false
+          },
+          "correlation": {
+            "type": "object",
+            "properties": {
+              "providerRequestAlias": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{32}$",
+                    "maxLength": 32
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "providerResponseAlias": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{32}$",
+                    "maxLength": 32
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "providerRequestAlias",
+              "providerResponseAlias"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "workload",
+          "httpStatus",
+          "outcome",
+          "modelMatched",
+          "semanticMatch",
+          "latencyMs",
+          "usage",
+          "correlation"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "synthetic",
+    "stage",
+    "runId",
+    "approvalRef",
+    "operatorApprovalRef",
+    "providerAlias",
+    "modelAlias",
+    "scopeAlias",
+    "startedAt",
+    "endedAt",
+    "authorizedCount",
+    "attemptedCount",
+    "independentEvidenceAvailability",
+    "attributionConfidence",
+    "limitations",
+    "attempts"
+  ],
+  "additionalProperties": false
+}

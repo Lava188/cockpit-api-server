@@ -3477,9 +3477,9 @@ Windows 11 Pro x64 10.0.26200 (25H2), PowerShell 5.1.26100.9444, Node.js 24.22.0
 | `npm.cmd test` | 0 | 297/297 | 280 | 17 | 0/0/0/0 | 473.955 |
 | `npm.cmd run test:integration` | 0 | 226/226 | 211 | 15 | 0/0/0/0 | 331.414 |
 
-Build, secret scan v? whitespace d?ng c?c l?nh `npm.cmd run build`, `npm.cmd run check:secrets` v? `git diff --check`, ??u exit 0. Xem log trong `review/validation`. Inventory full gi? 285 m?c v? integration gi? 214 m?c Task A. M?i b? th?m c?ng c?c m?c harness ?? ch?y trong focused suite.
+Build, secret scan và kiểm tra whitespace dùng `npm.cmd run build`, `npm.cmd run check:secrets` và `git diff --check`, đều có exit 0. Xem log trong `review/validation`. Hồi quy đầy đủ giữ 285 mục và tích hợp giữ 214 mục của Task A. Mỗi bộ thêm các mục harness đã chạy trong bộ kiểm thử tập trung.
 
-`node test/upstream-harness/local.cjs` exit 0 v? sinh hai report t?ng h?p. `node test/upstream-harness/controls.cjs preflight` exit 1 theo thi?t k? v?i manifest m?c ??nh.
+`node test/upstream-harness/local.cjs` có exit 0 và sinh hai báo cáo tổng hợp. `node test/upstream-harness/controls.cjs preflight` có exit 1 theo thiết kế với manifest mặc định.
 
 ## Ma trận nghiệm thu Task B.1
 
@@ -3527,3 +3527,87 @@ Build, secret scan v? whitespace d?ng c?c l?nh `npm.cmd run build`, `npm.cmd run
 - Thêm `test/upstream-harness.test.cjs`, `test/upstream-harness/controls.cjs`, `test/upstream-harness/evidence.cjs` và `test/upstream-harness/local.cjs`.
 - Thêm `test/fixtures/upstream-harness/approval.example.json`, `run.example.json`, `config.example.json`, `report.schema.json` và `report.example.json` trong cùng thư mục.
 - Tổng cộng 2 tệp sửa, 11 tệp thêm, 0 tệp xóa. Git index sạch. ZIP ngoài repo có protected-file comparison và diff so với Task A. Việc hoàn thành B.1 dành cho review độc lập.
+
+# Task 1.5.5B.2 — Authorized Direct Upstream Verification Preparation
+
+## Checkpoint và trạng thái
+
+HEAD `6a7d2daa8a2cf5e6867fb10bfb501ccf7e729192`, parent `57f425df374b9fb55d063422e316c765d8c3b191`, subject `Isolated Upstream Test Harness`. Index/working tree sạch trước sửa. ZIP B.1 có SHA-256 `a1e0bea74bd9a058aaf531d156b4f0e7eab0fb4ff4739ec626498d1576fffeea`, 229 tệp và 228 mục manifest. 197 tệp khớp byte với commit. Đã giữ snapshot baseline cô lập và xác minh migrations 001–024. Giữ R01–R13, P01–P36, TG01–TG12, W01–W08, Q01–Q08 và Final Patches.
+
+**PREPARATION COMPLETE · LOCAL VERIFICATION COMPLETE · EXTERNAL EXECUTION NOT STARTED · REAL PROVIDER USAGE NOT VERIFIED.** Runner dùng mock 127.0.0.1, JSON B203 rồi SSE B204, một model, tối đa hai attempt. Preflight và fingerprint ngoại tuyến vẫn disabled với external. Không đọc credential thật. Ordinary Gateway giữ HTTP 503 sau xác thực. [Thiết kế và blockers](docs/task-1.5.5b2-direct-upstream-verification.md) · [Runbook PowerShell](docs/task-1.5.5b2-windows-runbook.md)
+
+## B1-F01–F04
+
+- B1-F01 · Giữ khóa HMAC 32 byte và TTL riêng cho run, ghép offline với record synthetic được cấp scope, kiểm tên model và window. Tests bao phủ thiếu/trùng ID, ambiguity, scope mismatch, expiry, cleanup và window fallback. Alias/Usage match mock vẫn NOT_VERIFIED.
+- B1-F02 · SHA-256 binding approval, run và hai payload cố định. Durable one-time ledger theo operator approval và run UUID. Ghi dở, timeout hoặc restart không làm authorization sẵn dùng. Local count/deadline/output/input có tests. Trần chi phí thực còn chờ bằng chứng cơ chế provider, tính độ trễ và worst-case, cùng Owner duyệt.
+- B1-F03 · Thêm observer opt-in trong `UpstreamPolicy.request`. Một status và request ID bị giới hạn shape đến từ đúng callback của POST. Test concurrent cùng endpoint, duplicate/missing/oversize/sensitive/unapproved fields. Consumers thông thường vẫn nhận response headers theo policy cũ.
+- B1-F04 · Sửa hai đoạn ngay sau bảng “Kiểm thử thực chạy” của B.1, bắt đầu “Build, secret scan” và lệnh `node test/upstream-harness/local.cjs`. Các dòng validation và lịch sử khác giữ nguyên. Bản đối chiếu exact paragraphs trong archive.
+
+B.2 cần review và phê duyệt riêng cho provider/application API, model, HTTPS endpoint, scope, budget input/output/request/time/cost, retention, cleanup, Usage reader và correlation thực. B.3 chờ direct verification thật và database-backed authority riêng. Không dùng synthetic commerce làm quyền provider. Native Agent/continuity vẫn thuộc Task C và independent provider attribution thực thuộc các mốc tiếp theo.
+
+## Kiểm thử thực chạy
+
+Windows 11 Pro x64 build 10.0.26200, PowerShell 5.1.26100.9444, Node.js 24.22.0, npm 11.19.1, PostgreSQL tạm 18.6 và Git 2.50.0.windows.1. Kiểm thử từ tối 28/11 đến 29/11/2026, Asia/Saigon. Snapshots tách từ source, dùng installed dependencies qua junction và không sao chép tệp môi trường cục bộ.
+
+| Lệnh | Exit | Đạt/Tổng | Lá | Cha | Fail/Cancel/Skip/Todo | Giây runner |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| `npm.cmd test (snapshot Git B.1)` | 0 | 297/297 | 280 | 17 | 0/0/0/0 | 427.972 |
+| `node --test test/upstream-direct.test.cjs` | 0 | 10/10 | 8 | 2 | 0/0/0/0 | 1.777 |
+| `node --test test/upstream-harness.test.cjs` | 0 | 12/12 | 10 | 2 | 0/0/0/0 | 1.265 |
+| `node --test test/agent-contract.test.cjs` | 0 | 24/24 | 22 | 2 | 0/0/0/0 | 12.124 |
+| `node --test --test-concurrency=1 test/gateway-transport.test.cjs test/protocol-usage.test.cjs test/sse.test.cjs test/sanitize.test.cjs test/transport-security.test.cjs` | 0 | 78/78 | 74 | 4 | 0/0/0/0 | 5.117 |
+| `node --test test/commerce.test.cjs` | 0 | 37/37 | 36 | 1 | 0/0/0/0 | 123.590 |
+| `node --test test/shop-tns-e2e.test.cjs` | 0 | 17/17 | 16 | 1 | 0/0/0/0 | 29.182 |
+| `npm.cmd test` | 0 | 307/307 | 288 | 19 | 0/0/0/0 | 469.571 |
+| `npm.cmd run test:integration` | 0 | 236/236 | 219 | 17 | 0/0/0/0 | 326.680 |
+
+Các lượt song song đầu tiên có exit 1 sau gián đoạn Modern Standby. Full đạt 275/307, integration 213/236, commerce 6/37. Các lượt này lần lượt lỗi 32, 23 và 31 mục, cancel/skip/todo đều 0. Log ghi ba ca commerce kéo dài khoảng 31 phút. Các lượt tuần tự ở bảng trên giữ nguyên assertions.
+
+Build, secret scan và kiểm tra whitespace có exit 0. Secret scan chạy trong snapshot không chứa tệp môi trường. Lệnh và logs nằm trong `review/validation`. Đối chiếu đầy đủ 297 mục baseline và 226 mục tích hợp B.1 theo tên và loại test entry.
+
+Lệnh `runner.cjs local`, `fingerprint` và `cleanup-mock-join` có exit 0. Preflight mặc định exit 1 theo thiết kế, trả NOT_APPROVED và DISABLED. Đã xóa khóa join của lượt evidence cuối. Report và dấu ledger vẫn tồn tại.
+
+## Ma trận nghiệm thu B.2
+
+| ID | Trạng thái | Bằng chứng hoặc giới hạn |
+| --- | --- | --- |
+| AC01 | Đạt | HEAD, parent, subject, SHA-256, CRC và 197 tệp khớp byte. |
+| AC02 | Đạt | Baseline cô lập 297/297. Full giữ toàn bộ test path/kind. |
+| AC03 | Đạt | 24 migration checksums và byte comparison. |
+| AC04 | Đạt | Business rules/patches, roles, fixtures và ứng dụng ordinary giữ boundary. |
+| AC05 | Đạt cục bộ | Synthetic join đúng request, scope, model và window. Kiểm missing/ambiguous, TTL, cleanup và window-only. |
+| AC06 | Đạt cục bộ | Fingerprint ràng buộc fixed payloads. Ledger exclusive cho approval/run. Bounded input, output, time và hai attempt. |
+| AC07 | Đạt về chuẩn bị | Cost control ref, hard bound, worst case và enforcement lag. Chưa có cost evidence thật. |
+| AC08 | Đạt cục bộ | Concurrent POST cùng endpoint, từng callback nhận đúng metadata. Unknown/duplicate/sensitive bị bỏ. |
+| AC09 | Đạt | Hai đoạn validation B.1 đã sửa mã hóa. Số liệu cũ giữ theo diff. |
+| AC10 | Đạt | Preflight fail closed. Kể cả shape hợp lệ, external vẫn disabled. |
+| AC11 | Đạt về chuẩn bị | Tài liệu yêu cầu application API authorization có nguồn và Owner review. |
+| AC12 | Đạt cục bộ | UpstreamPolicy giữ HTTPS, DNS/IP, redirect và credentials. Observer opt-in chỉ nhận metadata hẹp. |
+| AC13 | Đạt cục bộ | Runner và Windows command chạy đúng hai mock POST. |
+| AC14 | Đạt cục bộ | B203 JSON fixed acknowledgement, model, status, normalization và latency. |
+| AC15 | Đạt cục bộ | B204 stream MIME, delta, thứ tự và controlled terminal/EOF. |
+| AC16 | Đạt cục bộ | Reuse accepted parser, Usage zero/exact/missing/conflict. |
+| AC17 | Đạt cục bộ | Redirect và timeout dừng một POST. B203 lỗi thì B204 chưa chạy. |
+| AC18 | Đạt cục bộ | Lượt đồng thời, marker trống, thử lại sau timeout, đổi một trong hai IDs đều được kiểm. |
+| AC19 | Đạt về chuẩn bị | Before/after snapshots, authorized export, alias join và window fallback. |
+| AC20 | Đạt cục bộ | Schema exact fields và validator trên example/report thật từ mock. Giữ synthetics NOT_VERIFIED. |
+| AC21 | Đạt | Runbook PowerShell có preflight, fingerprint, mock, secret process và cleanup. |
+| AC22 | Đạt | G16 và maintenance tests xác thực HTTP 503 ở ordinary Gateway. |
+| AC23 | Đạt | Fixture contract B.1/G và Admission SQL không đổi. |
+| AC24 | Đạt | Direct runner không dùng DB, commerce tests chạy lại theo hợp đồng. |
+| AC25 | Đạt | Inventory ghi từng tên/loại mục và đối chiếu full/integration với B.1. |
+| AC26 | Đạt | Full/integration exit 0, số đếm chi tiết và logs trong hồ sơ. |
+| AC27 | Đạt | Build, secret scan, whitespace và complete patch hai chiều. |
+| AC28 | Đạt | Verifier CRC, file size/SHA-256, source, inventory và sửa đúng hai đoạn lịch sử. |
+| AC29 | Đạt | Mocks 127.0.0.1, PostgreSQL tạm ở regression, không chạy inference thật. |
+| AC30 | Đạt | Actual dispatch disabled. Owner approval và độc lập review còn là gate. |
+| AC31 | NOT_VERIFIED | Connectivity và provider accounting thực chưa có dữ liệu. B.2 chỉ chuẩn bị và mock. |
+| AC32 | Đạt về chuẩn bị | B.3 phụ thuộc direct acceptance thật và authority/schema/roles isolation được duyệt. |
+
+## Danh sách tệp thay đổi
+
+- Sửa `IMPLEMENTATION.md`, `scripts/test-maintenance.cjs`, `src/sources/upstream-policy.ts` và `test/upstream-harness/controls.cjs`.
+- Thêm `docs/task-1.5.5b2-direct-upstream-verification.md` và `docs/task-1.5.5b2-windows-runbook.md`.
+- Thêm `test/upstream-direct.test.cjs` và `authorization.cjs`, `report.cjs`, `runner.cjs` trong `test/upstream-direct/`.
+- Thêm `approval.example.json`, `run.example.json`, `review.example.json`, `report.schema.json` và `report.example.json` trong `test/fixtures/upstream-direct/`.
+- Tổng cộng 4 tệp sửa, 11 tệp thêm, 0 tệp xóa. ZIP review để ngoài repo, giữ 24 migrations, logs, manifests, full patch và verifier độc lập. Chưa có chấp nhận độc lập cho B.2 hoặc approval để chạy thật.

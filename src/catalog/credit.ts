@@ -73,7 +73,7 @@ export class CreditEngine {
   async checkLiveConsistency(entitlementId: string) {
     return (await this.pool.query<{linkage_matches:boolean; billing_states_match:boolean}>(`
       SELECT NOT EXISTS(SELECT 1 FROM public.api_requests a LEFT JOIN public.request_billing b ON b.request_id=a.id
-        WHERE a.billing_status<>'LEGACY_UNBILLED' AND b.request_id IS NULL AND a.client_id=(SELECT client_id FROM public.entitlements WHERE id=$1))
+        WHERE a.billing_status NOT IN ('LEGACY_UNBILLED','SUBSCRIPTION_NOT_APPLICABLE') AND b.request_id IS NULL AND a.client_id=(SELECT client_id FROM public.entitlements WHERE id=$1))
         AND NOT EXISTS(SELECT 1 FROM public.request_billing b
         LEFT JOIN public.credit_reservations r ON r.id=b.reservation_id
         LEFT JOIN public.api_requests a ON a.id=b.request_id

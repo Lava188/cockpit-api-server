@@ -13,6 +13,7 @@ const protectedTables: TablePolicy = {
   commerce_fulfillments: {},
   commerce_delivery_keys: {},
   commerce_fulfillment_retries: {},
+  subscription_executions: {},
 
   source_provider_policies: {},
   source_adapter_policies: {},
@@ -93,6 +94,12 @@ const functions = [
   ['public.commerce_note_fulfillment_failure_fixture(uuid,uuid)',null,true],
   ['public.commerce_assert_fulfillment_deadline()',null,true],
   ['public.commerce_classify_elapsed_fixture(uuid,uuid)',null,true],
+  ['public.subscription_execution_guard()',null,false],
+  ['public.subscription_execution_candidate(uuid,uuid,uuid,text,text[])',null,false],
+  ['public.subscription_execution_lock_identity(uuid,uuid)',null,false],
+  ['public.subscription_admit_fixture(uuid,uuid,uuid,uuid,uuid,text,text,boolean,integer,text[],boolean)',null,true],
+  ['public.subscription_dispatch_fixture(uuid,uuid,uuid,text,text[])',null,true],
+  ['public.subscription_executions_read(integer,integer)','admin',true],
   ['public.commerce_guard_delivery_history()',null,false],
   ['public.commerce_reissue_key_fixture(uuid,uuid,integer,uuid,uuid,text)',null,true],
   ['public.commerce_delivery_fixture(uuid,uuid,uuid,integer,boolean)',null,true],
@@ -170,11 +177,11 @@ export async function validateGatewayPrivileges(pool: Queryable) {
 }
 
 async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy) {
-  const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql','019_dedicated_allocation_fulfillment.sql','020_fulfillment_safety.sql'];
+  const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql','019_dedicated_allocation_fulfillment.sql','020_fulfillment_safety.sql','021_subscription_execution_admission.sql','022_execution_admission_safety.sql'];
   const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) THEN checksum END AS checksum FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
       '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[])`,[sourceMigrations]);
-  if (migrations.rowCount!==10) throw new Error('Application privilege validation requires migrations 011, 012, 013, 014, 015, 016, 017, 018, 019 and 020');
+  if (migrations.rowCount!==12) throw new Error('Application privilege validation requires migrations 011, 012, 013, 014, 015, 016, 017, 018, 019, 020, 021 and 022');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
     if (migrations.rows.find(row=>row.version===file)?.checksum!==createHash('sha256').update(bytes).digest('hex'))
@@ -252,6 +259,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
       ('public.commerce_orders','commerce_order_fulfillment','public.commerce_assert_fulfillment()'),
       ('public.commerce_fulfillments','commerce_receipt_fulfillment','public.commerce_assert_fulfillment()'),
       ('public.commerce_fulfillments','commerce_fulfillment_deadline','public.commerce_assert_fulfillment_deadline()'),
+      ('public.subscription_executions','subscription_execution_guard','public.subscription_execution_guard()'),
       ('public.entitlements','commerce_entitlement_fulfillment','public.commerce_assert_fulfillment()'),
       ('public.commerce_delivery_keys','commerce_generation_fulfillment','public.commerce_assert_fulfillment()'),
       ('public.api_keys','commerce_delivery_key_scope','public.commerce_guard_delivery_key()'),

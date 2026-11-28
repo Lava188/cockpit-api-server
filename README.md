@@ -2,13 +2,17 @@
 
 Standalone NestJS 12.5 / TypeScript service for Node.js 24. The existing `D:\cockpit-api-poc` is untouched. The provider adapter uses pinned native HTTP(S) connections and exact allowlisted base URLs; no provider-specific credentials belong in business modules.
 
+## Task 1.5.4E — Execution Admission và Dispatch Authority
+
+Component fixture cô lập nhận Identity đã xác thực, ghi attribution theo dedicated allocation và cấp một dispatch intent qua PostgreSQL. Transport dùng credential đã ràng buộc để gửi một POST đến mock loopback. Admin có thể đọc metadata qua `GET /admin/executions`. Gateway HTTP giữ 503 sau xác thực. [Thiết kế Task E](docs/task-1.5.4e-execution-admission-dispatch.md)
+
 ## Task 1.5.4D — Verified Payment, Dedicated Allocation và Subscription
 
 Harness cô lập ghi payment fact synthetic, commit rồi tự chạy fulfillment. Một fulfillment thành công chuyển chính claim đã giữ sang `ALLOCATED`, tạo một Subscription ACTIVE và một Restricted TNS API Key mặc định. Với năm allowance, checkout và fulfillment cho tồn kho `5 → 4 → 4`. Lỗi ghi cục bộ để lại payment fact và nghĩa vụ xử lý. Validity bắt đầu từ thời điểm thanh toán thành công của verifier tin cậy.
 
 Admin đọc metadata tại `GET /admin/payments`, `GET /admin/payments/:paymentId`, `GET /admin/fulfillment/obligations`, `GET /admin/allocations` và `GET /admin/orders/:orderId/allocation`. Key hash chỉ dùng xác thực. Khôi phục quyền truy cập trong harness dùng reissue có ủy quyền cho cùng Subscription. [Thiết kế Task 1.5.4D](docs/task-1.5.4d-dedicated-allocation-fulfillment.md)
 
-Chạy migration đến **020** và áp dụng cả hai grants script đồng phiên bản. Gateway tiếp tục trả 503 sau xác thực. Task E sẽ thực hiện admission dựa trên dedicated allocation.
+Chạy migration đến **022** và áp dụng cả hai grants script đồng phiên bản.
 
 ## Task 1.5.4C — Dynamic Inventory và Source Reservation
 
@@ -83,7 +87,7 @@ Version GET continues to expose published terms and Model Rights for historical 
 
 Gateway execution and discovery still return authenticated **503**. New Subscription grants create no Credit, API Key, Source allocation or execution rows. Owned pending Entitlements may be configured as preferred by Universal and Restricted keys. The API continues to report `live_gateway_policy_enforced: false`.
 
-Task 1.5.4A.1 introduced migration **014**. Current local setup applies all migrations through **020** and both grants scripts. Sales eligibility uses local catalog data. Dedicated Source allocation and compatibility verification use exact Product/Tier requirements, model mappings, capabilities, Source validity, upstream allowance/reset and canonical allowance identity. Production payment and execution are deferred.
+Task 1.5.4A.1 introduced migration **014**. Current local setup applies all migrations through **022** and both grants scripts. Sales eligibility uses local catalog data. Dedicated Source allocation and compatibility verification use exact Product/Tier requirements, model mappings, capabilities, Source validity, upstream allowance/reset and canonical allowance identity. Production payment and execution are deferred.
 
 ## Task 1.5.1 — Historical maintenance checkpoint
 
@@ -111,7 +115,7 @@ docker compose up -d postgres
 npm run migrate
 ```
 
-As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration **020**, apply both current grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
+As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration **022**, apply both current grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
 
 ```powershell
 Get-Content -Raw deploy/least-privilege.sql | docker compose exec -T postgres psql -U gateway -d gateway -v ON_ERROR_STOP=1

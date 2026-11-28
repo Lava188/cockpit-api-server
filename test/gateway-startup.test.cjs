@@ -332,5 +332,62 @@ test('real NestJS startup enforces Gateway ACLs with or without the Admin pool',
       }
       assert.match((await start(adminEnv)).stdout,/READY/);
     });
+    await t.test('021 execution intent and credential authority are checked at actual startup',async()=>{
+      const version='021_subscription_execution_admission.sql';
+      const checksum=(await db.pool.query('SELECT checksum FROM schema_migrations WHERE version=$1',[version])).rows[0].checksum;
+      const adminEnv={ADMIN_DATABASE_URL:adminUrl.href};
+      try {
+        await db.pool.query("UPDATE schema_migrations SET version='fixture-withheld-021' WHERE version=$1",[version]);
+        await denied(adminEnv);
+        await db.pool.query("UPDATE schema_migrations SET version=$1,checksum='fixture-stale' WHERE version='fixture-withheld-021'",[version]);
+        await denied(adminEnv);
+        for(const file of ['least-privilege.sql','source-admin-privileges.sql']) {
+          const client=await db.pool.connect();
+          try {await assert.rejects(client.query(await readFile('deploy/'+file,'utf8')),/021/);}
+          finally {await client.query('ROLLBACK');client.release();}
+        }
+      } finally {
+        await db.pool.query("UPDATE schema_migrations SET version=$1,checksum=$2 WHERE version IN ($1,'fixture-withheld-021')",[version,checksum]);
+      }
+      const helper='public.subscription_dispatch_fixture(uuid,uuid,uuid,text,text[])';
+      const cases=[
+        ['GRANT EXECUTE ON FUNCTION '+helper+' TO source_admin','REVOKE EXECUTE ON FUNCTION '+helper+' FROM source_admin',adminEnv],
+        ['GRANT EXECUTE ON FUNCTION '+helper+' TO PUBLIC','REVOKE EXECUTE ON FUNCTION '+helper+' FROM PUBLIC',{}],
+        ['ALTER FUNCTION '+helper+' SET search_path=public','ALTER FUNCTION '+helper+' SET search_path=pg_catalog,pg_temp',{}],
+        ['ALTER TABLE subscription_executions DISABLE TRIGGER subscription_execution_guard',
+          'ALTER TABLE subscription_executions ENABLE TRIGGER subscription_execution_guard',{}],
+        ['GRANT UPDATE(dispatch_id) ON subscription_executions TO source_admin',
+          'REVOKE UPDATE(dispatch_id) ON subscription_executions FROM source_admin',adminEnv],
+      ];
+      for(const [change,restore,config] of cases) {
+        await db.pool.query(change);
+        try {await denied(config,/Database initialization failed|Application database role must be restricted/);}
+        finally {await db.pool.query(restore);}
+      }
+      assert.match((await start(adminEnv)).stdout,/READY/);
+    });
+    await t.test('022 admission correction and checksum are checked at actual startup',async()=>{
+      const version='022_execution_admission_safety.sql';
+      const checksum=(await db.pool.query('SELECT checksum FROM schema_migrations WHERE version=$1',[version])).rows[0].checksum;
+      const adminEnv={ADMIN_DATABASE_URL:adminUrl.href};
+      try {
+        await db.pool.query("UPDATE schema_migrations SET version='fixture-withheld-022' WHERE version=$1",[version]);
+        await denied(adminEnv);
+        await db.pool.query("UPDATE schema_migrations SET version=$1,checksum='fixture-stale' WHERE version='fixture-withheld-022'",[version]);
+        await denied(adminEnv);
+        for(const file of ['least-privilege.sql','source-admin-privileges.sql']) {
+          const client=await db.pool.connect();
+          try {await assert.rejects(client.query(await readFile('deploy/'+file,'utf8')),/022/);}
+          finally {await client.query('ROLLBACK');client.release();}
+        }
+      } finally {
+        await db.pool.query("UPDATE schema_migrations SET version=$1,checksum=$2 WHERE version IN ($1,'fixture-withheld-022')",[version,checksum]);
+      }
+      const admission='public.subscription_admit_fixture(uuid,uuid,uuid,uuid,uuid,text,text,boolean,integer,text[],boolean)';
+      await db.pool.query('GRANT EXECUTE ON FUNCTION '+admission+' TO PUBLIC');
+      try {await denied(adminEnv,/Database initialization failed|Application database role must be restricted/);}
+      finally {await db.pool.query('REVOKE EXECUTE ON FUNCTION '+admission+' FROM PUBLIC');}
+      assert.match((await start(adminEnv)).stdout,/READY/);
+    });
   } finally { await db.close(); }
 });

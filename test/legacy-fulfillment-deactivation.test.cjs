@@ -187,13 +187,14 @@ test('legacy deactivation across actual HTTP, service, restricted SQL and CLI bo
   });
 
   await t.test('normal JSON/SSE/discovery remain unavailable with zero execution and financial writes',async()=>{
-    const before=await rows(pool,tables);
+    const protectedTables=[...tables,'subscription_executions'];
+    const before=await rows(pool,protectedTables);
     for(const stream of [false,true])assert.equal((await http('POST','/v1/responses',{model:'transition-model',input:'synthetic',stream},customer.raw)).status,503);
     assert.equal((await http('GET','/v1/models',undefined,customer.raw)).status,503);
     assert.equal((await http('GET','/v1/models',undefined,'invalid')).status,401);
-    assert.equal(posts,0);assert.deepEqual(await rows(pool,tables),before);
+    assert.equal(posts,0);assert.deepEqual(await rows(pool,protectedTables),before);
     const names=(await pool.query("SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows.map(r=>r.tablename);
-    for(const name of ['orders','allowance_units','inventory_claims','verified_payments','dedicated_allocations','subscription_executions'])assert.ok(!names.includes(name));
+    for(const name of ['orders','allowance_units','inventory_claims','verified_payments','dedicated_allocations'])assert.ok(!names.includes(name));
   });
 
   await t.test('Customer disable, API Key revoke, logout and revoked sessions retain containment',async()=>{

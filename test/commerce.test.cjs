@@ -23,7 +23,12 @@ const trace=(record)=>{
 test('Task C inventory, reservation and expiration on real restricted PostgreSQL',async t=>{
   let app,db,posts=0;
   const pools=[];
-  const upstream=createServer((req,res)=>{if(req.method==='POST')posts++;res.end('{}');});
+  let mockExecution=null;
+  const upstream=createServer((req,res)=>{
+    if(req.method==='POST')posts++;
+    if(mockExecution){void mockExecution(req,res).catch(()=>res.destroy());return;}
+    res.end('{}');
+  });
   await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));
   t.after(async()=>{
     try {await app?.close();}
@@ -1679,4 +1684,398 @@ test('Task C inventory, reservation and expiration on real restricted PostgreSQL
     }
     assert.equal(posts,0);
   });
+  const {FixtureExecution}=await import('../dist/gateway/fixture-execution.js');
+  const {ProviderService}=await import('../dist/provider/provider.module.js');
+  const {UpstreamPolicy}=await import('../dist/sources/upstream-policy.js');
+  const {EventEmitter}=require('node:events');
+  const admissionSql='SELECT public.subscription_admit_fixture($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) AS result';
+  const dispatchSql='SELECT * FROM public.subscription_dispatch_fixture($1,$2,$3,$4,$5)';
+  const policy=new UpstreamPolicy();
+  const provider=new ProviderService(credentials,policy);
+  const recordings=[];
+  const monitor={record:async outcome=>recordings.push(outcome)};
+  const execution=new FixtureExecution(fixture,provider,policy,monitor,10000,1048576);
+  await owner.query(`GRANT EXECUTE ON FUNCTION
+    public.subscription_admit_fixture(uuid,uuid,uuid,uuid,uuid,text,text,boolean,integer,text[],boolean),
+    public.subscription_dispatch_fixture(uuid,uuid,uuid,text,text[]) TO commerce_fixture`);
+  class ExecutionSink extends EventEmitter {
+    headers={}; frames=[]; destroyed=false; writableEnded=false; headersSent=false;
+    setHeader(name,value){this.headers[name]=value;}
+    status(code){this.code=code;return this;}
+    set(headers){Object.assign(this.headers,headers);return this;}
+    flushHeaders(){this.headersSent=true;}
+    write(frame){this.frames.push(frame);return true;}
+    json(body){this.body=body;this.end();}
+    end(){this.writableEnded=true;}
+    destroy(){this.destroyed=true;this.emit('close');}
+  }
+  const bound=(ref)=>owner.query('SELECT * FROM subscription_executions WHERE request_id=$1',[ref.requestId]).then(r=>r.rows[0]);
+
+  await t.test('Task E three purchased packages use their dedicated allowances through real transport',async()=>{
+    const testCat=await catalog('E_ADMISSION',[300]),[plan]=testCat.plans;
+    for(let i=0;i<5;i++) await source(testCat,'execution-unit-'+i);
+    const packages=[];
+    for(let i=0;i<3;i++){
+      const o=await reserve(plan,'e-purchase-'+i);
+      let raw;
+      const paid=await fulfillment.accept(await authorize(o),{customerId:customer,receive:async(_meta,key)=>{raw=key;return true;}});
+      const identity=await new ApiKeysRepository({pool:gateway},new ConfigService(process.env)).authenticate(raw);
+      assert.equal(identity.apiKeyId,paid.fulfillment.keyId);
+      packages.push({o,identity,f:paid.fulfillment});
+    }
+    assert.equal((await stock(plan)).stockQuantity,2);
+    const received=[];
+    mockExecution=async(req,res)=>{
+      let bytes='';
+      for await(const chunk of req) bytes+=chunk;
+      const request=JSON.parse(bytes);
+      const matched=packages.find(p=>req.headers.authorization==='Bearer synthetic-commerce-'+p.o.sourceId);
+      received.push({model:request.model,bodyMatches:request.input==='fixture',sourceId:matched?.o.sourceId});
+      const response={object:'response',id:'resp_synthetic',status:'completed',model:'commerce-upstream',output:[],
+        usage:{input_tokens:2,output_tokens:3,total_tokens:5}};
+      if(request.stream===true){
+        res.writeHead(200,{'content-type':'text/event-stream'});
+        res.write('data: '+JSON.stringify({type:'response.output_text.delta',delta:'Fixture output'})+'\n\n');
+        res.end('data: '+JSON.stringify({type:'response.completed',response})+'\n\n');
+      }else res.end(JSON.stringify(response));
+    };
+    try {
+      const before=await snapshot(historicalMoney.filter(table=>table!=='api_requests'));
+      const refs=[];
+      for(const [index,item] of packages.entries()){
+        const body={model:'e_admission-model',input:'fixture',stream:index===1};
+        const ref=await execution.admit(item.identity,body);
+        assert.ok(ref);
+        refs.push(ref);
+        body.input='changed after admission';
+        const sink=new ExecutionSink();
+        const observed=await execution.forward(ref,sink);
+        assert.equal(observed.outcome.status,'completed');
+        assert.equal(observed.outcome.usage.totalTokens,'5');
+        assert.equal((await bound(ref)).allocation_id,item.f.allocationId);
+        assert.equal((await bound(ref)).source_id,item.o.sourceId);
+        assert.equal(received.at(-1).sourceId,item.o.sourceId);
+        assert.equal(received.at(-1).model,'commerce-upstream');
+        assert.equal(received.at(-1).bodyMatches,true);
+        assert.equal(index===1?sink.frames.length===2:sink.body.model==='e_admission-model',true);
+        await assert.rejects(execution.forward(ref,new ExecutionSink()),/ownership unavailable/);
+      }
+      assert.equal(received.length,3);
+      assert.equal(recordings.length,3);
+      assert.deepEqual(await snapshot(Object.keys(before)),before);
+      assert.equal((await stock(plan)).stockQuantity,2);
+      const list=await http('GET','/admin/executions?limit=3');
+      assert.equal(list.data.length,3);
+      assert.ok(list.data.every(row=>row.intent_committed && row.synthetic));
+      assert.doesNotMatch(JSON.stringify(list),/credential|digest|fixture|process_id/);
+      const state=(await owner.query(`SELECT status,billing_status,completed_at,total_tokens FROM api_requests WHERE id=ANY($1)`,
+        [refs.map(r=>r.requestId)])).rows;
+      assert.ok(state.every(row=>row.status==='started'&&row.billing_status==='SUBSCRIPTION_NOT_APPLICABLE'&&
+        row.completed_at===null&&row.total_tokens===null));
+      const usage=await gateway.query(`SELECT billing_status FROM api_requests WHERE client_id=$1 AND billing_status='SUBSCRIPTION_NOT_APPLICABLE'`,[customer]);
+      assert.equal(usage.rowCount,3);
+      trace({evidence:'execution-business',dedicated:received.map(x=>x.sourceId),posts:received.length,stock:2,
+        financeUnchanged:true,nonfinancial:true,jsonAndSse:true});
+    } finally {mockExecution=null;}
+  });
+
+  await t.test('Task E dispatch is fenced by scope, database changes, deadline and uncertain COMMIT',async()=>{
+    const testCat=await catalog('E_DISPATCH',[300]),[plan]=testCat.plans;
+    const accounts=[];
+    for(let i=0;i<2;i++){
+      await source(testCat,'dispatch-unit-'+i);
+      const o=await reserve(plan,'e-dispatch-'+i);
+      accounts.push({o,f:(await fulfillment.accept(await authorize(o))).fulfillment});
+    }
+    const universal=await issuer.create(owner,customer);
+    const identity={clientId:customer,apiKeyId:universal.id};
+    const request={model:'e_dispatch-model',input:'synthetic fixture'};
+    const originalPosts=posts;
+    await admin.query('UPDATE api_keys SET preferred_entitlement_id=$1 WHERE id=$2',[accounts[0].f.entitlementId,universal.id]);
+    const target=await execution.admit(identity,request);
+    assert.equal((await bound(target)).allocation_id,accounts[0].f.allocationId);
+    const profile=await value('SELECT current_profile_id AS result FROM source_readiness WHERE source_id=$1',[accounts[0].o.sourceId]);
+    await admin.query("SELECT public.source_review_profile($1,$2,'REJECTED','INCORRECT_DECLARATION',$3)",
+      [accounts[0].o.sourceId,profile,actor]);
+    await assert.rejects(execution.forward(target,new ExecutionSink()),/Dispatch unavailable/);
+    assert.equal((await bound(target)).dispatch_id,null);
+    await admin.query('UPDATE api_keys SET auto_switch=false WHERE id=$1',[universal.id]);
+    assert.equal(await execution.admit(identity,request),null);
+    assert.equal(await execution.admit({clientId:otherCustomer,apiKeyId:universal.id},request),null);
+    await admin.query('UPDATE api_keys SET auto_switch=true WHERE id=$1',[universal.id]);
+    const next=await execution.admit(identity,request);
+    const row=await bound(next);
+    assert.equal(row.allocation_id,accounts[1].f.allocationId);
+    assert.equal((await fixture.query(dispatchSql,[next.requestId,next.executionId,randomUUID(),row.body_digest,endpoints])).rowCount,0);
+    assert.equal((await fixture.query(dispatchSql,[next.requestId,next.executionId,row.process_id,'0'.repeat(64),endpoints])).rowCount,0);
+    const params=[next.requestId,next.executionId,row.process_id,row.body_digest,endpoints];
+    const outcomes=await race([
+      ['SELECT * FROM public.subscription_dispatch_fixture%',()=>fixture.query(dispatchSql,params)],
+      ['SELECT * FROM public.subscription_dispatch_fixture%',()=>fixture.query(dispatchSql,params)],
+    ]);
+    assert.deepEqual(outcomes.map(result=>result.rowCount),[1,0]);
+    await assert.rejects(execution.forward(next,new ExecutionSink()),/Dispatch unavailable/);
+
+    const short=new FixtureExecution(fixture,provider,policy,monitor,20,1048576);
+    const expired=await short.admit(identity,request);
+    await owner.query('SELECT pg_sleep(0.04)');
+    await assert.rejects(short.forward(expired,new ExecutionSink()),/Dispatch unavailable/);
+
+    const discard=[];
+    const ambiguousPool={connect:async()=>{
+      const db=await fixture.connect();let dispatched=false;
+      return {query:async(sql,args)=>{
+        const result=await db.query(sql,args);
+        if(sql===dispatchSql) dispatched=true;
+        if(dispatched&&sql==='COMMIT') throw new Error('Synthetic acknowledgement loss');
+        return result;
+      },release:destroy=>{discard.push(destroy);db.release(destroy);}};
+    }};
+    const uncertain=new FixtureExecution(ambiguousPool,provider,policy,monitor,10000,1048576);
+    const ref=await uncertain.admit(identity,request);
+    await assert.rejects(uncertain.forward(ref,new ExecutionSink()),/outcome unconfirmed/);
+    assert.ok((await bound(ref)).dispatch_id);
+    assert.equal(discard.at(-1),true);
+    await assert.rejects(uncertain.forward(ref,new ExecutionSink()),/ownership unavailable/);
+
+
+    const count=()=>value('SELECT count(*)::integer AS result FROM api_requests');
+    for(const table of ['api_requests','subscription_executions']){
+      const restore=await denyInsert(table);
+      const before=await count();
+      try {
+        await assert.rejects(execution.admit(identity,request),/database operation failed/);
+        assert.equal(await count(),before);
+      } finally {await restore();}
+    }
+    const admissionsLost={connect:async()=>{
+      const db=await fixture.connect();
+      let admitting=false;
+      return {query:async(sql,args)=>{
+        const result=await db.query(sql,args);
+        if(sql.includes('subscription_admit_fixture')&&!args.at(-1)) admitting=true;
+        if(admitting&&sql==='COMMIT') throw new Error('Synthetic admission acknowledgement loss');
+        return result;
+      },release:destroy=>db.release(destroy)};
+    }};
+    const recovered=new FixtureExecution(admissionsLost,provider,policy,monitor,10000,1048576);
+    const before=await count();
+    const recoveredRef=await recovered.admit(identity,request);
+    const persisted=await bound(recoveredRef);
+    assert.equal(await count(),before+1);
+    const replayArgs=[persisted.request_id,persisted.execution_id,persisted.process_id,customer,universal.id,
+      request.model,persisted.body_digest,false,10000,endpoints,false];
+    assert.equal((await value(admissionSql,replayArgs,fixture)).executionId,persisted.execution_id);
+    const conflict=[...replayArgs];
+    conflict[6]='0'.repeat(64);
+    await assert.rejects(fixture.query(admissionSql,conflict),{code:'23505'});
+    assert.equal(await count(),before+1);
+
+    const uncommitted=fixture.connect();
+    const tx=await uncommitted;
+    const pendingIds=[randomUUID(),randomUUID(),randomUUID()];
+    try{
+      await tx.query('BEGIN');
+      const pending=await value(admissionSql,[...pendingIds,...replayArgs.slice(3)],tx);
+      assert.ok(pending);
+      assert.equal((await tx.query(dispatchSql,[...pendingIds,persisted.body_digest,endpoints])).rowCount,0);
+    }finally{await tx.query('ROLLBACK');tx.release();}
+    assert.equal(await count(),before+1);
+
+    const shortWait=new FixtureExecution(fixture,provider,policy,monitor,500,1048576);
+    const waited=await shortWait.admit(identity,request);
+    const keyLock=await owner.connect();
+    let pendingDispatch;
+    try{
+      await keyLock.query('BEGIN');
+      await keyLock.query('SELECT id FROM api_keys WHERE id=$1 FOR UPDATE',[universal.id]);
+      pendingDispatch=shortWait.forward(waited,new ExecutionSink());
+      pendingDispatch.catch(()=>{});
+      await waitBlocked('SELECT * FROM public.subscription_dispatch_fixture%',keyLock.processID,'transactionid');
+      await keyLock.query("SELECT pg_sleep(greatest(0,extract(epoch FROM deadline-clock_timestamp()))) FROM subscription_executions WHERE request_id=$1",
+        [waited.requestId]);
+      await keyLock.query('COMMIT');
+      await assert.rejects(pendingDispatch,/Dispatch unavailable/);
+    }finally{await keyLock.query('ROLLBACK');keyLock.release();if(pendingDispatch)await Promise.allSettled([pendingDispatch]);}
+    assert.equal((await bound(waited)).dispatch_id,null);
+
+    const revoked=await execution.admit(identity,request);
+    await admin.query("SELECT public.catalog_revoke($1,$2,'Fixture revocation',$3)",[customer,accounts[1].f.entitlementId,actor]);
+    await assert.rejects(execution.forward(revoked,new ExecutionSink()),/Dispatch unavailable/);
+    assert.equal(await execution.admit(identity,request),null);
+
+    for(const role of [admin,gateway,publicRole]){
+      await assert.rejects(role.query(dispatchSql,params),{code:'42501'});
+      await assert.rejects(role.query(admissionSql,Array(11).fill(null)),{code:'42501'});
+      await assert.rejects(role.query('SELECT * FROM subscription_executions'),{code:'42501'});
+    }
+    await http('GET','/admin/executions',undefined,401,null);
+    await http('GET','/admin/executions?limit=101',undefined,400);
+    await http('GET','/v1/models',undefined,503,consumer);
+    await http('POST','/v1/responses',{model:'e_dispatch-model',input:'fixture'},503,consumer);
+    assert.equal(posts,originalPosts);
+    trace({evidence:'execution-fences',refusedAfterReview:true,universalFallback:true,claims:outcomes.map(r=>r.rowCount),
+      lostCommitConsumed:true,posts:posts-originalPosts});
+  });
+
+  await t.test('Task E admission and dispatch reject current operational and identity changes',async()=>{
+    const testCat=await catalog('E_CONTAINMENT',[300]),[plan]=testCat.plans;
+    const who=await addCustomer();
+    await source(testCat,'e-containment');
+    const order=await reserve(plan,'e-containment',who);
+    const paid=await fulfillment.accept(await authorize(order));
+    const id={clientId:who,apiKeyId:paid.fulfillment.keyId};
+    const request={model:'e_containment-model',input:'synthetic'};
+    assert.equal(await execution.admit(id,{...request,model:'model-outside-rights'}),null);
+    const updatedBy=[
+      ['products',testCat.product],['product_models',testCat.model]
+    ];
+    const originalPosts=posts;
+    for(const [table,key] of updatedBy){
+      const ref=await execution.admit(id,request);
+      await owner.query('UPDATE '+table+" SET status='DISABLED' WHERE id=$1",[key]);
+      try{
+        await assert.rejects(execution.forward(ref,new ExecutionSink()),/Dispatch unavailable/);
+        assert.equal(await execution.admit(id,request),null);
+      }finally{await owner.query('UPDATE '+table+" SET status='ACTIVE' WHERE id=$1",[key]);}
+    }
+    const realEndpointList=policy.approvedBaseUrls();
+    const emptyPolicy={approvedBaseUrls:()=>[]};
+    const wrongEndpoint=new FixtureExecution(fixture,provider,emptyPolicy,monitor,10000,1048576);
+    assert.equal(await wrongEndpoint.admit(id,request),null);
+    assert.deepEqual(realEndpointList,endpoints);
+    const beforeDisable=await execution.admit(id,request);
+    const customerLock=await owner.connect();
+    let waiting;
+    try{
+      await customerLock.query('BEGIN');
+      await customerLock.query('UPDATE clients SET active=false WHERE id=$1',[who]);
+      waiting=execution.admit(id,request);
+      waiting.catch(()=>{});
+      await waitBlocked('SELECT public.subscription_admit_fixture%',customerLock.processID,'transactionid');
+      await customerLock.query('COMMIT');
+      assert.equal(await waiting,null);
+      await assert.rejects(execution.forward(beforeDisable,new ExecutionSink()),/Dispatch unavailable/);
+    }finally{
+      await customerLock.query('ROLLBACK');
+      customerLock.release();
+      if(waiting) await Promise.allSettled([waiting]);
+      await owner.query('UPDATE clients SET active=true WHERE id=$1',[who]);
+    }
+    const [disabled,denied]=await race([
+      ['SELECT public.source_disable%',()=>admin.query('SELECT public.source_disable($1)',[order.sourceId])],
+      ['SELECT public.subscription_admit_fixture%',()=>execution.admit(id,request)],
+    ]);
+    assert.equal(disabled.rowCount,1);
+    assert.equal(denied,null);
+    assert.equal(posts,originalPosts);
+    trace({evidence:'execution-containment',customerDisableWon:true,sourceDisableWon:true,
+      modelAndProductDenied:true,endpointDenied:true,posts:posts-originalPosts});
+  });
+
+  await t.test('F01 admission sees committed activation and ranks candidates after the commerce lock',async()=>{
+    const testCat=await catalog('FP_ADMIT',[120,300]),[short,long]=testCat.plans;
+    for(const existing of [false,true]){
+      const who=await addCustomer();
+      const key=await issuer.create(owner,who);
+      await source(testCat,'fp-new-'+existing);
+      let previous;
+      if(existing){
+        await source(testCat,'fp-existing');
+        const first=await reserve(long,'fp-existing',who);
+        previous=(await fulfillment.accept(await authorize(first))).fulfillment;
+        assert.equal(previous.outcome,'FULFILLED');
+      }
+      const o=await reserve(short,'fp-new-'+existing,who);
+      const pay=await verify(await authorize(o));
+      const stockBefore=(await stock(short)).stockQuantity;
+      const req=randomUUID(),args=[req,randomUUID(),randomUUID(),who,key.id,'fp_admit-model',
+        digest,false,10000,endpoints,false];
+      const tx=await fixture.connect();
+      let pending;
+      try{
+        await tx.query('BEGIN');
+        await tx.query('SELECT pg_advisory_xact_lock(725190133)');
+        assert.equal((await fixtureCandidates(who,key.id,'fp_admit-model')).rowCount,existing?1:0);
+        pending=value(admissionSql,args,fixture);
+        pending.catch(()=>{});
+        const pid=await waitBlocked('SELECT public.subscription_admit_fixture%',tx.processID);
+        const start=await value('SELECT query_start::text AS result FROM pg_stat_activity WHERE pid=$1',[pid]);
+        const created=await finish(pay.paymentId,tx);
+        assert.equal(created.outcome,'FULFILLED');
+        assert.equal((await fixtureCandidates(who,key.id,'fp_admit-model')).rowCount,existing?1:0);
+        const locked=await value('SELECT clock_timestamp()::text AS result',[],tx);
+        const activation=created.fulfilledAt;
+        assert.equal(await value('SELECT $1::timestamptz<$2::timestamptz AS result',[start,activation]),true);
+        await tx.query('COMMIT');
+        const result=await pending;
+        const current=(await fixtureCandidates(who,key.id,'fp_admit-model')).rows.map(row=>row.entitlement_id);
+        assert.equal(current[0],created.entitlementId);
+        const persisted=(await owner.query('SELECT allocation_id,admitted_at::text FROM subscription_executions WHERE request_id=$1',[req])).rows[0];
+        const wanted=created.allocationId;
+        assert.equal(result?.requestId,wanted?req:undefined);
+        assert.equal(persisted?.allocation_id,wanted);
+        if(persisted) assert.equal(await value('SELECT $1::timestamptz>=$2::timestamptz AS result',[persisted.admitted_at,locked]),true);
+        const requestCount=await value('SELECT count(*)::integer AS result FROM api_requests WHERE id=$1',[req]);
+        assert.equal(requestCount,wanted?1:0);
+        assert.equal(await value('SELECT preferred_entitlement_id AS result FROM api_keys WHERE id=$1',[key.id]),null);
+        assert.equal((await stock(short)).stockQuantity,stockBefore);
+        trace({evidence:'admission-time-f01',scenario:existing?'ordering':'newly-activated',start,activation,
+          beforeCommit:locked,observedAt:await value('SELECT clock_timestamp()::text AS result'),
+          admittedAt:persisted?.admitted_at??null,candidateCount:current.length,selected:persisted?.allocation_id??null,
+          newlyActivated:created.allocationId,previous:previous?.allocationId??null,requestCount});
+      }finally{await tx.query('ROLLBACK');tx.release();if(pending)await Promise.allSettled([pending]);}
+    }
+  });
+
+  await t.test('F01 admission rejects a purchased interval that expires during a lock wait',async()=>{
+    const testCat=await catalog('FP_ADMIT_EXPIRY',[120]),[plan]=testCat.plans;
+    const who=await addCustomer();
+    await source(testCat,'fp-expiry');
+    await source(testCat,'fp-expiry-fallback');
+    const fallbackOrder=await reserve(plan,'fp-expiry-fallback',who);
+    const fallback=(await fulfillment.accept(await authorize(fallbackOrder))).fulfillment;
+    assert.equal(fallback.outcome,'FULFILLED');
+    const o=await reserve(plan,'fp-expiry-template',who);
+    await cancel(o);
+    const aged=await historicalAttempt(o,'fp-expiry-aged',115);
+    const pay=await verify(aged);
+    const paid=await finish(pay.paymentId);
+    assert.equal(paid.outcome,'FULFILLED');
+    const universal=await issuer.create(owner,who);
+    await admin.query('UPDATE api_keys SET preferred_entitlement_id=$1 WHERE id=$2',[paid.entitlementId,universal.id]);
+    const locked=await issuer.create(owner,who);
+    await admin.query('UPDATE api_keys SET preferred_entitlement_id=$1,auto_switch=false WHERE id=$2',
+      [paid.entitlementId,locked.id]);
+    const barrier=await owner.connect();
+    const runs=[];
+    try{
+      await barrier.query('BEGIN');
+      await barrier.query('SELECT pg_advisory_xact_lock(725190133)');
+      assert.equal((await fixtureCandidates(who,paid.keyId,'fp_admit_expiry-model')).rowCount,1);
+      let blocker=barrier.processID;
+      for(const key of [paid.keyId,locked.id,universal.id]){
+        const req=randomUUID();
+        const pending=value(admissionSql,[req,randomUUID(),randomUUID(),who,key,'fp_admit_expiry-model',
+          digest,false,10000,endpoints,false],fixture);
+        pending.catch(()=>{});runs.push({req,pending});
+        blocker=await waitBlocked('SELECT public.subscription_admit_fixture%',blocker);
+      }
+      const expiry=await value('SELECT expires_at::text AS result FROM entitlements WHERE id=$1',[paid.entitlementId],barrier);
+      await barrier.query('SELECT pg_sleep(greatest(0,extract(epoch FROM $1::timestamptz-clock_timestamp())))',[expiry]);
+      await barrier.query('COMMIT');
+      assert.equal(await runs[0].pending,null);
+      assert.equal(await runs[1].pending,null);
+      assert.ok(await runs[2].pending);
+      const selected=await value('SELECT allocation_id AS result FROM subscription_executions WHERE request_id=$1',[runs[2].req]);
+      assert.equal(selected,fallback.allocationId);
+      assert.equal(await value('SELECT count(*)::integer AS result FROM api_requests WHERE id=$1',[runs[0].req]),0);
+      trace({evidence:'admission-time-f01',scenario:'expiry',expiry,restrictedDenied:true,lockedUniversalDenied:true,fallback:selected,
+        observedAt:await value('SELECT clock_timestamp()::text AS result')});
+    }finally{
+      await barrier.query('ROLLBACK');barrier.release();
+      await Promise.allSettled(runs.map(x=>x.pending));
+    }
+  });
+
 });

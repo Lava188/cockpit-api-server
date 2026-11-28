@@ -38,6 +38,13 @@ export class CommerceReads {
     } catch (error) { businessError(error); }
   }
 
+  async executions(query: unknown) {
+    const {limit,offset}=v.page(v.object(query,['limit','offset']));
+    try {
+      return (await this.db.pool.query('SELECT public.subscription_executions_read($1,$2) AS result',[limit,offset])).rows[0].result;
+    } catch (error) { businessError(error); }
+  }
+
   private async read(id: string|null, limit:number, offset:number, blockingOnly:boolean) {
     try {
       return (await this.db.pool.query('SELECT public.commerce_orders_read($1,$2,$3,$4) AS result',
@@ -62,6 +69,9 @@ export class CommerceReadController {
 
   @Get('inventory/reservations')
   reservations(@Query() query:unknown) { return this.commerce.orders(query,true); }
+
+  @Get('executions')
+  executions(@Query() query:unknown) { return this.commerce.executions(query); }
 
   @Get('payments')
   payments(@Query() query:unknown) { return this.commerce.fulfillment('payments',query); }

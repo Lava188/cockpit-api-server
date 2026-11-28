@@ -10,10 +10,13 @@ export type AuthRequest = Request & { identity: Identity };
 export class ApiKeysRepository {
   constructor(private readonly db: DatabaseService, private readonly config: ConfigService) {}
   hash(raw: string) { return createHmac('sha256', this.config.getOrThrow<string>('API_KEY_HASH_SECRET')).update(raw).digest('hex'); }
-  async create(connection: PoolClient, clientId: string, expiresAt: Date | null = null) {
+  generate() {
     const raw = `gw_${randomBytes(32).toString('base64url')}`;
-    const id = randomUUID();
-    await connection.query('INSERT INTO api_keys(id,client_id,key_hash,expires_at) VALUES($1,$2,$3,$4)', [id, clientId, this.hash(raw), expiresAt]);
+    return { id: randomUUID(), raw, hash: this.hash(raw) };
+  }
+  async create(connection: PoolClient, clientId: string, expiresAt: Date | null = null) {
+    const { id, raw, hash } = this.generate();
+    await connection.query('INSERT INTO api_keys(id,client_id,key_hash,expires_at) VALUES($1,$2,$3,$4)', [id, clientId, hash, expiresAt]);
     return { id, raw };
   }
   async authenticate(raw: string): Promise<Identity | null> {

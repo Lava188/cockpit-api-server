@@ -264,5 +264,73 @@ test('real NestJS startup enforces Gateway ACLs with or without the Admin pool',
       }
       assert.match((await start(adminEnv)).stdout,/READY/);
     });
+    await t.test('019 payment, allocation, delivery and recovery authority are checked at actual startup',async()=>{
+      const version='019_dedicated_allocation_fulfillment.sql';
+      const checksum=(await db.pool.query('SELECT checksum FROM schema_migrations WHERE version=$1',[version])).rows[0].checksum;
+      const adminEnv={ADMIN_DATABASE_URL:adminUrl.href};
+      try {
+        await db.pool.query("UPDATE schema_migrations SET version='fixture-withheld-019' WHERE version=$1",[version]);
+        await denied(adminEnv);
+        await db.pool.query("UPDATE schema_migrations SET version=$1,checksum='fixture-stale' WHERE version='fixture-withheld-019'",[version]);
+        await denied(adminEnv);
+        for(const file of ['least-privilege.sql','source-admin-privileges.sql']) {
+          const client=await db.pool.connect();
+          try {await assert.rejects(client.query(await readFile('deploy/'+file,'utf8')),/019/);}
+          finally {await client.query('ROLLBACK');client.release();}
+        }
+      } finally {
+        await db.pool.query("UPDATE schema_migrations SET version=$1,checksum=$2 WHERE version IN ($1,'fixture-withheld-019')",[version,checksum]);
+      }
+      const cases=[
+        ['GRANT INSERT ON commerce_payment_facts TO source_admin','REVOKE INSERT ON commerce_payment_facts FROM source_admin',adminEnv],
+        ['GRANT SELECT(allowance_id) ON commerce_fulfillments TO gateway_runtime','REVOKE SELECT(allowance_id) ON commerce_fulfillments FROM gateway_runtime',{}],
+        ['GRANT UPDATE(authorized_at) ON commerce_delivery_keys TO PUBLIC','REVOKE UPDATE(authorized_at) ON commerce_delivery_keys FROM PUBLIC',{}],
+        ['GRANT UPDATE(next_retry_at) ON commerce_fulfillment_retries TO source_admin','REVOKE UPDATE(next_retry_at) ON commerce_fulfillment_retries FROM source_admin',adminEnv],
+        ['GRANT EXECUTE ON FUNCTION public.commerce_fulfill_fixture(uuid,uuid,text,text[]) TO PUBLIC',
+          'REVOKE EXECUTE ON FUNCTION public.commerce_fulfill_fixture(uuid,uuid,text,text[]) FROM PUBLIC',{}],
+        ['REVOKE EXECUTE ON FUNCTION public.commerce_fulfillment_read(text,uuid,integer,integer) FROM source_admin',
+          'GRANT EXECUTE ON FUNCTION public.commerce_fulfillment_read(text,uuid,integer,integer) TO source_admin',adminEnv],
+      ];
+      for(const [change,restore,config] of cases) {
+        await db.pool.query(change);
+        try {await denied(config,/Database initialization failed|Application database role must be restricted/);}
+        finally {await db.pool.query(restore);}
+      }
+      assert.match((await start(adminEnv)).stdout,/READY/);
+    });
+    await t.test('020 deadline and candidate containment authority are checked at actual startup',async()=>{
+      const version='020_fulfillment_safety.sql';
+      const checksum=(await db.pool.query('SELECT checksum FROM schema_migrations WHERE version=$1',[version])).rows[0].checksum;
+      const adminEnv={ADMIN_DATABASE_URL:adminUrl.href};
+      try {
+        await db.pool.query("UPDATE schema_migrations SET version='fixture-withheld-020' WHERE version=$1",[version]);
+        await denied(adminEnv);
+        await db.pool.query("UPDATE schema_migrations SET version=$1,checksum='fixture-stale' WHERE version='fixture-withheld-020'",[version]);
+        await denied(adminEnv);
+        for(const file of ['least-privilege.sql','source-admin-privileges.sql']) {
+          const client=await db.pool.connect();
+          try {await assert.rejects(client.query(await readFile('deploy/'+file,'utf8')),/020/);}
+          finally {await client.query('ROLLBACK');client.release();}
+        }
+      } finally {
+        await db.pool.query("UPDATE schema_migrations SET version=$1,checksum=$2 WHERE version IN ($1,'fixture-withheld-020')",[version,checksum]);
+      }
+      const helper='public.commerce_classify_elapsed_fixture(uuid,uuid)';
+      const cases=[
+        ['GRANT EXECUTE ON FUNCTION '+helper+' TO source_admin','REVOKE EXECUTE ON FUNCTION '+helper+' FROM source_admin',adminEnv],
+        ['GRANT EXECUTE ON FUNCTION '+helper+' TO PUBLIC','REVOKE EXECUTE ON FUNCTION '+helper+' FROM PUBLIC',{}],
+        ['ALTER FUNCTION '+helper+' SET search_path=public','ALTER FUNCTION '+helper+' SET search_path=pg_catalog,pg_temp',{}],
+        ['ALTER TABLE commerce_fulfillments DISABLE TRIGGER commerce_fulfillment_deadline',
+          'ALTER TABLE commerce_fulfillments ENABLE TRIGGER commerce_fulfillment_deadline',{}],
+        ['GRANT UPDATE(next_retry_at) ON commerce_fulfillment_retries TO source_admin',
+          'REVOKE UPDATE(next_retry_at) ON commerce_fulfillment_retries FROM source_admin',adminEnv],
+      ];
+      for(const [change,restore,config] of cases) {
+        await db.pool.query(change);
+        try {await denied(config,/Database initialization failed|Application database role must be restricted/);}
+        finally {await db.pool.query(restore);}
+      }
+      assert.match((await start(adminEnv)).stdout,/READY/);
+    });
   } finally { await db.close(); }
 });

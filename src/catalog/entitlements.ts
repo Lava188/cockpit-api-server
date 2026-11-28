@@ -9,7 +9,8 @@ import { adjustmentUnits } from './credit.js';
 
 const summary=`e.id,e.client_id,e.plan_version_id,e.commercial_kind,e.status,e.starts_at,e.expires_at,e.activated_at,e.revoked_at,
   e.commercial_kind='LEGACY_CREDIT' AS credit_applicable,
-  CASE WHEN e.commercial_kind='SUBSCRIPTION' THEN 'NOT_IMPLEMENTED' END AS source_allocation_status,
+  CASE WHEN e.commercial_kind='SUBSCRIPTION' AND e.grant_actor IS NULL THEN 'ALLOCATED'
+       WHEN e.commercial_kind='SUBSCRIPTION' THEN 'NOT_IMPLEMENTED' END AS source_allocation_status,
   CASE WHEN e.commercial_kind='LEGACY_CREDIT' THEN e.balance_units END AS balance_units,
   CASE WHEN e.commercial_kind='LEGACY_CREDIT' THEN e.reserved_units END AS reserved_units,
   CASE WHEN e.commercial_kind='LEGACY_CREDIT' THEN e.balance_units-e.reserved_units END AS available_units,

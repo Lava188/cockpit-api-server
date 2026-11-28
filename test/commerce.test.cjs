@@ -78,9 +78,9 @@ test('Task C inventory, reservation and expiration on real restricted PostgreSQL
   assert.ok(token);
   const category=await submit("INSERT INTO categories(code,name) VALUES('COMMERCE','Fixture') RETURNING id AS result");
   const price='9007199254740993';
-  async function catalog(code,durations=[120,300]) {
+  async function catalog(code,durations=[120,300],requirements={}) {
     const product=await value("SELECT subscription_create_product($1,$2,'Fixture',NULL,'ACTIVE') AS result",[category,code]);
-    const tier=await value("SELECT subscription_create_tier($1,$2,'Fixture',NULL,'{}') AS result",[product,code]);
+    const tier=await value("SELECT subscription_create_tier($1,$2,'Fixture',NULL,$3) AS result",[product,code,requirements]);
     const model=await value("INSERT INTO product_models(product_id,public_model_id,protocol) VALUES($1,$2,'OPENAI_RESPONSES') RETURNING id AS result",[product,code.toLowerCase()+'-model']);
     const plans=[];
     const publish=(id,duration,amount=price)=>value("SELECT subscription_publish_plan($1,$2,$3,$4,'XTR',$5) AS result",[id,tier,duration,amount,[model]]);
@@ -97,9 +97,9 @@ test('Task C inventory, reservation and expiration on real restricted PostgreSQL
   async function bind(s,resource,realm='fixture') {
     return value("SELECT public.source_associate_identity($1,'commerce',$2,'ORGANIZATION','Account',$3,'direct',1,$4) AS result",[s,realm,resource,actor]);
   }
-  async function declare(s,cat,validity=minutes(4800),plans=cat.plans) {
-    return value("SELECT public.source_submit_profile($1,$2,$3,'{}',NULL,NULL,$4,$5,ARRAY['commerce-upstream'],$6) AS result",
-      [s,cat.product,plans.map(plan=>plan.version),validity,[cat.model],actor]);
+  async function declare(s,cat,validity=minutes(4800),plans=cat.plans,capabilities=[]) {
+    return value("SELECT public.source_submit_profile($1,$2,$3,$7,NULL,NULL,$4,$5,ARRAY['commerce-upstream'],$6) AS result",
+      [s,cat.product,plans.map(plan=>plan.version),validity,[cat.model],actor,capabilities]);
   }
   async function review(s,p,realm='fixture',kindList=categories,decision='APPROVED',validUntil=minutes(1800)) {
     const method=realm==='fixture'?'SYNTHETIC_FIXTURE':'OWNER_REVIEW';
@@ -109,13 +109,13 @@ test('Task C inventory, reservation and expiration on real restricted PostgreSQL
   }
   async function source(cat,resource,options={}) {
     const {realm='fixture',type='MANUAL',expiry=minutes(5000),priority=100,verify=true,validity,
-      evidenceExpiry,plans,identityResource=resource}=options;
+      evidenceExpiry,plans,capabilities,identityResource=resource}=options;
     const s=randomUUID(),encrypted=credentials.encrypt('synthetic-commerce-'+s,s);
     await owner.query('SELECT public.source_import_unverified($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)',
       [s,'Fixture Source','fixture',endpoint,type,['commerce-upstream'],expiry,priority,encrypted.credential,encrypted.nonce,
         encrypted.auth_tag,encrypted.key_version,encrypted.fingerprint]);
     const association=await bind(s,identityResource,realm);
-    if(verify) await review(s,await declare(s,cat,validity,plans),realm,categories,'APPROVED',evidenceExpiry);
+    if(verify) await review(s,await declare(s,cat,validity,plans,capabilities),realm,categories,'APPROVED',evidenceExpiry);
     return {id:s,allowanceId:association.allowanceId};
   }
   const stock=(plan)=>value('SELECT public.commerce_fixture_stock($1,$2) AS result',[plan.id,endpoints],fixture);
@@ -919,6 +919,764 @@ test('Task C inventory, reservation and expiration on real restricted PostgreSQL
     assert.doesNotMatch(JSON.stringify(safe),/fingerprint|nonce|auth_tag|credential|synthetic-commerce-/);
     assert.deepEqual(await snapshot(moneyTables),financial);
     assert.deepEqual(await snapshot(['commerce_orders','commerce_order_events']),ledger);
+    assert.equal(posts,0);
+  });
+
+  const verifyPayment='SELECT public.commerce_verify_payment_fixture($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) AS result';
+  const fulfillPayment='SELECT public.commerce_fulfill_fixture($1,$2,$3,$4) AS result';
+  const paymentFunctions=[
+    'commerce_verify_payment_fixture(uuid,uuid,uuid,uuid,text,text,text,text,bigint,text,timestamptz,text)',
+    'commerce_fulfill_fixture(uuid,uuid,text,text[])','commerce_fulfillment_status_fixture(uuid)',
+    'commerce_lease_fulfillment_fixture(integer,uuid)','commerce_reissue_key_fixture(uuid,uuid,integer,uuid,uuid,text)',
+    'commerce_note_fulfillment_failure_fixture(uuid,uuid)',
+    'commerce_classify_elapsed_fixture(uuid,uuid)',
+    'commerce_delivery_fixture(uuid,uuid,uuid,integer,boolean)','commerce_candidates_fixture(uuid,uuid,text)',
+  ];
+  const {FixtureFulfillment}=await import('../dist/commerce/fixture-fulfillment.js');
+  const issuer=new ApiKeysRepository({pool:owner},new ConfigService(process.env));
+  const fulfillment=new FixtureFulfillment(fixture,issuer,()=>endpoints);
+  const digest=createHash('sha256').update('synthetic verification fixture').digest('hex');
+  async function authorize(order) {
+    const attemptId=randomUUID();
+    assert.equal(await expose(order,attemptId),true);
+    const succeededAt=await value(`SELECT occurred_at::text AS result FROM commerce_order_events
+      WHERE order_id=$1 AND event='EXPOSURE_AUTHORIZED'`,[order.orderId]);
+    return {customerId:order.customerId,orderId:order.orderId,claimGeneration:order.claimGeneration,attemptId,
+      provider:'synthetic',merchantRealm:'local',transactionId:randomUUID(),eventId:randomUUID(),
+      amount:order.priceAmount,currency:order.currency,succeededAt,payloadDigest:digest};
+  }
+  const paymentArgs=e=>[e.customerId,e.orderId,e.claimGeneration,e.attemptId,e.provider,e.merchantRealm,
+    e.transactionId,e.eventId,e.amount,e.currency,e.succeededAt,e.payloadDigest];
+  const verify=(e,pool=fixture)=>value(verifyPayment,paymentArgs(e),pool);
+  const finish=(paymentId,pool=fixture)=>{
+    const key=issuer.generate();
+    return value(fulfillPayment,[paymentId,key.id,key.hash,endpoints],pool);
+  };
+  const fixtureCandidates=(who,key,model)=>fixture.query('SELECT * FROM commerce_candidates_fixture($1,$2,$3)',[who,key,model]);
+  const historicalMoney=moneyTables.filter(name=>!['entitlements','api_keys','source_assignments'].includes(name));
+  await owner.query('GRANT EXECUTE ON FUNCTION '+paymentFunctions.map(fn=>'public.'+fn).join(',')+' TO commerce_fixture');
+
+  await t.test('Task D paid purchase consumes the same allowance and delivers a single restricted fixture key',async()=>{
+    await hold(600);
+    const before=await snapshot(historicalMoney);
+    const testCat=await catalog('D_PAID',[120]),[plan]=testCat.plans;
+    for(let index=0;index<5;index++) await source(testCat,'paid-unit-'+index);
+    await source(testCat,'paid-unit-0',{priority:500});
+    const traceStock=[(await stock(plan)).stockQuantity];
+    const order=await reserve(plan,'d-purchase',customer);
+    traceStock.push((await stock(plan)).stockQuantity);
+    const evidence=await authorize(order);
+    let received;
+    const receiver={customerId:customer,async receive(meta,raw){
+      assert.match(raw,/^gw_[A-Za-z0-9_-]{43}$/);
+      assert.equal((await readOrder(order.orderId)).status,'FULFILLED');
+      assert.equal(await value('SELECT key_hash AS result FROM api_keys WHERE id=$1',[meta.keyId]),issuer.hash(raw));
+      received={id:meta.keyId,raw};
+      return true;
+    }};
+    const accepted=await fulfillment.accept(evidence,receiver);
+    assert.equal(accepted.fulfillment.outcome,'FULFILLED');
+    const first=accepted.fulfillment;
+    assert.equal(first.keyId,received?.id);
+    assert.doesNotMatch(JSON.stringify(accepted),/gw_[A-Za-z0-9_-]{43}|key_hash/);
+    traceStock.push((await stock(plan)).stockQuantity);
+    const meta=await readOrder(order.orderId);
+    assert.equal(meta.claimGeneration,order.claimGeneration);
+    assert.equal(meta.claimState,'ALLOCATED');
+    assert.equal(meta.allowanceId,order.allowanceId);
+    assert.equal(meta.fulfillment.delivery,'ACKNOWLEDGED');
+    assert.equal(meta.outstandingPaymentCount,0);
+    const record=(await owner.query(`SELECT e.*,k.expires_at key_expires,k.policy_type,k.auto_switch,k.preferred_entitlement_id,
+      e.starts_at=p.succeeded_at AS anchored,e.expires_at=p.succeeded_at+interval '120 seconds' AS full_interval,
+      e.activated_at=f.fulfilled_at AND e.activated_at>p.succeeded_at AS actual_activation
+      FROM commerce_fulfillments f JOIN commerce_payment_facts p ON p.id=f.payment_id
+      JOIN entitlements e ON e.id=f.entitlement_id JOIN api_keys k ON k.id=f.initial_key_id WHERE f.order_id=$1`,[order.orderId])).rows[0];
+    assert.equal(record.status,'ACTIVE');
+    assert.equal(record.client_id,customer);
+    assert.equal(record.grant_actor,null);
+    assert.equal(record.balance_units,'0');
+    assert.equal(record.reserved_units,'0');
+    assert.ok(record.anchored && record.full_interval && record.actual_activation);
+    assert.equal(record.policy_type,'RESTRICTED');
+    assert.equal(record.auto_switch,false);
+    assert.equal(record.preferred_entitlement_id,first.entitlementId);
+    assert.deepEqual(record.key_expires,record.expires_at);
+    assert.equal((await fixtureCandidates(customer,first.keyId,'d_paid-model')).rows[0]?.entitlement_id,first.entitlementId);
+    assert.equal((await gateway.query('SELECT * FROM subscription_candidates($1,$2,$3)',
+      [customer,first.keyId,'d_paid-model'])).rowCount,0);
+    await http('GET','/v1/models',undefined,503,received.raw);
+    await http('POST','/v1/responses',{model:'d_paid-model',input:'fixture'},503,received.raw);
+    assert.equal((await http('GET','/admin/customers/'+customer+'/entitlements/'+first.entitlementId)).source_allocation_status,'ALLOCATED');
+    await assert.rejects(admin.query("UPDATE api_keys SET policy_type='UNIVERSAL' WHERE id=$1",[first.keyId]),{code:'23514'});
+    const replay=await fulfillment.accept(evidence,{customerId:customer,receive:async()=>assert.fail('Replay disclosed a key')});
+    assert.equal(replay.payment.paymentId,accepted.payment.paymentId);
+    assert.equal(replay.fulfillment.keyId,first.keyId);
+    assert.equal(replay.fulfillment.created,false);
+    traceStock.push((await stock(plan)).stockQuantity);
+    assert.deepEqual(traceStock,[5,4,4,4]);
+
+    const secondOrder=await reserve(plan,'d-independent',customer);
+    assert.notEqual(secondOrder.allowanceId,order.allowanceId);
+    const secondEvidence=await authorize(secondOrder);
+    await assert.rejects(verify({...secondEvidence,transactionId:evidence.transactionId}),{code:'23505'});
+    const second=(await fulfillment.accept(secondEvidence)).fulfillment;
+    assert.equal(second.outcome,'FULFILLED');
+    assert.equal(second.delivery,'REQUIRED');
+    assert.notEqual(second.entitlementId,first.entitlementId);
+    assert.equal((await fixtureCandidates(customer,first.keyId,'d_paid-model')).rowCount,1);
+    const universal=await issuer.create(owner,customer);
+    await admin.query('UPDATE api_keys SET preferred_entitlement_id=$1 WHERE id=$2',[second.entitlementId,universal.id]);
+    assert.deepEqual((await fixtureCandidates(customer,universal.id,'d_paid-model')).rows.map(r=>r.entitlement_id),
+      [second.entitlementId,first.entitlementId]);
+    const thirdOrder=await reserve(plan,'d-independent-third',customer);
+    const third=(await fulfillment.accept(await authorize(thirdOrder))).fulfillment;
+    assert.equal(third.outcome,'FULFILLED');
+    assert.equal(new Set([order,secondOrder,thirdOrder].map(item=>item.allowanceId)).size,3);
+    assert.equal(new Set([first,second,third].map(item=>item.entitlementId)).size,3);
+    assert.equal(new Set([first,second,third].map(item=>item.keyId)).size,3);
+
+    const additional=await fulfillment.accept({...evidence,transactionId:randomUUID(),eventId:randomUUID()});
+    assert.equal(additional.payment.exception,'ADDITIONAL_PAYMENT');
+    assert.equal(additional.fulfillment,null);
+    const digestConflict={...evidence,payloadDigest:'0'.repeat(64)};
+    await assert.rejects(verify(digestConflict),{code:'23505'});
+    assert.equal((await verify({...evidence,eventId:randomUUID()})).paymentId,accepted.payment.paymentId);
+    await assert.rejects(owner.query('UPDATE commerce_payment_facts SET amount=amount+1 WHERE id=$1',[accepted.payment.paymentId]),{code:'23514'});
+
+    const operation=randomUUID(),replacement=await fulfillment.reissue(receiver,first.entitlementId,1,operation);
+    assert.equal(replacement.generation,2);
+    assert.equal(replacement.keyId,received.id);
+    assert.equal((await owner.query('SELECT active,revoked_at FROM api_keys WHERE id=$1',[first.keyId])).rows[0].active,false);
+    const replayReissue=await fulfillment.reissue(receiver,first.entitlementId,1,operation);
+    assert.equal(replayReissue.created,false);
+    assert.equal(replayReissue.keyId,replacement.keyId);
+    await assert.rejects(fulfillment.reissue(receiver,first.entitlementId,1,randomUUID()),{code:'23514'});
+    await assert.rejects(fulfillment.reissue({customerId:otherCustomer,receive:receiver.receive},first.entitlementId,2,randomUUID()),{code:'P0002'});
+    assert.equal(await value(`SELECT k.expires_at=e.expires_at AS result FROM api_keys k
+      JOIN entitlements e ON e.id=k.preferred_entitlement_id WHERE k.id=$1`,[replacement.keyId]),true);
+    await owner.query('SELECT public.source_disable($1)',[order.sourceId]);
+    await admin.query("SELECT public.catalog_revoke($1,$2,'Fixture containment',$3)",[customer,first.entitlementId,actor]);
+    assert.equal((await fixtureCandidates(customer,replacement.keyId,'d_paid-model')).rowCount,0);
+    assert.equal((await readOrder(order.orderId)).claimState,'ALLOCATED');
+    await source(testCat,'paid-unit-0',{priority:600});
+    assert.equal((await stock(plan)).stockQuantity,2);
+    assert.equal((await http('GET','/admin/orders/'+order.orderId+'/allocation')).keyId,replacement.keyId);
+    const reads=[await http('GET','/admin/payments/'+accepted.payment.paymentId),
+      await http('GET','/admin/fulfillment/obligations?limit=100'),await http('GET','/admin/allocations')];
+    assert.ok(reads[1].data.some(row=>row.paymentId===additional.payment.paymentId));
+    assert.doesNotMatch(JSON.stringify(reads),/gw_[A-Za-z0-9_-]{43}|key_hash|credential|payload_digest/);
+    assert.deepEqual(await snapshot(historicalMoney),before);
+    assert.equal(posts,0);
+    trace({evidence:'paid-business',stock:traceStock,claim:'ALLOCATED',independentAllowances:3,
+      replayKeptOne:true,reissueGeneration:replacement.generation,revocationKeptStock:true});
+  });
+
+  await t.test('Task D keeps rejected and exceptional verified payments separate from fulfillment authority',async()=>{
+    const cat=await catalog('D_PAYMENT',[120]),[plan]=cat.plans;
+    await source(cat,'payment-unit');
+    const order=await reserve(plan,'d-verify');
+    await assert.rejects(verify({customerId:customer,orderId:order.orderId,claimGeneration:order.claimGeneration,
+      attemptId:randomUUID(),provider:'synthetic',merchantRealm:'local',transactionId:randomUUID(),eventId:randomUUID(),
+      amount:order.priceAmount,currency:'XTR',succeededAt:minutes(-1),payloadDigest:digest}),{code:'P0002'});
+    const e=await authorize(order);
+    for(const variant of [{orderId:randomUUID()},{claimGeneration:randomUUID()},{attemptId:randomUUID()},{customerId:otherCustomer}]) {
+      await assert.rejects(verify({...e,...variant}),{code:'P0002'});
+    }
+    await assert.rejects(verify({...e,succeededAt:minutes(60)}),{code:'22023'});
+    const wrong=[
+      [{amount:(BigInt(e.amount)-1n).toString()},'PRICE_MISMATCH'],
+      [{amount:(BigInt(e.amount)+1n).toString()},'PRICE_MISMATCH'],
+      [{currency:'USD'},'CURRENCY_MISMATCH'],
+      [{succeededAt:minutes(-60)},'PAYMENT_BEFORE_AUTHORIZATION'],
+    ];
+    for(const [change,reason] of wrong) {
+      const p=await fulfillment.accept({...e,...change,eventId:randomUUID(),transactionId:randomUUID()});
+      assert.equal(p.payment.exception,reason);
+      assert.equal(p.fulfillment,null);
+      await assert.rejects(finish(p.payment.paymentId),{code:'23514'});
+    }
+    await cancel(order);
+    await assert.rejects(reconcile(order,e.attemptId),{code:'23514'});
+    assert.equal((await readOrder(order.orderId)).claimState,'QUARANTINED');
+    for(const role of [admin,gateway,publicRole]) {
+      await assert.rejects(verify(e,role),{code:'42501'});
+      await assert.rejects(finish(randomUUID(),role),{code:'42501'});
+      await assert.rejects(role.query('SELECT commerce_reissue_key_fixture(NULL,NULL,NULL,NULL,NULL,NULL)'),{code:'42501'});
+    }
+    for(const role of [fixture,admin,gateway,publicRole]) {
+      for(const table of ['commerce_payment_facts','commerce_payment_events','commerce_fulfillments','commerce_delivery_keys','commerce_fulfillment_retries']) {
+        await assert.rejects(role.query('SELECT * FROM '+table),{code:'42501'});
+        await assert.rejects(role.query('INSERT INTO '+table+' DEFAULT VALUES'),{code:'42501'});
+      }
+      await assert.rejects(role.query('INSERT INTO entitlements DEFAULT VALUES'),{code:'42501'});
+    }
+    await http('GET','/admin/payments',undefined,401,null);
+    await http('GET','/admin/allocations?limit=101',undefined,400);
+    await http('POST','/admin/payments',{paid:true},404);
+  });
+
+  const due=paymentId=>owner.query("UPDATE commerce_fulfillment_retries SET next_retry_at=clock_timestamp()-interval '1 second' WHERE payment_id=$1",[paymentId]);
+  async function denyInsert(table, orderId) {
+    await owner.query(`CREATE FUNCTION task_d_injected_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF TG_NARGS=0 OR to_jsonb(NEW)->>'order_id'=TG_ARGV[0] THEN
+          RAISE EXCEPTION 'Synthetic insert failure';
+        END IF;
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER task_d_injected_failure BEFORE INSERT ON public.${table}
+      FOR EACH ROW EXECUTE FUNCTION task_d_injected_failure(${orderId?`'${orderId}'`:''})`);
+    return ()=>owner.query('DROP TRIGGER task_d_injected_failure ON public.'+table+'; DROP FUNCTION task_d_injected_failure()');
+  }
+
+  await t.test('Task D survives fulfillment write failures, missing retry metadata and concurrent recovery',async()=>{
+    const testCat=await catalog('D_RECOVERY',[300]),[plan]=testCat.plans;
+    const failures=['source_assignments','entitlements','api_keys','commerce_fulfillments','commerce_delivery_keys'];
+    for(let i=0;i<=failures.length;i++) await source(testCat,'recovery-unit-'+i);
+    const ids=[];
+    let persistentOrderId;
+    for(const table of failures) {
+      const order=await reserve(plan,'d-fail-'+table);
+      persistentOrderId??=order.orderId;
+      const evidence=await authorize(order);
+      const before=await snapshot(['source_assignments','entitlements','api_keys','commerce_fulfillments','commerce_delivery_keys',...historicalMoney]);
+      const restore=await denyInsert(table);
+      try {
+        const failed=await fulfillment.accept(evidence);
+        ids.push(failed.payment.paymentId);
+        assert.equal(failed.fulfillment.outcome,'OUTSTANDING');
+        assert.deepEqual(await snapshot(Object.keys(before)),before);
+        assert.equal((await readOrder(order.orderId)).status,'PAID_PENDING_FULFILLMENT');
+        const outstanding=await http('GET','/admin/payments/'+failed.payment.paymentId);
+        assert.equal(outstanding.fulfillment,'OUTSTANDING');
+        assert.equal(outstanding.reason,'LOCAL_FULFILLMENT_FAILED');
+        assert.equal(await value(`SELECT next_retry_at BETWEEN now()+interval '20 seconds' AND now()+interval '30 seconds' AS result
+          FROM commerce_fulfillment_retries WHERE payment_id=$1`,[failed.payment.paymentId]),true);
+        assert.equal(await fulfillment.recover(1),0);
+      } finally {await restore();}
+      await assert.rejects(owner.query(`UPDATE commerce_orders SET status='FULFILLED',reason='SYNTHETIC_FULFILLED'
+        WHERE id=$1`,[order.orderId]),{code:'23514'});
+    }
+    await owner.query(`CREATE FUNCTION task_d_wrong_owner() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN NEW.customer_id:=TG_ARGV[0]::uuid; RETURN NEW; END $$;
+      CREATE TRIGGER task_d_wrong_owner BEFORE INSERT ON commerce_fulfillments
+      FOR EACH ROW EXECUTE FUNCTION task_d_wrong_owner('${otherCustomer}')`);
+    try {
+      await assert.rejects(finish(ids[0]),{code:'23503'});
+      assert.equal((await readOrder(persistentOrderId)).claimState,'QUARANTINED');
+    } finally {
+      await owner.query('DROP TRIGGER task_d_wrong_owner ON commerce_fulfillments; DROP FUNCTION task_d_wrong_owner()');
+    }
+    const last=await reserve(plan,'d-metadata-fail');
+    const lastEvidence=await authorize(last);
+    const unlog=await denyInsert('commerce_fulfillment_retries');
+    let lastPay;
+    try {
+      const result=await fulfillment.accept(lastEvidence);
+      lastPay=result.payment.paymentId;
+      assert.equal(result.fulfillment.outcome,'OUTSTANDING');
+      assert.equal((await http('GET','/admin/payments/'+lastPay)).fulfillment,'OUTSTANDING');
+      assert.equal(await value('SELECT 1 AS result FROM commerce_fulfillment_retries WHERE payment_id=$1',[lastPay]),undefined);
+    } finally { await unlog(); }
+    await due(ids[0]);
+    const restore=await denyInsert('commerce_fulfillments',persistentOrderId);
+    const restarted=new FixtureFulfillment(fixture,issuer,()=>endpoints);
+    let processors;
+    try {
+      assert.equal(await fulfillment.recover(1),0);
+      assert.equal(await value(`SELECT attempt_count AS result FROM commerce_fulfillment_retries WHERE payment_id=$1`,[ids[0]]),2);
+      processors=await Promise.all([fulfillment.recover(1),restarted.recover(1)]);
+      assert.equal(processors.reduce((a,b)=>a+b,0),1);
+      assert.equal((await readOrder(last.orderId)).status,'FULFILLED');
+      assert.equal((await readOrder(persistentOrderId)).claimState,'QUARANTINED');
+    } finally { await restore(); }
+    for(const id of ids) await due(id);
+    assert.equal(await restarted.recover(10),5);
+    assert.equal(await fulfillment.recover(10),0);
+    const rows=(await owner.query('SELECT payment_id FROM commerce_fulfillments WHERE payment_id=ANY($1)',[[...ids,lastPay]])).rows;
+    assert.equal(rows.length,6);
+    assert.equal((await stock(plan)).stockQuantity,0);
+    await assert.rejects(owner.query(`INSERT INTO entitlements(client_id,plan_version_id,status,starts_at,expires_at,activated_at,
+      grant_reference,grant_reason,grant_immediate,commercial_kind)
+      VALUES($1,$2,'ACTIVE',now(),now()+interval '300 seconds',now(),'paid:forged','Fixture',true,'SUBSCRIPTION')`,
+      [customer,plan.version]),{code:'23514'});
+    trace({evidence:'paid-recovery',isolatedFaults:failures,missingMetadataVisible:true,recovered:rows.length,concurrent:processors});
+  });
+
+  function loseCommitFor(pattern,commitBeforeLoss=true) {
+    let discarded=false;
+    let lost=false;
+    const service=new FixtureFulfillment({connect:async()=>{
+      const client=await fixture.connect();
+      let shouldLose=false;
+      return {
+        query:async(sql,params)=>{
+          if(sql.includes(pattern)) shouldLose=true;
+          if (shouldLose && !lost && sql==='COMMIT' && !commitBeforeLoss) {
+            lost=true;
+            throw new Error('Synthetic unconfirmed COMMIT');
+          }
+          const result=await client.query(sql,params);
+          if(shouldLose && !lost && sql==='COMMIT') {
+            lost=true;
+            throw new Error('Synthetic lost COMMIT acknowledgement');
+          }
+          return result;
+        },
+        release:destroy=>{discarded||=destroy;client.release(destroy);},
+      };
+    }},issuer,()=>endpoints);
+    return {service,lost:()=>lost&&discarded};
+  }
+
+  await t.test('Task D separates COMMIT ambiguity and lost delivery from commercial replay',async()=>{
+    const testCat=await catalog('D_AMBIGUOUS',[300]),[plan]=testCat.plans;
+    for(let i=0;i<5;i++) await source(testCat,'ambiguous-unit-'+i);
+    const order=await reserve(plan,'d-ambiguous-record');
+    const evidence=await authorize(order);
+    const first=loseCommitFor('commerce_verify_payment_fixture');
+    await assert.rejects(first.service.accept(evidence),/COMMIT acknowledgement/);
+    assert.equal(first.lost(),true);
+    assert.equal((await readOrder(order.orderId)).status,'PAID_PENDING_FULFILLMENT');
+    assert.equal((await fulfillment.accept(evidence)).fulfillment.outcome,'FULFILLED');
+
+    const second=await reserve(plan,'d-ambiguous-fulfill');
+    const secondEvidence=await authorize(second);
+    const finished=loseCommitFor('commerce_fulfill_fixture');
+    let disclosures=0;
+    const receiver={customerId:customer,receive:async()=>{disclosures++;return true;}};
+    const uncertain=await finished.service.accept(secondEvidence,receiver);
+    assert.equal(finished.lost(),true);
+    assert.equal(uncertain.fulfillment.created,false);
+    assert.equal(uncertain.fulfillment.outcome,'FULFILLED');
+    assert.equal(disclosures,0);
+    assert.equal((await fulfillment.accept(secondEvidence,receiver)).fulfillment.keyId,uncertain.fulfillment.keyId);
+    assert.equal(disclosures,0);
+    assert.equal((await readOrder(second.orderId)).fulfillment.delivery,'REQUIRED');
+
+    const third=await reserve(plan,'d-delivery-lost');
+    const thirdEvidence=await authorize(third);
+    const notAcknowledged={customerId:customer,receive:async()=>{disclosures++;throw new Error('Synthetic disclosure interruption');}};
+    const delivered=(await fulfillment.accept(thirdEvidence,notAcknowledged)).fulfillment;
+    assert.equal(disclosures,1);
+    assert.equal((await readOrder(third.orderId)).fulfillment.delivery,'UNCERTAIN');
+    assert.equal((await fulfillment.accept(thirdEvidence,receiver)).fulfillment.keyId,delivered.keyId);
+    assert.equal(disclosures,1);
+    const restore=await denyInsert('commerce_delivery_keys');
+    try {
+      await assert.rejects(fulfillment.reissue(receiver,delivered.entitlementId,1,randomUUID()),{code:'P0001'});
+      assert.equal(await value('SELECT active AS result FROM api_keys WHERE id=$1',[delivered.keyId]),true);
+    } finally {await restore();}
+    const operation=randomUUID(), lostReissue=loseCommitFor('commerce_reissue_key_fixture');
+    await assert.rejects(lostReissue.service.reissue(receiver,delivered.entitlementId,1,operation),/COMMIT acknowledgement/);
+    assert.equal(lostReissue.lost(),true);
+    const replay=await fulfillment.reissue(receiver,delivered.entitlementId,1,operation);
+    assert.equal(replay.generation,2);
+    assert.equal(replay.created,false);
+    assert.equal(disclosures,1);
+    assert.equal((await stock(plan)).stockQuantity,2);
+
+    const fourth=await reserve(plan,'d-ambiguous-delivery-authority');
+    const deliveryLost=loseCommitFor('commerce_delivery_fixture');
+    const result=await deliveryLost.service.accept(await authorize(fourth),receiver);
+    assert.equal(result.fulfillment.outcome,'FULFILLED');
+    assert.equal(deliveryLost.lost(),true);
+    assert.equal(disclosures,1);
+    assert.equal((await readOrder(fourth.orderId)).fulfillment.delivery,'UNCERTAIN');
+    const fifth=await reserve(plan,'d-unconfirmed-outstanding');
+    const missing=loseCommitFor('commerce_fulfill_fixture',false);
+    const outstanding=await missing.service.accept(await authorize(fifth),receiver);
+    assert.equal(missing.lost(),true);
+    assert.equal(outstanding.fulfillment.reason,'FULFILLMENT_OUTCOME_UNCONFIRMED');
+    assert.equal(disclosures,1);
+    assert.equal((await http('GET','/admin/payments/'+outstanding.payment.paymentId)).reason,'FULFILLMENT_OUTCOME_UNCONFIRMED');
+    await due(outstanding.payment.paymentId);
+    assert.equal(await fulfillment.recover(1),1);
+    assert.equal((await readOrder(fifth.orderId)).status,'FULFILLED');
+    trace({evidence:'paid-commit-and-delivery',paymentLostReply:true,fulfillmentLostReply:true,
+      disclosureAuthorityLostReply:true,reissueLostReply:true,unconfirmedFulfillmentRecovered:true,duplicateDisclosure:false});
+  });
+
+  await t.test('Task D payment deadline, release and duplicate fulfillment races preserve claim ownership',async()=>{
+    await hold(2);
+    const testCat=await catalog('D_RACE',[300]),[plan]=testCat.plans;
+    await source(testCat,'race-unit-1');
+    await source(testCat,'race-unit-2');
+    const order=await reserve(plan,'d-race-original');
+    const e=await authorize(order);
+    await deadline(order);
+    const [expiring,paying]=await race([
+      ['SELECT public.commerce_expire_fixture%',()=>expire(100)],
+      ['SELECT public.commerce_verify_payment_fixture%',()=>verify(e)],
+    ]);
+    assert.ok(expiring>=1);
+    assert.equal(paying.automaticFulfillment,true);
+    assert.equal((await readOrder(order.orderId)).claimState,'QUARANTINED');
+    await assert.rejects(reconcile(order,e.attemptId),{code:'23514'});
+    const [first,second]=await race([
+      ['SELECT public.commerce_fulfill_fixture%',()=>finish(paying.paymentId)],
+      ['SELECT public.commerce_fulfill_fixture%',()=>finish(paying.paymentId)],
+    ]);
+    assert.equal(first.created,true);
+    assert.equal(second.created,false);
+    assert.equal(second.keyId,first.keyId);
+    assert.equal((await readOrder(order.orderId)).claimState,'ALLOCATED');
+    const oldBuyer=await addCustomer();
+    const old=await reserve(plan,'d-race-release',oldBuyer);
+    const oldEvidence=await authorize(old);
+    const deadlineExact=await value('SELECT payment_deadline::text AS result FROM commerce_orders WHERE id=$1',[old.orderId]);
+    await deadline(old);
+    const exact=await verify({...oldEvidence,succeededAt:deadlineExact});
+    assert.equal(exact.exception,'PAYMENT_AFTER_DEADLINE');
+    await cancel(old);
+    await assert.rejects(reconcile(old,oldEvidence.attemptId),{code:'23514'});
+
+    await source(testCat,'race-unit-3');
+    const released=await reserve(plan,'d-race-reconcile',oldBuyer);
+    const contradictory=await authorize(released);
+    assert.equal((await cancel(released)).claimState,'QUARANTINED');
+    const [release,newOrder,later]=await race([
+      ['SELECT public.commerce_reconcile_fixture%',()=>reconcile(released,contradictory.attemptId)],
+      ['SELECT public.commerce_checkout_fixture%',()=>reserve(plan,'d-race-reowned',customer)],
+      ['SELECT public.commerce_verify_payment_fixture%',()=>verify(contradictory)],
+    ]);
+    assert.equal(release.claimState,'RELEASED');
+    assert.equal(later.exception,'CLAIM_RELEASED');
+    assert.equal(newOrder.allowanceId,released.allowanceId);
+    assert.notEqual(newOrder.claimGeneration,released.claimGeneration);
+    await assert.rejects(finish(later.paymentId),{code:'23514'});
+    assert.equal((await readOrder(newOrder.orderId)).claimState,'RESERVED');
+    assert.equal((await http('GET','/admin/payments/'+later.paymentId)).reason,'CLAIM_RELEASED');
+    const newEvidence=await authorize(newOrder);
+    const [recorded,cancelled]=await race([
+      ['SELECT public.commerce_verify_payment_fixture%',()=>verify(newEvidence)],
+      ['SELECT public.commerce_cancel_fixture%',()=>cancel(newOrder)],
+    ]);
+    assert.ok(recorded.automaticFulfillment);
+    assert.equal(cancelled.status,'PAID_PENDING_FULFILLMENT');
+    await expire(100);
+    assert.equal((await readOrder(order.orderId)).claimState,'ALLOCATED');
+    assert.equal((await readOrder(newOrder.orderId)).claimState,'QUARANTINED');
+    assert.equal((await finish(recorded.paymentId)).outcome,'FULFILLED');
+    trace({evidence:'paid-race',delayedValid:true,deadlineExceptional:true,releaseWon:true,newGenerationProtected:true,
+      duplicateFulfillment:false});
+  });
+
+  await t.test('Task D requires complete purchased rights and current compatibility after locking',async()=>{
+    await hold(600);
+    const setup=async (label,requiredCapabilities=[])=>{
+      const catalogState=await catalog('D_'+label,[120],{requiredCapabilities}),[plan]=catalogState.plans;
+      const s=await source(catalogState,'d-compat-'+label,{capabilities:requiredCapabilities});
+      const order=await reserve(plan,'d-compat-'+label,await addCustomer());
+      const evidence=await authorize(order);
+      const payment=await verify(evidence);
+      return {catalogState,plan,s,order,payment};
+    };
+    const retired=await setup('RETIRED');
+    await value('SELECT catalog_retire_version($1,$2) AS result',[retired.plan.id,retired.plan.version]);
+    const newer=await retired.catalogState.publish(retired.plan.id,120,'205');
+    assert.notEqual(newer,retired.plan.version);
+    await owner.query("UPDATE plans SET status='RETIRED' WHERE id=$1",[retired.plan.id]);
+    await owner.query("UPDATE service_tiers SET status='DISABLED' WHERE id=$1",[retired.catalogState.tier]);
+    const oldReceipt=await finish(retired.payment.paymentId);
+    assert.equal(oldReceipt.outcome,'FULFILLED');
+    assert.equal(await value('SELECT plan_version_id AS result FROM entitlements WHERE id=$1',[oldReceipt.entitlementId]),retired.plan.version);
+
+    const cases=[
+      ['PRODUCT','COMPATIBILITY_LOST',fixture=>owner.query("UPDATE products SET status='DISABLED' WHERE id=$1",[fixture.catalogState.product])],
+      ['MODEL','COMPATIBILITY_LOST',fixture=>owner.query("UPDATE product_models SET status='DISABLED' WHERE id=$1",[fixture.catalogState.model])],
+      ['PROFILE','COMPATIBILITY_LOST',fixture=>declare(fixture.s.id,fixture.catalogState),'SELECT public.source_submit_profile%'],
+      ['CREDENTIAL','COMPATIBILITY_LOST',item=>{
+        const change=credentials.encrypt('synthetic-rotated-'+randomUUID(),item.s.id);
+        return owner.query('UPDATE sources SET credential=$2,nonce=$3,auth_tag=$4,key_version=$5,fingerprint=$6 WHERE id=$1',
+          [item.s.id,change.credential,change.nonce,change.auth_tag,change.key_version,change.fingerprint]);
+      }],
+      ['VALIDITY','COMPATIBILITY_LOST',fixture=>owner.query("UPDATE sources SET expires_at=clock_timestamp()+interval '30 seconds' WHERE id=$1",[fixture.s.id])],
+      ['DISPUTE','ALLOWANCE_DISPUTED',fixture=>bind(fixture.s.id,'d-conflicting-scope'),'SELECT public.source_associate_identity%'],
+      ['ENDPOINT','COMPATIBILITY_LOST',async()=>{}],
+    ];
+    for(const [code,reason,change,pattern] of cases) {
+      const item=await setup(code);
+      let result;
+      if(pattern) {
+        [,result]=await race([[pattern,()=>change(item)],
+          ['SELECT public.commerce_fulfill_fixture%',()=>finish(item.payment.paymentId)]]);
+      } else {
+        await change(item);
+        result=code==='ENDPOINT'
+          ? await value(fulfillPayment,[item.payment.paymentId,randomUUID(),digest,[]],fixture)
+          : await finish(item.payment.paymentId);
+      }
+      assert.equal(result.outcome,'REVIEW');
+      assert.equal(result.reason,reason);
+      const payment=await http('GET','/admin/payments/'+item.payment.paymentId);
+      assert.equal(payment.reason,reason);
+      assert.equal(payment.nextRetryAt,null);
+      assert.equal((await readOrder(item.order.orderId)).claimState,'QUARANTINED');
+    }
+    const required=await setup('CAPABILITY',['agent.tools']);
+    await review(required.s.id,await declare(required.s.id,required.catalogState));
+    const preview=await value('SELECT public.source_compatibility($1,$2,$3) AS result',
+      [required.s.id,required.plan.version,endpoints]);
+    assert.deepEqual(preview.capabilityReasons,['REQUIRED_CAPABILITY_MISSING']);
+    assert.equal((await finish(required.payment.paymentId)).reason,'COMPATIBILITY_LOST');
+
+    const disabled=await setup('SOURCE');
+    const [sourceId,exception]=await race([
+      ['SELECT public.source_disable%',()=>value('SELECT public.source_disable($1) AS result',[disabled.s.id],admin)],
+      ['SELECT public.commerce_fulfill_fixture%',()=>finish(disabled.payment.paymentId)],
+    ]);
+    assert.equal(sourceId,disabled.s.id);
+    assert.equal(exception.reason,'SOURCE_DISABLED');
+    const disabledCustomer=await setup('CUSTOMER');
+    const lock=await owner.connect();
+    let pending;
+    try {
+      await lock.query('BEGIN');
+      await lock.query('UPDATE clients SET active=false WHERE id=$1',[disabledCustomer.order.customerId]);
+      pending=finish(disabledCustomer.payment.paymentId);
+      pending.catch(()=>{});
+      await waitBlocked('SELECT public.commerce_fulfill_fixture%',lock.processID,'transactionid');
+      await lock.query('COMMIT');
+      assert.equal((await pending).reason,'CUSTOMER_DISABLED');
+    } finally {
+      await lock.query('ROLLBACK');lock.release();
+      if(pending) await Promise.allSettled([pending]);
+    }
+
+    const receiver={customerId:retired.order.customerId,receive:async()=>assert.fail('Revoked package disclosed a key')};
+    const entitlementLock=await admin.connect();
+    let competingReissue;
+    try {
+      await entitlementLock.query('BEGIN');
+      await entitlementLock.query("SELECT public.catalog_revoke($1,$2,'Fixture race',$3)",
+        [retired.order.customerId,oldReceipt.entitlementId,actor]);
+      competingReissue=fulfillment.reissue(receiver,oldReceipt.entitlementId,1,randomUUID());
+      competingReissue.catch(()=>{});
+      await waitBlocked('SELECT public.commerce_reissue_key_fixture%',entitlementLock.processID,'transactionid');
+      await entitlementLock.query('COMMIT');
+      await assert.rejects(competingReissue,{code:'23514'});
+    } finally {
+      await entitlementLock.query('ROLLBACK');entitlementLock.release();
+      if(competingReissue) await Promise.allSettled([competingReissue]);
+    }
+    assert.equal(await fulfillment.recover(10),0);
+    trace({evidence:'paid-compatibility',retiredRightsPreserved:true,exceptions:[...cases.map(c=>c[0]),'CAPABILITY'],
+      sourceDisableWon:true,customerDisableWon:true,revocationWon:true});
+  });
+
+    async function historicalAttempt(order,key,ageSeconds) {
+      // New synthetic history with actual FK and deadline arithmetic. Existing snapshots stay immutable.
+      const aged=(await owner.query(`WITH template AS (SELECT * FROM commerce_orders WHERE id=$1),
+        timing AS (SELECT clock_timestamp()-make_interval(secs=>$3) AS created)
+        INSERT INTO commerce_orders(customer_id,operation_key,plan_id,plan_version_id,product_id,tier_id,duration_seconds,
+          price_amount,currency,policy_revision,hold_seconds,safety_margin_seconds,source_id,allowance_id,profile_id,
+          credential_revision_id,created_at,payment_deadline,synthetic,exposure,attempt_id)
+        SELECT customer_id,$2,plan_id,plan_version_id,product_id,tier_id,duration_seconds,price_amount,currency,
+          policy_revision,hold_seconds,safety_margin_seconds,source_id,allowance_id,profile_id,credential_revision_id,
+          timing.created,timing.created+make_interval(secs=>hold_seconds),true,'POSSIBLE',gen_random_uuid()
+        FROM template CROSS JOIN timing RETURNING id,claim_generation,attempt_id,created_at::text`,[order.orderId,key,ageSeconds])).rows[0];
+      await owner.query(`INSERT INTO commerce_order_events(order_id,claim_generation,event,reason,occurred_at)
+        SELECT id,claim_generation,d.event,d.reason,created_at FROM commerce_orders CROSS JOIN
+          (VALUES ('RESERVED','SYNTHETIC_CHECKOUT'),('EXPOSURE_AUTHORIZED','SYNTHETIC_EXPOSURE')) d(event,reason)
+        WHERE id=$1`,[aged.id]);
+      return {customerId:order.customerId,orderId:aged.id,claimGeneration:aged.claim_generation,attemptId:aged.attempt_id,
+        provider:'synthetic',merchantRealm:'local',transactionId:randomUUID(),eventId:randomUUID(),
+        amount:order.priceAmount,currency:order.currency,succeededAt:aged.created_at,payloadDigest:digest};
+    }
+  await t.test('Task D only fulfills committed facts and never restarts elapsed purchased validity',async()=>{
+    const testCat=await catalog('D_VALIDITY_TIME',[120]),[plan]=testCat.plans;
+    await source(testCat,'d-validity-old');
+    const original=await reserve(plan,'d-validity-snapshot');
+    assert.equal((await cancel(original)).status,'CANCELLED');
+    const oldEvidence=await historicalAttempt(original,'d-validity-aged',121);
+    const session=await fixture.connect();
+    try {
+      await session.query('BEGIN');
+      const uncommitted=await verify(oldEvidence,session);
+      await assert.rejects(finish(uncommitted.paymentId,session),{code:'23514'});
+    } finally {await session.query('ROLLBACK');session.release();}
+    const accepted=await fulfillment.accept(oldEvidence);
+    assert.equal(accepted.payment.automaticFulfillment,true);
+    assert.equal(accepted.fulfillment.reason,'SUBSCRIPTION_INTERVAL_ELAPSED');
+    assert.equal((await readOrder(oldEvidence.orderId)).claimState,'QUARANTINED');
+
+    await source(testCat,'d-validity-active-expiry');
+    const forExpiry=await reserve(plan,'d-validity-expiry-template');
+    await cancel(forExpiry);
+    const atExpiry=await historicalAttempt(forExpiry,'d-validity-expiry',115);
+    const live=(await fulfillment.accept(atExpiry)).fulfillment;
+    assert.equal(live.outcome,'FULFILLED');
+    assert.equal((await fixtureCandidates(customer,live.keyId,'d_validity_time-model')).rowCount,1);
+    const stockDuring=(await stock(plan)).stockQuantity;
+    await owner.query('SELECT pg_sleep(greatest(0,extract(epoch FROM expires_at-clock_timestamp()))) FROM entitlements WHERE id=$1',
+      [live.entitlementId]);
+    assert.equal((await fixtureCandidates(customer,live.keyId,'d_validity_time-model')).rowCount,0);
+    assert.equal((await stock(plan)).stockQuantity,stockDuring);
+    assert.equal((await readOrder(atExpiry.orderId)).claimState,'ALLOCATED');
+
+    await source(testCat,'d-validity-lock-wait');
+    const waitTemplate=await reserve(plan,'d-validity-wait-template');
+    await cancel(waitTemplate);
+    const forWait=await historicalAttempt(waitTemplate,'d-validity-wait',114);
+    const beforeWait=await verify(forWait);
+    const customerLock=await owner.connect();
+    let waiting;
+    try {
+      await customerLock.query('BEGIN');
+      await customerLock.query('SELECT id FROM clients WHERE id=$1 FOR UPDATE',[customer]);
+      waiting=finish(beforeWait.paymentId);
+      waiting.catch(()=>{});
+      await waitBlocked('SELECT public.commerce_fulfill_fixture%',customerLock.processID,'transactionid');
+      await customerLock.query(`SELECT pg_sleep(greatest(0,extract(epoch FROM succeeded_at+interval '120 seconds'-clock_timestamp())))
+        FROM commerce_payment_facts WHERE id=$1`,[beforeWait.paymentId]);
+      await customerLock.query('COMMIT');
+      assert.equal((await waiting).reason,'SUBSCRIPTION_INTERVAL_ELAPSED');
+    } finally {
+      await customerLock.query('ROLLBACK');customerLock.release();
+      if(waiting) await Promise.allSettled([waiting]);
+    }
+
+    await value('SELECT catalog_retire_version($1,$2) AS result',[plan.id,plan.version]);
+    const freePlan={...plan,version:await testCat.publish(plan.id,120,'0')};
+    await source(testCat,'d-no-free',{plans:[freePlan]});
+    const free=await reserve(freePlan,'d-no-free');
+    const noFree=await fulfillment.accept(await authorize(free));
+    assert.equal(noFree.payment.exception,'FREE_PURCHASE_UNAVAILABLE');
+    assert.equal(noFree.fulfillment,null);
+    assert.equal(await fulfillment.recover(10),0);
+  });
+  await t.test('F01 finalization boundaries and historical replay',async()=>{
+    const suite=await catalog('FP_TIME',[120]),[plan]=suite.plans;
+    const prepare=async label=>{
+      await source(suite,label);
+      const o=await reserve(plan,label);
+      await cancel(o);
+      return historicalAttempt(o,label+'-aged',115);
+    };
+    const untilExpiry=(p,db=owner)=>db.query(`SELECT pg_sleep(greatest(0,extract(epoch FROM succeeded_at+
+      interval '120 seconds'-clock_timestamp()))) FROM commerce_payment_facts WHERE id=$1`,[p]);
+    await hold(600);
+    for(const mode of ['write','commit','history']){
+      const e=await prepare('fp-'+mode);
+      const p=await verify(e);
+      const before=await readOrder(e.orderId);
+      const tables=['entitlements','api_keys','source_assignments','commerce_fulfillments','commerce_delivery_keys',
+        'commerce_payment_facts','commerce_payment_events','commerce_order_events'];
+      const initial=await snapshot(tables);
+      const stockBefore=(await stock(plan)).stockQuantity;
+      let result;
+      if(mode==='write'){
+        const gate=await owner.connect();
+        let pending;
+        let disclosures=0;
+        await owner.query(`CREATE FUNCTION fp_pause_key() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN PERFORM pg_advisory_xact_lock(725190149); RETURN NEW; END $$;
+          CREATE TRIGGER fp_pause_key BEFORE INSERT ON api_keys FOR EACH ROW EXECUTE FUNCTION fp_pause_key()`);
+        try {
+          await gate.query('BEGIN');
+          await gate.query('SELECT pg_advisory_xact_lock(725190149)');
+          pending=fulfillment.accept(e,{customerId:customer,receive:async()=>{disclosures++;return false;}});
+          pending.catch(()=>{});
+          await waitBlocked('SELECT public.commerce_fulfill_fixture%',gate.processID);
+          assert.equal(await value(`SELECT clock_timestamp()<succeeded_at+interval '120 seconds' AS result
+            FROM commerce_payment_facts WHERE id=$1`,[p.paymentId]),true);
+          await untilExpiry(p.paymentId);
+          await gate.query('COMMIT');
+          result=(await pending).fulfillment;
+          assert.equal(disclosures,0);
+        } finally {
+          await gate.query('ROLLBACK');gate.release();
+          if(pending) await Promise.allSettled([pending]);
+          await owner.query('DROP TRIGGER fp_pause_key ON api_keys; DROP FUNCTION fp_pause_key()');
+        }
+      }else if(mode==='commit'){
+        const tx=await fixture.connect();
+        try {
+          await tx.query('BEGIN');
+          await tx.query('SET CONSTRAINTS public.commerce_fulfillment_deadline IMMEDIATE');
+          result=await finish(p.paymentId,tx);
+          assert.equal(result.outcome,'FULFILLED');
+          await untilExpiry(p.paymentId);
+          await assert.rejects(tx.query('COMMIT'),{code:'P0020'});
+        } finally {await tx.query('ROLLBACK');tx.release();}
+      }else{
+        result=await finish(p.paymentId);
+        await untilExpiry(p.paymentId);
+        const replay=await finish(p.paymentId);
+        assert.equal(replay.keyId,result.keyId);
+        assert.equal(replay.allocationId,result.allocationId);
+        assert.equal(replay.created,false);
+        assert.equal((await fixtureCandidates(customer,replay.keyId,'fp_time-model')).rowCount,0);
+      }
+      const state=await readOrder(e.orderId);
+      const historical=mode==='history';
+      assert.equal(state.claimState,historical?'ALLOCATED':'QUARANTINED');
+      assert.equal(state.claimGeneration,before.claimGeneration);
+      if(!historical){
+        assert.deepEqual(await snapshot(tables),initial);
+        if(mode==='commit'){
+          assert.equal(await fulfillment.recover(1),0);
+          assert.equal((await http('GET','/admin/payments/'+p.paymentId)).reason,'SUBSCRIPTION_INTERVAL_ELAPSED');
+        }
+        if(mode==='write'){
+          assert.equal(result.reason,'SUBSCRIPTION_INTERVAL_ELAPSED');
+          assert.equal((await http('GET','/admin/payments/'+p.paymentId)).reason,result.reason);
+          assert.equal(await fulfillment.recover(1),0);
+        }
+      }
+      assert.equal((await stock(plan)).stockQuantity,stockBefore);
+      const timing=(await owner.query(`SELECT p.succeeded_at::text,
+        (p.succeeded_at+interval '120 seconds')::text AS expiry,f.fulfilled_at::text,
+        ent.activated_at::text,clock_timestamp()::text AS observed
+        FROM commerce_payment_facts p LEFT JOIN commerce_fulfillments f ON f.payment_id=p.id
+        LEFT JOIN entitlements ent ON ent.id=f.entitlement_id WHERE p.id=$1`,[p.paymentId])).rows[0];
+      trace({evidence:'finalization',mode,status:state.status,claim:state.claimState,timing,stock:stockBefore});
+    }
+  });
+
+  await t.test('F02 rejected current profile excludes only its allocated candidate',async()=>{
+    const suite=await catalog('FP_VERDICT',[300]),[plan]=suite.plans;
+    const entries=[];
+    for(const reason of ['INSUFFICIENT_EVIDENCE','INCORRECT_DECLARATION','CONFLICT','CONTROL']){
+      await source(suite,'fp-'+reason);
+      const o=await reserve(plan,'fp-'+reason);
+      const paid=await fulfillment.accept(await authorize(o));
+      assert.equal(paid.fulfillment.outcome,'FULFILLED');
+      const profile=await value('SELECT current_profile_id AS result FROM source_readiness WHERE source_id=$1',[o.sourceId]);
+      entries.push({reason,o,profile,f:paid.fulfillment});
+    }
+    const universal=await issuer.create(owner,customer);
+    for(const {reason,o,profile,f} of entries.slice(0,3)){
+      const list=key=>fixtureCandidates(customer,key,'fp_verdict-model');
+      assert.equal((await list(f.keyId)).rowCount,1);
+      await admin.query('UPDATE api_keys SET preferred_entitlement_id=$1 WHERE id=$2',[f.entitlementId,universal.id]);
+      const ordered=(await list(universal.id)).rows.map(r=>r.entitlement_id);
+      assert.equal(ordered[0],f.entitlementId);
+      const stockBefore=(await stock(plan)).stockQuantity;
+      const initial=await snapshot(['commerce_orders','commerce_fulfillments','commerce_payment_facts','entitlements','api_keys','source_assignments']);
+      await admin.query("SELECT public.source_review_profile($1,$2,'REJECTED',$3,$4)",[o.sourceId,profile,reason,actor]);
+      const count=(await list(f.keyId)).rowCount;
+      const expected=0;
+      assert.equal(count,expected);
+      const candidates=(await list(universal.id)).rows.map(r=>r.entitlement_id);
+      assert.deepEqual(candidates,ordered.filter(id=>id!==f.entitlementId));
+      assert.ok(candidates.includes(entries[3].f.entitlementId));
+      await admin.query('UPDATE api_keys SET auto_switch=false WHERE id=$1',[universal.id]);
+      assert.equal((await list(universal.id)).rowCount,expected);
+      await admin.query('UPDATE api_keys SET auto_switch=true WHERE id=$1',[universal.id]);
+      assert.deepEqual(await snapshot(Object.keys(initial)),initial);
+      const state=(await owner.query(`SELECT s.status,r.current_profile_id,r.credential_revision_id,u.review_required,
+        (SELECT array_agg(verdict ORDER BY verdict) FROM source_profile_reviews WHERE profile_id=$2) verdicts
+        FROM sources s JOIN source_readiness r ON r.source_id=s.id
+        JOIN source_allowance_units u ON u.id=$3 WHERE s.id=$1`,[o.sourceId,profile,o.allowanceId])).rows[0];
+      assert.equal(state.status,'ACTIVE');
+      assert.equal(state.current_profile_id,profile);
+      assert.equal(state.review_required,reason==='CONFLICT');
+      assert.equal((await stock(plan)).stockQuantity,stockBefore);
+      trace({evidence:'verdict',reason,before:1,after:count,stock:stockBefore,order:o.orderId,allocation:f.allocationId,
+        entitlement:f.entitlementId,source:o.sourceId,allowance:o.allowanceId,state,candidates});
+    }
     assert.equal(posts,0);
   });
 });

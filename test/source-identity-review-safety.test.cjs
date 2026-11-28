@@ -526,14 +526,30 @@ register('populated migration 015 to 016', async t => {
   assert.deepEqual(stored.commerce_orders.map(x=>x.row.status).sort(),
     ['CANCELLED','EXPIRED','PAYMENT_RECONCILIATION','PENDING_PAYMENT','PENDING_PAYMENT','PENDING_PAYMENT']);
   const { migrate } = await import('../dist/database/migrate.js');
-  await migrate(f.owner);
+  await migrateThrough(t,f.owner,18);
   const upgraded=await snapshot(f.owner,allTables);
   assert.equal(upgraded.schema_migrations.length,18);
   assert.deepEqual({...upgraded,schema_migrations:upgraded.schema_migrations.filter(x=>!x.row.version.startsWith('018_'))},stored);
   assert.equal((await f.owner.query('SELECT 1 FROM public.commerce_expiration_retries')).rowCount,0);
+  await f.owner.query(`INSERT INTO commerce_expiration_retries(order_id,claim_generation,failure_count,first_failed_at,
+    last_failed_at,next_retry_at,last_error_code) VALUES($1,$2,1,now()-interval '60 seconds',now()-interval '60 seconds',
+    now()-interval '30 seconds','TRANSITION_REJECTED')`,[unpaid.id,unpaid.claim_generation]);
+  const upgradedTables=[...allTables,'commerce_expiration_retries'];
+  const before19=await snapshot(f.owner,upgradedTables);
+  await migrateThrough(t,f.owner,19);
+  const after19=await snapshot(f.owner,upgradedTables);
+  assert.equal(after19.schema_migrations.length,19);
+  assert.deepEqual({...after19,schema_migrations:after19.schema_migrations.slice(0,18)},before19);
+  for(const table of ['commerce_payment_facts','commerce_payment_events','commerce_fulfillments','commerce_delivery_keys','commerce_fulfillment_retries']) {
+    assert.equal((await f.owner.query('SELECT 1 FROM public.'+table)).rowCount,0);
+  }
+  await migrate(f.owner);
+  const after20=await snapshot(f.owner,upgradedTables);
+  assert.equal(after20.schema_migrations.length,20);
+  assert.deepEqual({...after20,schema_migrations:after20.schema_migrations.slice(0,19)},after19);
   await migrate(f.owner);
   await f.provision(); await f.provision();
-  assert.deepEqual(await snapshot(f.owner,allTables),upgraded);
+  assert.deepEqual(await snapshot(f.owner,upgradedTables),after20);
   assert.equal((await f.owner.query('SELECT public.commerce_expire_fixture(100) AS count')).rows[0].count,2);
   const statuses=Object.fromEntries((await f.owner.query('SELECT id,status FROM commerce_orders')).rows.map(o=>[o.id,o.status]));
   assert.equal(statuses[waiting.id],'PENDING_PAYMENT');

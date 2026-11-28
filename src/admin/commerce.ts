@@ -28,6 +28,16 @@ export class CommerceReads {
     return this.read(v.uuid(id),1,0,false);
   }
 
+  async fulfillment(kind: 'payments'|'obligations'|'allocations', query: unknown, id?: string) {
+    const detail=id!==undefined;
+    const parsed=v.object(query,detail?[]:['limit','offset']);
+    const {limit,offset}=detail?{limit:1,offset:0}:v.page(parsed);
+    try {
+      return (await this.db.pool.query('SELECT public.commerce_fulfillment_read($1,$2,$3,$4) AS result',
+        [kind,detail?v.uuid(id):null,limit,offset])).rows[0].result;
+    } catch (error) { businessError(error); }
+  }
+
   private async read(id: string|null, limit:number, offset:number, blockingOnly:boolean) {
     try {
       return (await this.db.pool.query('SELECT public.commerce_orders_read($1,$2,$3,$4) AS result',
@@ -52,4 +62,19 @@ export class CommerceReadController {
 
   @Get('inventory/reservations')
   reservations(@Query() query:unknown) { return this.commerce.orders(query,true); }
+
+  @Get('payments')
+  payments(@Query() query:unknown) { return this.commerce.fulfillment('payments',query); }
+
+  @Get('payments/:paymentId')
+  payment(@Param('paymentId') id:string,@Query() query:unknown) { return this.commerce.fulfillment('payments',query,id); }
+
+  @Get('fulfillment/obligations')
+  obligations(@Query() query:unknown) { return this.commerce.fulfillment('obligations',query); }
+
+  @Get('allocations')
+  allocations(@Query() query:unknown) { return this.commerce.fulfillment('allocations',query); }
+
+  @Get('orders/:orderId/allocation')
+  allocation(@Param('orderId') id:string,@Query() query:unknown) { return this.commerce.fulfillment('allocations',query,id); }
 }

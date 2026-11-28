@@ -2,15 +2,23 @@
 
 Standalone NestJS 12.5 / TypeScript service for Node.js 24. The existing `D:\cockpit-api-poc` is untouched. The provider adapter uses pinned native HTTP(S) connections and exact allowlisted base URLs; no provider-specific credentials belong in business modules.
 
-## Task 1.5.4C — Dynamic Inventory và Source Reservation hiện hành
+## Task 1.5.4D — Verified Payment, Dedicated Allocation và Subscription
+
+Harness cô lập ghi payment fact synthetic, commit rồi tự chạy fulfillment. Một fulfillment thành công chuyển chính claim đã giữ sang `ALLOCATED`, tạo một Subscription ACTIVE và một Restricted TNS API Key mặc định. Với năm allowance, checkout và fulfillment cho tồn kho `5 → 4 → 4`. Lỗi ghi cục bộ để lại payment fact và nghĩa vụ xử lý. Validity bắt đầu từ thời điểm thanh toán thành công của verifier tin cậy.
+
+Admin đọc metadata tại `GET /admin/payments`, `GET /admin/payments/:paymentId`, `GET /admin/fulfillment/obligations`, `GET /admin/allocations` và `GET /admin/orders/:orderId/allocation`. Key hash chỉ dùng xác thực. Khôi phục quyền truy cập trong harness dùng reissue có ủy quyền cho cùng Subscription. [Thiết kế Task 1.5.4D](docs/task-1.5.4d-dedicated-allocation-fulfillment.md)
+
+Chạy migration đến **020** và áp dụng cả hai grants script đồng phiên bản. Gateway tiếp tục trả 503 sau xác thực. Task E sẽ thực hiện admission dựa trên dedicated allocation.
+
+## Task 1.5.4C — Dynamic Inventory và Source Reservation
 
 Admin có thể đọc số allowance đủ điều kiện theo Plan tại `GET /admin/plans/:planId/inventory` và đọc Order tại `GET /admin/orders`, `GET /admin/orders/:orderId`, `GET /admin/inventory/reservations`. Stock tính từ compatibility, allowance distinct và claim đang blocking. `purchaseEnabled` vẫn là `false`. [Thiết kế và hợp đồng Admin API](docs/task-1.5.4c-dynamic-inventory-reservation.md)
 
-Luồng fixture giữ chỗ đúng lúc checkout. Hạn mặc định 600 giây. Worker tự trả claim khi hết hạn và chưa từng mở quyền thanh toán. Nếu có khả năng đã phát hành yêu cầu thanh toán, claim tiếp tục blocking trong reconciliation. Từ năm allowance đủ điều kiện, checkout làm stock còn bốn. Hết hạn an toàn trả lại năm khi Source vẫn phù hợp. Task D sẽ dùng claim đang giữ khi fulfillment thành công để stock vẫn là bốn. Poll mặc định 5 giây và có thể trễ do DB, lock hoặc worker outage.
+Luồng fixture giữ chỗ đúng lúc checkout. Hạn mặc định 600 giây. Worker tự trả claim khi hết hạn và chưa từng mở quyền thanh toán. Nếu có khả năng đã phát hành yêu cầu thanh toán, claim tiếp tục blocking trong reconciliation. Từ năm allowance đủ điều kiện, checkout làm stock còn bốn. Hết hạn an toàn trả lại năm khi Source vẫn phù hợp. Poll mặc định 5 giây và có thể trễ do DB, lock hoặc worker outage.
 
 Worker cô lập kiểm tra deadline theo chu kỳ mặc định 5 giây. Nếu một Order lỗi khi ghi sự kiện hết hạn, claim vẫn giữ chỗ và Order vào lịch retry riêng. Các Order khác vẫn được xử lý. Backoff lên đến 300 giây và giữ nguyên deadline thanh toán.
 
-Synthetic checkout và worker chỉ hoạt động trong harness cô lập. Gateway tiếp tục 503 sau xác thực. Chạy migration đến **018** và cả hai grants script đồng phiên bản trong môi trường cục bộ.
+Synthetic checkout và worker chỉ hoạt động trong harness cô lập.
 
 ## Task 1.5.4B — Source Identity & Compatibility
 
@@ -75,7 +83,7 @@ Version GET continues to expose published terms and Model Rights for historical 
 
 Gateway execution and discovery still return authenticated **503**. New Subscription grants create no Credit, API Key, Source allocation or execution rows. Owned pending Entitlements may be configured as preferred by Universal and Restricted keys. The API continues to report `live_gateway_policy_enforced: false`.
 
-Apply migrations through **014** and both current grants scripts for isolated local setup. Sales eligibility uses local catalog data. Provider capability verification, Source inventory and actual fulfillment are separate work. Dedicated Source allocation and compatibility verification need exact Product/Tier requirements, model mapping, Agent capabilities, remaining Source validity, upstream allowances/reset and independent allowance identity, Customer isolation, health/failure evidence, conversation continuity and commercial authorization.
+Task 1.5.4A.1 introduced migration **014**. Current local setup applies all migrations through **020** and both grants scripts. Sales eligibility uses local catalog data. Dedicated Source allocation and compatibility verification use exact Product/Tier requirements, model mappings, capabilities, Source validity, upstream allowance/reset and canonical allowance identity. Production payment and execution are deferred.
 
 ## Task 1.5.1 — Historical maintenance checkpoint
 
@@ -103,7 +111,7 @@ docker compose up -d postgres
 npm run migrate
 ```
 
-As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration **018**, apply both current grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
+As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration **020**, apply both current grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
 
 ```powershell
 Get-Content -Raw deploy/least-privilege.sql | docker compose exec -T postgres psql -U gateway -d gateway -v ON_ERROR_STOP=1

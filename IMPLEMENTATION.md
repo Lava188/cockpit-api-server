@@ -2774,3 +2774,235 @@ Windows 11 Pro x64 10.0.26200, Node.js v24.22.0, npm 11.19.1, PostgreSQL 18.6. D
 ## Thay đổi và bàn giao
 
 Thêm migrations/018_expiration_worker_reliability.sql. Sửa src/commerce/expiration-worker.ts, src/admin/privileges.ts, hai grants scripts, test/commerce, gateway-startup, legacy-fulfillment-upgrade, source-identity-review-safety, subscription-authorization, subscription-migration, README, deploy/READINESS, deploy/STAGING, design Task C và IMPLEMENTATION. Gói Shop_TNS_Task_1.5.4C_Final_Patch_Review.zip nằm ngoài repository và giữ nguyên gói Task C gốc. Correction diff so với reviewed Task C, complete diff so với checkpoint B. Hai diff được kiểm forward, reverse và reapply với bytes tái dựng. CRC, SHA-256 và kiểm secret nội dung ZIP được xác minh. Hash và số file ghi ở bàn giao. Dừng trước commit, push, deploy và Task D, chờ Independent Technical Reviewer và Owner.
+
+
+# Task 1.5.4D — Verified Payment, Dedicated Allocation & Immediate Fulfillment
+
+## Checkpoint, phạm vi và phụ thuộc
+
+Task C và Final Patch F01 đã commit tại `4a7b090d37c5de3f3a4f2df93d7212f71942b697`, parent `47263fb394bbf6441f12543a818947fbca98eea5` — Source Identity & Compatibility. Subject thực tế là “Dedicated Allocation & Immediate Fulfillment”, khác tên dự kiến “Dynamic Inventory and Source Reservation”. Working tree và index sạch khi bắt đầu. Cả 20 đường dẫn thay đổi của commit khớp inventory được duyệt, gồm 14 sửa và 6 thêm. Phần source của Final Patch ZIP khớp từng byte với 161 tệp Git. Đã kiểm tra CRC và 194 checksum trong manifest của ZIP gồm 195 tệp.
+
+- ZIP Final Patch C có SHA-256 `ebb8451db51af8f442cac6b5af6b24c85b9f9069e086f9ee3ae2853908c01920`.
+- ZIP Task C gốc có SHA-256 `40ea6ee981f20e6640a488a2228d0b9fc1c8e8f5c0dbec9c1c5b3e8c3f58e776`.
+- Baseline xuất qua `git archive`, chạy trong snapshot cô lập ngoài repo. Manifest ghi đường dẫn, byte count và SHA-256. Windows 11 Pro x64 10.0.26200, Node.js 24.22.0, npm 11.19.1, PostgreSQL 18.6. Baseline đạt 212/212 mục, gồm 200 lá và 12 cha.
+- Đã so sánh SHA-256 của cả 18 migration với manifest đã duyệt. R01–R13 cùng các tài liệu authority giữ nguyên. Migration 019 có SHA-256 `8453134f7f40d2826e43239db11ad63909477d3834bb0a219e40e03a3089313a`.
+
+Ma trận KEEP, EXTEND, ISOLATE, DEFER, lược đồ ERD, danh sách mutation authority, khóa và hợp đồng API nằm trong tài liệu Task D. Các ràng buộc từ 006/011 về equality thời gian, pending-only và Admin grant actor vẫn áp dụng cho branch lịch sử. Branch paid yêu cầu commit provenance mạnh hơn và dùng giờ activation thực. [Thiết kế Task D](docs/task-1.5.4d-dedicated-allocation-fulfillment.md)
+
+## Kết quả triển khai và bằng chứng nghiệp vụ
+
+- **A, mua gói ngay.** Năm allowance độc lập và một Source alias có stock 5. Checkout giữ một allowance cho đúng generation và stock còn 4. Verifier fixture ghi payment fact bằng BIGINT và commit. Service tự động fulfill trong giao dịch kế tiếp. Cùng claim chuyển sang ALLOCATED, stock giữ 4. Replay giữ nguyên ID của fact, fulfillment, allocation, ACTIVE Entitlement và default Restricted Key. Trace PostgreSQL ghi `5 → 4 → 4 → 4`, bước cuối là replay.
+- **B, ba gói riêng.** Cùng một Customer mua ba Order và nhận ba Entitlement, ba allowance canonical khác nhau và ba key mặc định khác nhau. Một Source alias bổ sung vẫn bị chặn sau disable và revoke của gói.
+- **C, lỗi ghi cục bộ.** Lỗi ở assignment, Entitlement, API Key, fulfillment receipt và delivery provenance rollback các ghi của Transaction B. Payment fact A giữ nguyên, claim QUARANTINED và nghĩa vụ đọc được cả khi fail ghi retry metadata. Hai processor đồng thời chỉ có một processor hoàn tất Order khỏe trong lúc lỗi chọn lọc vẫn còn. Xóa lỗi và chạy recovery vào thời điểm due đã hoàn tất các Order còn lại, đạt sáu fulfillment cho sáu payment ban đầu.
+- **D, thanh toán trễ hoặc mâu thuẫn.** Race trên advisory lock cho một attempt được release có chứng cứ non-payment synthetic, rồi allowance được checkout cho Customer khác trước khi payment mâu thuẫn đến. Fact mới giữ exception CLAIM_RELEASED, chỉ review. Claim mới giữ generation và quyền của chính Order mới. Success đúng deadline vào nhánh PAYMENT_AFTER_DEADLINE. Success bên trong cửa sổ vẫn fulfill sau expiry đã chuyển claim sang reconciliation.
+- **E, giao key.** Fulfillment đã commit vẫn tồn tại khi receiver mất acknowledgment. Reissue có ủy quyền thay key Restricted trên cùng entitlement, thu hồi key cũ và giữ nguyên allocation, validity và stock. Replay và phản hồi COMMIT bị mất không phát thêm raw key. Key material chỉ ở bộ nhớ của trusted fixture và hash chỉ dùng xác thực.
+
+Checkout deadline 600 giây và poll 5 giây giữ nguyên. Payment hợp lệ có `exposure_authorized_at <= succeeded_at < payment_deadline`. Gói giữ expiry tính từ succeeded_at cộng duration gốc. B kiểm tra nguồn hiện hành, evidence, alias ownership, policy và đủ toàn bộ purchased rights với margin nghiêm hơn. Catalog retirement vẫn có thể fulfill từ version đã mua. Identity dispute, disabled Customer/Source và tương thích bị mất giữ payment fact cùng claim blocking. Gói hết hiệu lực mất khả năng candidate, vẫn giữ lịch sử allocation.
+
+Payment fact immutable và các khóa unique tách transaction identity với event identity. Hai giao dịch giữ payment truth độc lập với fulfillment và delivery. FK và deferred triggers ràng buộc Order, cùng Customer/generation/Source/allowance, receipt, Entitlement, key và event tại COMMIT. Lease recovery ghi lịch retry trước B, mỗi payment ở giao dịch riêng. Nghĩa vụ phân biệt lỗi kỹ thuật đã biết với kết quả chưa xác nhận, và chỉ ghi nhận lỗi vào đúng token của lượt xử lý. Business exception dừng retry và vẫn hiện trên obligation list. Khi mất phản hồi COMMIT, tra persisted identity để lấy safe metadata. Việc ghi DB và giao raw key giữa hai hệ thống vẫn có thể mất acknowledgment.
+
+## Xác minh thực tế
+
+| Lệnh thực tế | Exit | Tổng | Lá | Cha | Pass | Fail | Cancel | Skip | Todo |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `npm.cmd test` trong snapshot Git cô lập | 0 | 212 | 200 | 12 | 212 | 0 | 0 | 0 | 0 |
+| `npm.cmd run build` | 0 | — | — | — | — | — | — | — | — |
+| `npm.cmd test` | 0 | 220 | 208 | 12 | 220 | 0 | 0 | 0 | 0 |
+| `npm.cmd run test:integration` | 0 | 154 | 144 | 10 | 154 | 0 | 0 | 0 | 0 |
+| `$env:TNS_COMMERCE_TEST_TRACE="1" then node --test test/commerce.test.cjs` | 0 | 20 | 19 | 1 | 20 | 0 | 0 | 0 | 0 |
+| `node --test --test-concurrency=1 test/database.test.cjs test/legacy-fulfillment-upgrade.test.cjs test/subscription-migration.test.cjs` | 0 | 6 | 6 | 0 | 6 | 0 | 0 | 0 | 0 |
+| `node --test test/gateway-startup.test.cjs` | 0 | 25 | 24 | 1 | 25 | 0 | 0 | 0 | 0 |
+| `node --test --test-concurrency=1 test/source-identity.test.cjs test/source-identity-review-safety.test.cjs` | 0 | 17 | 16 | 1 | 17 | 0 | 0 | 0 | 0 |
+| `node --test --test-concurrency=1 test/subscription-catalog.test.cjs test/subscription-authorization.test.cjs` | 0 | 41 | 38 | 3 | 41 | 0 | 0 | 0 | 0 |
+| `node --test --test-concurrency=1 test/gateway-transport.test.cjs test/protocol-usage.test.cjs test/transport-security.test.cjs` | 0 | 52 | 49 | 3 | 52 | 0 | 0 | 0 | 0 |
+| `npm.cmd run check:secrets` | 0 | — | — | — | — | — | — | — | — |
+| `git diff --check` | 0 | — | — | — | — | — | — | — | — |
+
+Whitespace của tệp mới được kiểm tra riêng. So sánh checksum xác nhận migration cũ, dependency docs và protected files. Complete diff được thử thuận, đảo ngược và áp lại trên bản sao đối chiếu byte.
+
+Các kiểm thử business, concurrent lock, compliance migration và ACL dùng PostgreSQL disposable thật. Các route Admin/Gateway và startup dùng NestJS với role hạn chế thật. Kiểm thử protocol và SSE dùng component và upstream loopback synthetic theo suite hiện hành. Trace khóa dùng `pg_blocking_pids`, gồm advisory và transactionid. Không truy cập Neon, staging, production, payment provider hoặc AI provider. Console ban đầu có một lỗi PowerShell khi tạo manifest, đã thay bằng Python và đối chiếu từng byte trong snapshot. Các lượt kiểm tra đang triển khai từng phát hiện dữ liệu fixture chưa hợp lệ, digest key test bị dùng lại, thiếu lọc migration mới và matcher startup chưa nhận dạng thông báo quyền. Log chẩn đoán cũng lưu các kiểm thử cũ đã chạy trùng thời điểm thay checksum hoặc báo lỗi import khi thư mục dist được build lại. Các lượt cuối chạy sau khi cố định mã và checksum.
+
+## Đối chiếu kịch bản
+
+| Nhóm | Kịch bản và bằng chứng đã chạy |
+| --- | --- |
+| A01–A16 | Các ca “paid purchase” và “rejected and exceptional verified payments” kiểm tra số tiền vượt giới hạn safe integer JS, wrong binding/generation/attempt, thiếu exposure, lệch số tiền/currency, timestamp trước hoặc sau cửa sổ, immutable fact, replay, digest conflict, transaction cross-Order và additional payment. Kiểm tra role thường và route HTTP không có mutation. |
+| B01–B10 | Các ca “only fulfills committed facts”, “survives fulfillment write failures” và “separates COMMIT ambiguity” kiểm tra cửa chặn cùng transaction, fault injection trên năm bảng, giữ fact và obligations, retry, COMMIT đã thành công nhưng mất reply. |
+| C01–C12 | “paid purchase” đo cùng generation, từng allocation, Entitlement và key, distinct alias/stock. “survives fulfillment write failures” thử ghi FULFILLED/ACTIVE thiếu provenance. “payment deadline, release and duplicate fulfillment races” dùng concurrent PostgreSQL sessions. Composite FK từ chối receipt có Customer bị thay trong lúc ghi, dưới kiểm tra fault injection. |
+| D01–D14 | “paid purchase” so sánh timestamp PostgreSQL, “only fulfills committed facts” kiểm tra interval đã hết và việc hết hạn sau activation. “requires complete purchased rights” giữ version đã retire, từ chối Product/model disable, profile supersession, validity thiếu, dispute và endpoint removal. Test riêng thay profile bằng bản đã review nhưng thiếu agent.tools, xác nhận lý do capability cụ thể rồi từ chối fulfill. Ghi credential revision mới cũng bị chặn. |
+| E01–E13 | “payment deadline, release and duplicate fulfillment races” và “rejected and exceptional verified payments” kiểm tra callback trễ đúng cửa sổ, actual exact deadline, verified và cancel, old release/new claim, chống reconcile sau fact, expiry và replay. Các mục Task C/F01 giữ nguyên và đủ bằng chứng stock/cycle/backoff trong trace. |
+| F01–F18 | “paid purchase” kiểm tra key format, HMAC, ownership, policy, expiry và replay. “separates COMMIT ambiguity and lost delivery” kiểm tra required/uncertain, lỗi receiver, reissue rollback, lost COMMIT và exact generation. Kiểm thử thông thường Catalog giữ Universal/Restricted. |
+| G01–G11 | “requires complete purchased rights” kiểm tra disable Source/Customer dưới barrier. “paid purchase” giữ lịch sử sau revoke/disable và alias. “only fulfills committed facts” kiểm tra hết hạn thật. Populated upgrade đối chiếu historical rows và test business đối chiếu tài chính trước/sau. |
+| H01–H13 | “survives fulfillment write failures” kiểm tra recovery và healthy Order chạy khi lỗi chọn lọc còn tồn tại. “requires complete purchased rights” có khóa Source disable, profile supersession, identity conflict, Customer disable và reissue/revoke. Clock sau khóa được kiểm tra bằng barrier giữ Customer row tới lúc purchased interval hết hạn. |
+| I01–I12 | “paid purchase” xác minh fixture candidate, Restricted/Universal ordering và Gateway authenticated 503. “only fulfills committed facts” chứng minh mất eligibility sau expiry. Các suite Catalog giữ pending/legacy exclusion và các suite Transport/SSE/Protocol vẫn chạy. |
+| J01–J15 | Suite upgrade và F01 populated áp 019 với retry history, chạy lại migration và grants. Group startup 019 dùng actual NestJS cho ACL/checksum. Tests setup fixture bằng role SQL riêng, thử INSERT/EXECUTE từ các role còn lại và gọi Admin HTTP có guard/pagination. |
+
+## Ma trận nghiệm thu
+
+| ID | Kết quả | Bằng chứng |
+| --- | --- | --- |
+| AC01 | Đạt | HEAD, parent, subject, 161 tệp Git và Final Patch manifest đã đối chiếu. |
+| AC02 | Đạt | Baseline 212 mục và regression mapping tên đầy đủ. |
+| AC03 | Đạt | SHA-256 tài liệu authority giữ nguyên. |
+| AC04 | Đạt | Verifier có authority synthetic qua SQL fixture được provision riêng. |
+| AC05 | Đạt | FK ghép, attempt exposure, wrong binding/generation/attempt bị từ chối. |
+| AC06 | Đạt | BIGINT giữ giá trị chính xác. Lệch giá, lệch currency hoặc gói miễn phí chuyển review. |
+| AC07 | Đạt | Timestamp DB, exposure event và deadline exclusive. |
+| AC08 | Đạt | Append-only trigger, UPDATE payment fact bị từ chối. |
+| AC09 | Đạt | Unique transaction và event identity, replay giữ fact. |
+| AC10 | Đạt | Cross-Order conflict bị từ chối, additional payment là exception. |
+| AC11 | Đạt | Fault injection năm điểm giữ fact A đã commit. |
+| AC12 | Đạt | Thiếu retry metadata vẫn tìm ra payment qua absence of receipt. |
+| AC13 | Đạt | Cùng `commerce_orders` mang claim ALLOCATED. |
+| AC14 | Đạt | Partial index duy nhất bao phủ ba trạng thái blocking. |
+| AC15 | Đạt | Receipt FK và business trace giữ claim generation. |
+| AC16 | Đạt | Stock 5 → 4 → 4, replay vẫn 4. |
+| AC17 | Đạt | Composite FKs ràng buộc Order, owner, source, allowance, version, assignment. |
+| AC18 | Đạt | Order unique, barrier duplicate fulfillment và retry. |
+| AC19 | Đạt | Một receipt một Entitlement, trạng thái ACTIVE có provenance. |
+| AC20 | Đạt | Một initial generation 1, scoped Restricted. |
+| AC21 | Đạt | Deferred constraints và fault injection rollback B. |
+| AC22 | Đạt | Snapshot giá, duration và version giữ nguyên qua retirement. |
+| AC23 | Đạt | Gate purchased-right giữ Product/model và bỏ gate riêng new sale. |
+| AC24 | Đạt | Shared compatibility, profile/credential/allowance provenance và negative fixture cases. |
+| AC25 | Đạt | Assertion PostgreSQL starts_at đúng succeeded_at. |
+| AC26 | Đạt | Assertion PostgreSQL expires_at đúng duration gốc. |
+| AC27 | Đạt | Actual activation clock đồng nhất receipt và event. |
+| AC28 | Đạt | Gói elapsed đưa vào review và giữ claim. |
+| AC29 | Đạt | Populated snapshots, historical pending bất biến và ineligible. |
+| AC30 | Đạt | Replay giữ ID receipt, allocation, Entitlement và key. |
+| AC31 | Đạt | Lost reply thật sau COMMIT fixture, safe lookup và discarded client. |
+| AC32 | Đạt | Expiration race rồi verify và fulfill từ same generation. |
+| AC33 | Đạt | Deadline exact ghi PAYMENT_AFTER_DEADLINE, không có fulfillment. |
+| AC34 | Đạt | Release, re-checkout cùng allowance và contradictory payment không lấy lại. |
+| AC35 | Đạt | Fact đã commit chặn reconcile non-payment. Cancel và expiry giữ claim blocking. |
+| AC36 | Đạt | Advisory barriers và observed PostgreSQL wait traces. |
+| AC37 | Đạt | Giữ 13 mục Commerce ban đầu và xác minh lại trace F01. |
+| AC38 | Đạt | Restricted đúng preferred Entitlement, auto_switch false và expiry. |
+| AC39 | Đạt | Dùng lại `gw_` CSPRNG/HMAC của ApiKeysRepository. |
+| AC40 | Đạt | Raw key chỉ trong bộ nhớ, không trả qua payment/Admin và secret scan. |
+| AC41 | Đạt | REQUIRED, UNCERTAIN, ACKNOWLEDGED riêng với FULFILLED. |
+| AC42 | Đạt | Check Customer/generation và commit authority trước khi receiver nhận. |
+| AC43 | Đạt | Reissue revoke/replace atomically, giữ allocation và validity. |
+| AC44 | Đạt | Generation và operation uniqueness, stale/replayed operation bị fence. |
+| AC45 | Đạt | Disable/revoke giữ assignment, receipt, fact và allocation history. |
+| AC46 | Đạt | Claim ALLOCATED và historical alias owner ngăn reuse. |
+| AC47 | Đạt | Gọi local fulfillment tự động sau commit fact, processor recovery riêng. |
+| AC48 | Đạt | Hai processor tiến hành Order khỏe khi một B vẫn lỗi, batch size 1 và durable backoff. |
+| AC49 | Đạt | Fixture candidate hỗ trợ actual activation, scope và ordering, Gateway synthetic excluded. |
+| AC50 | Đạt | Quyền fixture EXECUTE và service đều được giới hạn trong harness. |
+| AC51 | Đạt | Protected owner/path, PUBLIC revoke, quyền table lease/receipt bị giới hạn. |
+| AC52 | Đạt | Hai grants scripts đồng bộ và actual startup bỏ qua role thừa quyền. |
+| AC53 | Đạt | 001–018 byte-for-byte khớp checkpoint. |
+| AC54 | Đạt | Cài mới, 018→019 populated, migration/grants lặp lại. |
+| AC55 | Đạt | Historical Commerce, Source, Customer, key, Catalog, Audit, Usage và financial snapshots. |
+| AC56 | Đạt | Admin reads xác thực, bounded, an toàn metadata. |
+| AC57 | Đạt | 503 sau xác thực, zero loopback provider POST trong Commerce, Transport/SSE giữ. |
+| AC58 | Đạt | Exit code và số mục cụ thể ở bảng kiểm thử. |
+| AC59 | Đạt | Thiết kế, README và readiness ghi restriction synthetic và Task E. |
+| AC60 | Bằng chứng đóng gói | Review ZIP chứa complete diff, manifests, logs, schema, mapping, business và lock trace. Script xác minh CRC và áp dụng thuận/ngược. |
+
+## Tệp và giới hạn
+
+Inventory có 16 tệp sửa, 3 tệp thêm và 0 tệp xóa. Tệp mới gồm migration 019, `src/commerce/fixture-fulfillment.ts` và tài liệu thiết kế Task D. Các nhóm sửa gồm Admin read/privilege, API Keys, Catalog Entitlements, hai grants scripts, tài liệu, Commerce/Startup và test upgrade. `review/checkpoint.json` liệt kê từng đường dẫn. Mọi thay đổi để ở working tree và Git index sạch.
+
+ZIP review lưu ngoài repo với tên `Shop_TNS_Task_1.5.4D_Dedicated_Allocation_Fulfillment_Review.zip`. Manifest SHA-256, diff, trace và inventory kiểm thử nằm trong `review/`. Gói kiểm tra checkpoint và mã nguồn tái dựng. SHA-256 được tính sau khi đóng ZIP.
+
+Business exceptions cần quy trình review được phê duyệt riêng. Recovery scan giới hạn và liveness phụ thuộc ghi retry metadata. Provider-specific time authority, merchant authentication, thanh toán thực, thu hồi/đền bù thương mại, giao key Customer thật, admission và dispatch của Task E/F vẫn nằm ngoài checkpoint. Không có kết luận chấp nhận của Independent Technical Reviewer cho Task D.
+
+# Task 1.5.4D — Final Patch F01/F02: Fulfillment Timing & Candidate Correctness
+
+HEAD là `4a7b090d37c5de3f3a4f2df93d7212f71942b697`, parent `47263fb394bbf6441f12543a818947fbca98eea5`. ZIP Task D gốc có SHA-256 `9be700cb405e45225e7bcbd39a7f567c6626ce398397c533c2af80e56d240c6e`. Đã đối chiếu 195 mục manifest, 164 tệp nguồn, 145 tệp bảo vệ, cả 19 migration và checkpoint Task C 161 tệp. Snapshot chứa đúng code gốc. Windows 11 Pro x64 10.0.26200, Node 24.22.0, npm 11.19.1 và PostgreSQL 18.6.
+
+Migration 019 dùng chung giờ lấy trước các thao tác ghi và trigger hoãn chỉ so tính nhất quán giữa các timestamp. Reproduction dùng khóa advisory fixture sau check ban đầu và transaction giữ mở sau khi hàm trả về. Cả hai đều commit FULFILLED sau expiry trên 019. Trên 020, lần chờ qua expiry ở ghi key và lần trì hoãn COMMIT đều rollback các ghi thương mại. Replay fulfillment lịch sử vẫn trả các ID cũ sau expiry.
+
+Final Patch lấy giờ activation sau khi ghi assignment và ngay trước Entitlement. Receipt và event dùng cùng activation. Check cuối hàm và trigger hoãn dành riêng receipt mới đọc lại clock_timestamp(). Hàm đặt constraint về DEFERRED trước các lần ghi. Caller được tin cậy giữ chế độ đó tới COMMIT. Sau khi hàm trả về, caller có quyền ép IMMEDIATE có thể dời check sớm hơn. Check cuối không bảo đảm mốc durable commit dưới mọi độ trễ hệ thống.
+
+Service tra receipt đã commit khi lời xác nhận lỗi hoặc không rõ kết quả. Giao dịch A giữ fact và event khi B rollback. Helper mới lấy advisory 725190133 và chỉ phân loại khi đúng payment canonical, generation, token, thiếu receipt và thời hạn đã hết theo giờ DB. Terminal review dừng retry. Nếu ghi metadata lỗi, payment chưa có receipt vẫn hiển thị. Key disclosure cần COMMIT đã xác nhận.
+
+Với INSUFFICIENT_EVIDENCE và INCORRECT_DECLARATION, 019 trả candidate 1 → 1 dù profile có REJECTED. 020 trả 1 → 0. CONFLICT tiếp tục trả 1 → 0. Điều kiện sealed profile và APPROVED chịu ưu tiên của REJECTED. Restricted và Universal khóa phạm vi trả rỗng cho gói bị loại. Universal auto-switch giữ đúng thứ tự của các gói còn hợp lệ. READ COMMITTED áp dụng snapshot của statement. History, stock và ownership giữ nguyên.
+
+SHA-256 migration 020 là `905ed65fc13bf4396a6411b94d1831347eda0768d848ec00aac2c95c876dd858`. Hai grants script và startup kiểm tra checksum, trigger và ACL. Helper chỉ được fixture cấp riêng. Dữ liệu nâng cấp có receipts, payment events, review verdicts, key reissue, lịch sử tài chính và retry được đối chiếu qua các ca populated. Chạy lại migration và grants không làm đổi snapshot nghiệp vụ.
+
+| Lệnh | Exit | Tổng | Lá | Cha | Pass | Fail | Cancel | Skip | Todo |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| npm.cmd test trong snapshot 019 | 0 | 220 | 208 | 12 | 220 | 0 | 0 | 0 | 0 |
+| TNS_FP_PRE=1 node --test test/final-patch-repro.cjs | 0 | 3 | 2 | 1 | 3 | 0 | 0 | 0 | 0 |
+| TNS_FP_PRE=1 node --test test/final-patch-upgrade.cjs | 0 | 4 | 3 | 1 | 4 | 0 | 0 | 0 | 0 |
+| node --test test/final-patch-boundaries.cjs | 0 | 3 | 2 | 1 | 3 | 0 | 0 | 0 | 0 |
+| npm.cmd run build | 0 | — | — | — | — | — | — | — | — |
+| npm.cmd test | 0 | 223 | 211 | 12 | 223 | 0 | 0 | 0 | 0 |
+| npm.cmd run test:integration | 0 | 156 | 146 | 10 | 156 | 0 | 0 | 0 | 0 |
+| node --test test/commerce.test.cjs | 0 | 22 | 21 | 1 | 22 | 0 | 0 | 0 | 0 |
+| node --test test/gateway-startup.test.cjs | 0 | 26 | 25 | 1 | 26 | 0 | 0 | 0 | 0 |
+| node --test --test-concurrency=1 test/database.test.cjs test/legacy-fulfillment-upgrade.test.cjs test/subscription-migration.test.cjs | 0 | 6 | 6 | 0 | 6 | 0 | 0 | 0 | 0 |
+| node --test --test-concurrency=1 test/source-identity.test.cjs test/source-identity-review-safety.test.cjs | 0 | 17 | 16 | 1 | 17 | 0 | 0 | 0 | 0 |
+| node --test --test-concurrency=1 test/subscription-catalog.test.cjs test/subscription-authorization.test.cjs | 0 | 41 | 38 | 3 | 41 | 0 | 0 | 0 | 0 |
+| node --test --test-concurrency=1 test/gateway-transport.test.cjs test/protocol-usage.test.cjs | 0 | 52 | 49 | 3 | 52 | 0 | 0 | 0 | 0 |
+| npm.cmd run check:secrets | 0 | — | — | — | — | — | — | — | — |
+| git diff --check | 0 | — | — | — | — | — | — | — | — |
+
+Dùng PostgreSQL disposable và NestJS thật cho thời gian, khóa, migration, ACL và HTTP. Transport dùng loopback và component tests. Archive có transcript timestamp/khóa, partition leaf/parent và mapping giữ đủ 220 mục gốc.
+
+## Đối chiếu kịch bản
+
+| Nhóm | Bằng chứng |
+| --- | --- |
+| A, B | Repro 019 và ca finalization 020 kiểm tra khóa sau check, delay COMMIT, snapshot trước/sau và history replay. Full suite giữ các ca pre-lock expiry, clock và purchase 5 → 4 → 4. |
+| C, D | Commerce kiểm tra rollback, Admin reason, retry, COMMIT mất phản hồi, key disclosure và immutable history sau expiry. |
+| E, F | Source Review thật tạo ba verdict, kiểm tra Restricted, locked Universal, auto-switch và eligibility của các gói còn lại. |
+| G, H | Bản ghi thương mại và stock được đối chiếu sau rejection. Các suite Source Identity và Commerce giữ profile supersession, dispute, race và Gateway 503. |
+
+## Ma trận nghiệm thu
+
+| ID | Trạng thái | Bằng chứng |
+| --- | --- | --- |
+| FP01 | Bằng chứng cục bộ | Checkpoint và baseline. |
+| FP02 | Bằng chứng cục bộ | Checkpoint và baseline. |
+| FP03 | Bằng chứng cục bộ | Repro ghi và delay COMMIT trên 019. |
+| FP04 | Bằng chứng cục bộ | Repro ghi và delay COMMIT trên 019. |
+| FP05 | Bằng chứng cục bộ | Check cuối hàm và trigger hoãn với clock PostgreSQL. |
+| FP06 | Bằng chứng cục bộ | Check cuối hàm và trigger hoãn với clock PostgreSQL. |
+| FP07 | Bằng chứng cục bộ | Activation sau assignment và validity neo vào payment. |
+| FP08 | Bằng chứng cục bộ | Activation sau assignment và validity neo vào payment. |
+| FP09 | Bằng chứng cục bộ | Snapshot rollback giữ nguyên các bảng thương mại. |
+| FP10 | Bằng chứng cục bộ | Snapshot rollback giữ nguyên các bảng thương mại. |
+| FP11 | Bằng chứng cục bộ | Fact, event và claim giữ nguyên. |
+| FP12 | Bằng chứng cục bộ | Fact, event và claim giữ nguyên. |
+| FP13 | Bằng chứng cục bộ | Nghĩa vụ đọc được và helper phân loại theo token/thời gian. |
+| FP14 | Bằng chứng cục bộ | Nghĩa vụ đọc được và helper phân loại theo token/thời gian. |
+| FP15 | Bằng chứng cục bộ | Review terminal, replay an toàn và disclosure sau COMMIT. |
+| FP16 | Bằng chứng cục bộ | Review terminal, replay an toàn và disclosure sau COMMIT. |
+| FP17 | Bằng chứng cục bộ | Review terminal, replay an toàn và disclosure sau COMMIT. |
+| FP18 | Bằng chứng cục bộ | Replay lịch sử, revoke và ownership. |
+| FP19 | Bằng chứng cục bộ | Replay lịch sử, revoke và ownership. |
+| FP20 | Bằng chứng cục bộ | Repro của cả hai rejection. |
+| FP21 | Bằng chứng cục bộ | Repro của cả hai rejection. |
+| FP22 | Bằng chứng cục bộ | APPROVED và REJECTED, dispute và supersession. |
+| FP23 | Bằng chứng cục bộ | APPROVED và REJECTED, dispute và supersession. |
+| FP24 | Bằng chứng cục bộ | APPROVED và REJECTED, dispute và supersession. |
+| FP25 | Bằng chứng cục bộ | Restricted, locked Universal và auto-switch. |
+| FP26 | Bằng chứng cục bộ | Restricted, locked Universal và auto-switch. |
+| FP27 | Bằng chứng cục bộ | Snapshot commercial history và stock sau rejection. |
+| FP28 | Bằng chứng cục bộ | Snapshot commercial history và stock sau rejection. |
+| FP29 | Bằng chứng cục bộ | Snapshot commercial history và stock sau rejection. |
+| FP30 | Bằng chứng cục bộ | Candidate chỉ đọc và barrier PostgreSQL. |
+| FP31 | Bằng chứng cục bộ | Candidate chỉ đọc và barrier PostgreSQL. |
+| FP32 | Bằng chứng cục bộ | Checksum tài liệu và migration. |
+| FP33 | Bằng chứng cục bộ | Checksum tài liệu và migration. |
+| FP34 | Bằng chứng cục bộ | Cài mới, populated và chạy lặp. |
+| FP35 | Bằng chứng cục bộ | Cài mới, populated và chạy lặp. |
+| FP36 | Bằng chứng cục bộ | Cài mới, populated và chạy lặp. |
+| FP37 | Bằng chứng cục bộ | Role, PUBLIC, checksum và startup. |
+| FP38 | Bằng chứng cục bộ | Role, PUBLIC, checksum và startup. |
+| FP39 | Bằng chứng cục bộ | Role, PUBLIC, checksum và startup. |
+| FP40 | Bằng chứng cục bộ | Mapping 220 mục và bảo toàn Task B/C. |
+| FP41 | Bằng chứng cục bộ | Mapping 220 mục và bảo toàn Task B/C. |
+| FP42 | Bằng chứng cục bộ | Gateway và Transport. |
+| FP43 | Bằng chứng cục bộ | Gateway và Transport. |
+| FP44 | Bằng chứng cục bộ | Build và các lượt validation. |
+| FP45 | Bằng chứng cục bộ | Tài liệu, diff, manifest và ZIP review. |
+
+AC27 có timestamp mới và check hoãn. AC28 có rollback qua hai mốc và terminal reason được lấy từ database. AC49 có verdict exclusion trên hai lý do không dispute, cộng control CONFLICT và giữ chính sách key. Review độc lập chưa được xác nhận.
+
+Gói ngoài repo `Shop_TNS_Task_1.5.4D_Final_Patch_Review.zip` chứa correction diff và complete diff. Hai ZIP đã duyệt trước vẫn giữ nguyên. Correction sửa 15 tệp, thêm migration 020. Toàn bộ Task D sửa 16 tệp, thêm 4 tệp. Các thay đổi được giữ trong working tree, index sạch. Xem thiết kế Task D để biết giới hạn trusted fixture và quá trình commit.

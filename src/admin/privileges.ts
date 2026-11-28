@@ -8,6 +8,11 @@ const protectedTables: TablePolicy = {
   commerce_orders: {},
   commerce_order_events: {},
   commerce_expiration_retries: {},
+  commerce_payment_facts: {},
+  commerce_payment_events: {},
+  commerce_fulfillments: {},
+  commerce_delivery_keys: {},
+  commerce_fulfillment_retries: {},
 
   source_provider_policies: {},
   source_adapter_policies: {},
@@ -77,6 +82,23 @@ const functions = [
   ['public.commerce_cancel_fixture(uuid,uuid,uuid)',null,true],
   ['public.commerce_expose_fixture(uuid,uuid,uuid,uuid,text[])',null,true],
   ['public.commerce_reconcile_fixture(uuid,uuid,uuid)',null,true],
+  ['public.commerce_assert_fulfillment()',null,true],
+  ['public.commerce_guard_delivery_key()',null,true],
+  ['public.commerce_payment_result(public.commerce_payment_facts)',null,false],
+  ['public.commerce_verify_payment_fixture(uuid,uuid,uuid,uuid,text,text,text,text,bigint,text,timestamptz,text)',null,true],
+  ['public.commerce_fulfillment_result(public.commerce_fulfillments,boolean)',null,false],
+  ['public.commerce_fulfill_fixture(uuid,uuid,text,text[])',null,true],
+  ['public.commerce_fulfillment_status_fixture(uuid)',null,true],
+  ['public.commerce_lease_fulfillment_fixture(integer,uuid)',null,true],
+  ['public.commerce_note_fulfillment_failure_fixture(uuid,uuid)',null,true],
+  ['public.commerce_assert_fulfillment_deadline()',null,true],
+  ['public.commerce_classify_elapsed_fixture(uuid,uuid)',null,true],
+  ['public.commerce_guard_delivery_history()',null,false],
+  ['public.commerce_reissue_key_fixture(uuid,uuid,integer,uuid,uuid,text)',null,true],
+  ['public.commerce_delivery_fixture(uuid,uuid,uuid,integer,boolean)',null,true],
+  ['public.commerce_fulfillment_read(text,uuid,integer,integer)','admin',true],
+  ['public.commerce_paid_interval_eligible(text,text,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz)',null,false],
+  ['public.commerce_candidates_fixture(uuid,uuid,text)',null,true],
   ['public.source_guard_allowance_identity()',null,false],
   ['public.source_guard_profile_shape()',null,false],
   ['public.source_track_credentials()',null,false],
@@ -148,11 +170,11 @@ export async function validateGatewayPrivileges(pool: Queryable) {
 }
 
 async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy) {
-  const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql'];
+  const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql','019_dedicated_allocation_fulfillment.sql','020_fulfillment_safety.sql'];
   const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) THEN checksum END AS checksum FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
       '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[])`,[sourceMigrations]);
-  if (migrations.rowCount!==8) throw new Error('Application privilege validation requires migrations 011, 012, 013, 014, 015, 016, 017 and 018');
+  if (migrations.rowCount!==10) throw new Error('Application privilege validation requires migrations 011, 012, 013, 014, 015, 016, 017, 018, 019 and 020');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
     if (migrations.rows.find(row=>row.version===file)?.checksum!==createHash('sha256').update(bytes).digest('hex'))
@@ -224,6 +246,16 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
       ('public.checkout_policies','checkout_policy_immutable','public.catalog_forbid_history_change()'),
       ('public.commerce_orders','commerce_order_guard','public.commerce_order_guard()'),
       ('public.commerce_order_events','commerce_event_immutable','public.catalog_forbid_history_change()'),
+      ('public.commerce_payment_facts','commerce_payment_facts_immutable','public.catalog_forbid_history_change()'),
+      ('public.commerce_payment_events','commerce_payment_events_immutable','public.catalog_forbid_history_change()'),
+      ('public.commerce_fulfillments','commerce_fulfillments_immutable','public.catalog_forbid_history_change()'),
+      ('public.commerce_orders','commerce_order_fulfillment','public.commerce_assert_fulfillment()'),
+      ('public.commerce_fulfillments','commerce_receipt_fulfillment','public.commerce_assert_fulfillment()'),
+      ('public.commerce_fulfillments','commerce_fulfillment_deadline','public.commerce_assert_fulfillment_deadline()'),
+      ('public.entitlements','commerce_entitlement_fulfillment','public.commerce_assert_fulfillment()'),
+      ('public.commerce_delivery_keys','commerce_generation_fulfillment','public.commerce_assert_fulfillment()'),
+      ('public.api_keys','commerce_delivery_key_scope','public.commerce_guard_delivery_key()'),
+      ('public.commerce_delivery_keys','commerce_delivery_history','public.commerce_guard_delivery_history()'),
       ('public.sources','source_track_credentials','public.source_track_credentials()'),
       ('public.sources','source_credential_lock','public.source_readiness_lock()'),
       ('public.source_provider_policies','source_provider_policy_lock','public.source_readiness_lock()'),

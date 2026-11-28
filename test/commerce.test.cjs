@@ -2078,4 +2078,703 @@ test('Task C inventory, reservation and expiration on real restricted PostgreSQL
     }
   });
 
+  await owner.query(`GRANT EXECUTE ON FUNCTION
+      public.subscription_record_fixture(uuid,uuid,uuid,uuid,text,text,integer,integer,text,bigint,bigint,bigint),
+      public.subscription_finalize_fixture(uuid,uuid,uuid),public.subscription_models_fixture(uuid,uuid,text[]),
+      public.subscription_recovery_candidates_fixture(integer),public.subscription_recover_fixture(uuid),
+      public.subscription_retry_fixture(uuid) TO commerce_fixture`);
+
+  await t.test('Task F isolated HTTP records dedicated JSON and SSE Usage and recovers metadata',async()=>{
+    const {createFixtureGateway}=await import('../dist/gateway/fixture-application.js');
+    const {SubscriptionRecovery}=await import('../dist/usage/subscription-recovery.js');
+    const {SubscriptionMonitoring}=await import('../dist/usage/subscription-monitoring.js');
+    const cat=await catalog('F_USAGE',[300]),[plan]=cat.plans;
+    const secondary=await catalog('F_OTHER',[300]);
+    const alternative=await catalog('F_ALT',[300]);
+    const firstCustomer=await addCustomer(),secondCustomer=await addCustomer();
+    const entries=[];
+    for(let i=0;i<5;i++){
+      const who=i===3?secondCustomer:firstCustomer;
+      const selected=i===3?secondary:i===4?alternative:cat;
+      await source(selected,'usage-unit-'+i);
+      const order=await reserve(selected.plans[0],'f-usage-'+i,who);
+      let raw;
+      const {fulfillment:f}=await fulfillment.accept(await authorize(order),
+        {customerId:who,receive:async(_meta,key)=>{raw=key;return true;}});
+      assert.ok(raw);
+      entries.push({who,order,f,raw});
+    }
+    const before=await snapshot([...new Set([...historicalMoney.filter(table=>table!=='api_requests'),
+      'commerce_fulfillments','source_assignments','commerce_orders'])]);
+    const seen=[];
+    let holdResponse;
+    mockExecution=async(req,res)=>{
+      let bytes='';
+      for await(const chunk of req) bytes+=chunk;
+      const body=JSON.parse(bytes);
+      seen.push(entries.find(item=>req.headers.authorization==='Bearer synthetic-commerce-'+item.order.sourceId)?.order.sourceId);
+      assert.equal(body.model,'commerce-upstream');
+      if(body.input==='transport-fault'){res.destroy();return;}
+      if(body.input==='withhold') await holdResponse;
+      const status=['failed','incomplete'].includes(body.input)?body.input:'completed';
+      const result={object:'response',id:'resp_synthetic',status,model:body.model,output:[]};
+      if(body.input!=='missing') result.usage=body.input==='zero'?
+        {input_tokens:0,output_tokens:0,total_tokens:0}:{input_tokens:1200,output_tokens:350,total_tokens:1550};
+      if(body.input==='boundary') result.usage={input_tokens:Number.MAX_SAFE_INTEGER,output_tokens:Number.MAX_SAFE_INTEGER};
+      if(body.input==='invalid') result.usage.total_tokens=1551;
+      if(!body.stream){res.end(JSON.stringify(result));return;}
+      const terminal=()=>res.write('data: '+JSON.stringify({type:'response.completed',response:result})+'\n\n');
+      res.writeHead(200,{'content-type':'text/event-stream'});
+      res.write('data: '+JSON.stringify({type:'response.output_text.delta',delta:'Fixture output'})+'\n\n');
+      await new Promise(resolve=>setTimeout(resolve,30));
+      terminal();
+      if(body.input==='conflicting'){
+        result.usage={input_tokens:1,output_tokens:2,total_tokens:3};
+        terminal();
+      }
+      if(body.input==='duplicate') terminal();
+      res.end();
+    };
+    let expectedFailure=false,finalizationErrors=0;
+    const isolatedPool=new Proxy(fixture,{get(target,property){
+      if(property==='query') return async(sql,parameters)=>{
+        try {return await target.query(sql,parameters);}
+        catch(error){
+          if(expectedFailure&&sql.includes('subscription_finalize_fixture')) finalizationErrors++;
+          throw error;
+        }
+      };
+      const value=Reflect.get(target,property);
+      return typeof value==='function'?value.bind(target):value;
+    }});
+    const isolated=await createFixtureGateway(isolatedPool,{pollMs:60000});
+    const recovery=new SubscriptionRecovery(fixture,60000,100);
+    const model='f_usage-model';
+    const key=entries[0].raw;
+    const get=async(id)=>value('SELECT to_jsonb(u) AS result FROM subscription_execution_usage u WHERE request_id=$1',[id]);
+    const until=async(predicate)=>{
+      for(let i=0;i<250;i++){
+        const state=await predicate();
+        if(state) return state;
+        await new Promise(resolve=>setTimeout(resolve,20));
+      }
+      assert.fail('Execution metadata did not reach the expected state');
+    };
+    try {
+      await isolated.listen(0,'127.0.0.1');
+      const instance=await isolated.getUrl();
+      const request=(path,raw,body)=>fetch(instance+path,{method:body?'POST':'GET',
+        headers:{...(raw?{Authorization:'Bearer '+raw}:{}),'Content-Type':'application/json'},
+        body:body?JSON.stringify(body):undefined});
+      const response=async(entry,input,stream=false)=>{
+        const r=await request('/v1/responses',entry.raw,{model:entry.who===firstCustomer?model:'f_other-model',input,stream});
+        assert.equal(r.status,200);
+        const requestId=r.headers.get('x-request-id');
+        assert.ok(requestId);
+        if(stream){
+          const reader=r.body.getReader();
+          const first=await reader.read();
+          assert.match(Buffer.from(first.value).toString(),/response.output_text.delta/);
+          while(!(await reader.read()).done) {}
+        }else assert.equal((await r.json()).model,entry.who===firstCustomer?model:'f_other-model');
+        return requestId;
+      };
+      assert.equal((await request('/v1/models')).status,401);
+      assert.equal((await request('/v1/responses',key,{model:[],input:'fixture'})).status,400);
+      const discover=async(raw)=>(await (await request('/v1/models',raw)).json()).data.map(m=>m.id);
+      assert.deepEqual(await discover(key),[model]);
+      assert.deepEqual(await discover(entries[3].raw),['f_other-model']);
+      const universal=await issuer.create(owner,firstCustomer);
+      await admin.query("UPDATE api_keys SET preferred_entitlement_id=$1,auto_switch=false WHERE id=$2",
+        [entries[0].f.entitlementId,universal.id]);
+      assert.deepEqual(await discover(universal.raw),[model]);
+      await admin.query('UPDATE api_keys SET auto_switch=true WHERE id=$1',[universal.id]);
+      assert.deepEqual(await discover(universal.raw),['f_alt-model',model]);
+      assert.equal(seen.length,0);
+      const ids=[];
+      for(const [i,sample,stream,quality,tokens] of [
+        [0,'valid',false,'valid',[1200,350,1550]],[1,'missing',true,'missing',[null,null,null]],
+        [2,'zero',false,'valid',[0,0,0]],[0,'conflicting',true,'conflicting',[null,null,null]],
+        [0,'invalid',false,'invalid',[null,null,null]],[0,'duplicate',true,'valid',[1200,350,1550]],
+        [0,'failed',false,'valid',[1200,350,1550]],[0,'incomplete',false,'valid',[1200,350,1550]],
+        [3,'valid',false,'valid',[1200,350,1550]],
+      ]){
+        const id=await response(entries[i],sample,stream);
+        ids.push(id);
+        const u=await until(async()=>{const row=await get(id);return row?.persistence_state==='finalized'&&row;});
+        assert.equal(u.status,['failed','incomplete'].includes(sample)?sample:'completed');
+        assert.equal(u.allocation_id,entries[i].f.allocationId);
+        assert.equal(u.source_id,entries[i].order.sourceId);
+        assert.equal(seen.at(-1),u.source_id);
+        assert.equal(u.usage_state,quality);
+        assert.deepEqual([u.input_tokens,u.output_tokens,u.total_tokens],tokens);
+      }
+      const customerUsage=(await (await request('/api/usage?limit=50',key)).json()).data;
+      assert.ok(ids.slice(0,-1).every(id=>customerUsage.some(row=>row.id===id)));
+      assert.ok(!customerUsage.some(row=>row.id===ids.at(-1)));
+      const row=customerUsage.find(row=>row.id===ids[0]);
+      assert.deepEqual([row.subscription_id,row.charged_units,row.billing_pending,row.total_tokens],
+        [entries[0].f.entitlementId,null,false,'1550']);
+      assert.doesNotMatch(JSON.stringify(row),/execution_id|process_id|digest|credential/);
+      const adminUsage=await http('GET','/admin/usage?model='+model);
+      assert.ok(adminUsage.data.some(row=>row.id===ids[0]&&row.source_id===entries[0].order.sourceId));
+      const boundary=await response(entries[0],'boundary');
+      await until(async()=> (await get(boundary))?.persistence_state==='finalized');
+      const boundaryAdmin=await http('GET','/admin/executions?limit=1');
+      assert.equal(boundaryAdmin.data[0].request_id,boundary);
+      assert.equal(boundaryAdmin.data[0].total_tokens,'18014398509481982');
+      const fault=await request('/v1/responses',key,{model,input:'transport-fault'});
+      assert.equal(fault.status,502);
+      const faultId=fault.headers.get('x-request-id');
+      await fault.arrayBuffer();
+      await until(async()=> (await get(faultId))?.persistence_state==='finalized');
+      const faultOutcome=await get(faultId);
+      assert.deepEqual([faultOutcome.status,faultOutcome.http_status,faultOutcome.usage_state],['failed',null,'incomplete']);
+      assert.deepEqual(await snapshot(Object.keys(before)),before);
+      assert.equal((await stock(plan)).stockQuantity,0);
+
+      await owner.query(`CREATE FUNCTION public.fixture_fail_execution_update() RETURNS trigger LANGUAGE plpgsql AS
+        $$BEGIN IF NEW.status<>'started' THEN RAISE EXCEPTION 'Fixture metadata fault'; END IF; RETURN NEW; END$$;
+        CREATE TRIGGER fixture_fail_execution_update BEFORE UPDATE ON public.api_requests
+          FOR EACH ROW EXECUTE FUNCTION public.fixture_fail_execution_update()`);
+      let pending;
+      expectedFailure=true;
+      try {
+        pending=await response(entries[0],'valid');
+        await until(()=>finalizationErrors===2);
+        assert.equal((await get(pending)).persistence_state,'recorded');
+        assert.equal((await get(pending)).status,'started');
+      } finally {
+        expectedFailure=false;
+        await owner.query('DROP TRIGGER fixture_fail_execution_update ON public.api_requests; DROP FUNCTION public.fixture_fail_execution_update()');
+      }
+      const postCount=posts;
+      const replayed=await Promise.all([recovery.runOnce(),new SubscriptionRecovery(fixture,60000,100).runOnce()]);
+      assert.ok(replayed.reduce((a,b)=>a+b)>=1);
+      assert.equal(posts,postCount);
+      const finalized=await get(pending);
+      assert.equal(finalized.status,'completed');
+      assert.equal(finalized.total_tokens,1550);
+      const existing=await bound({requestId:pending});
+      const observer=new SubscriptionMonitoring(fixture);
+      const evidence=(await owner.query('SELECT * FROM subscription_execution_outcomes WHERE request_id=$1',[pending])).rows[0];
+      const observation={requestId:pending,executionId:existing.execution_id,status:evidence.status,reason:evidence.reason,
+        durationMs:evidence.duration_ms,httpStatus:evidence.http_status,
+        usage:{state:evidence.usage_state,inputTokens:evidence.input_tokens,outputTokens:evidence.output_tokens,totalTokens:evidence.total_tokens}};
+      const authority={processId:existing.process_id,dispatchId:existing.dispatch_id,upstreamHttpStatus:evidence.http_status};
+      await observer.record(observation,authority);
+      let lostAcknowledgement=false;
+      const ambiguous=new SubscriptionMonitoring({query:async(sql,params)=>{
+        const result=await fixture.query(sql,params);
+        if(sql.includes('subscription_finalize_fixture')&&!lostAcknowledgement){
+          lostAcknowledgement=true;
+          throw Error('Synthetic lost database acknowledgement');
+        }
+        return result;
+      }});
+      await ambiguous.record(observation,authority);
+      assert.equal(lostAcknowledgement,true);
+      await assert.rejects(observer.record({...observation,durationMs:observation.durationMs+1},authority),/Conflicting outcome/);
+      assert.deepEqual(await get(pending),finalized);
+      assert.equal(posts,postCount);
+      trace({evidence:'subscription-monitoring-http',sources:entries.slice(0,3).map(x=>x.order.sourceId),isolatedUsage:true,
+        outcomes:ids.length,recovered:pending,additionalRecoveryPosts:posts-postCount,financialStateUnchanged:true});
+
+      const {fork}=require('node:child_process');
+      const {once}=require('node:events');
+      const stages=['admission','dispatch','outcome'];
+      const interrupted=[];
+      const interruptionPosts=posts;
+      for(const stage of stages){
+        const child=fork(require.resolve('./subscription-interruption-child.cjs'),{stdio:['ignore','ignore','ignore','ipc']});
+        const exited=once(child,'exit');
+        try {
+          child.send({url:url('commerce_fixture'),identity:{clientId:firstCustomer,apiKeyId:entries[0].f.keyId},
+            model,endpoint,stage});
+          const [event]=await Promise.race([once(child,'message',{signal:AbortSignal.timeout(10000)}),exited]);
+          assert.ok(event?.requestId,'Child must confirm committed '+stage);
+          interrupted.push(event.requestId);
+        }finally{
+          child.kill('SIGKILL');
+          await exited;
+        }
+      }
+      await owner.query(`SELECT pg_sleep(greatest(0,extract(epoch FROM max(deadline)-clock_timestamp())))
+        FROM subscription_executions WHERE request_id=ANY($1)`,[interrupted]);
+      const restarted=new SubscriptionRecovery(fixture,60000,25);
+      assert.ok(await restarted.runOnce()>=3);
+      const reasons=await Promise.all(interrupted.map(async id=>(await get(id)).outcome_reason));
+      assert.deepEqual(reasons,['DEADLINE_EXCEEDED_BEFORE_DISPATCH','EXECUTION_OUTCOME_UNKNOWN','TERMINAL_COMPLETED']);
+      assert.equal(posts,interruptionPosts+1);
+      trace({evidence:'subscription-monitoring-process-interruption',stages,reasons,posts:posts-interruptionPosts});
+
+      const candidates=[];
+      for(let i=0;i<5;i++){
+        const rid=randomUUID();
+        assert.ok(await value(admissionSql,[rid,randomUUID(),randomUUID(),firstCustomer,entries[0].f.keyId,
+          model,digest,false,10,endpoints,false],fixture));
+        candidates.push(rid);
+      }
+      await owner.query(`CREATE FUNCTION public.fixture_fail_one_execution() RETURNS trigger LANGUAGE plpgsql AS
+        $$BEGIN IF NEW.id='${candidates[0]}' THEN RAISE EXCEPTION 'Fixture execution fault'; END IF; RETURN NEW; END$$;
+        CREATE TRIGGER fixture_fail_one_execution BEFORE UPDATE ON public.api_requests
+          FOR EACH ROW EXECUTE FUNCTION public.fixture_fail_one_execution()`);
+      const batchOne=new SubscriptionRecovery(fixture,60000,1);
+      const recoveryPosts=posts;
+      try {
+        await until(async()=>{
+          await batchOne.runOnce();
+          return (await get(candidates[0])).recovery_failures===1;
+        });
+        const firstRetry=await get(candidates[0]);
+        const replacement=new SubscriptionRecovery(fixture,60000,1);
+        await until(async()=>{
+          await replacement.runOnce();
+          return (await Promise.all(candidates.slice(1).map(get))).every(row=>row.status==='timeout');
+        });
+        assert.equal((await get(candidates[0])).retry_at,firstRetry.retry_at);
+        assert.equal((await get(candidates[0])).status,'started');
+        trace({evidence:'subscription-monitoring-retry',batch:1,healthy:4,retryAt:firstRetry.retry_at});
+      } finally {
+        await owner.query('DROP TRIGGER fixture_fail_one_execution ON public.api_requests; DROP FUNCTION public.fixture_fail_one_execution()');
+      }
+      await owner.query('UPDATE subscription_execution_retries SET retry_at=clock_timestamp() WHERE request_id=$1',[candidates[0]]);
+      await until(async()=>{
+        await batchOne.runOnce();
+        return (await get(candidates[0])).status==='timeout';
+      });
+      assert.equal((await get(candidates[0])).recovery_failures,null);
+      assert.equal(await value('SELECT public.subscription_recover_fixture($1) AS result',[candidates[0]],fixture),false);
+      assert.equal(posts,recoveryPosts);
+
+      const racingIds=[randomUUID(),randomUUID(),randomUUID()];
+      assert.ok(await value(admissionSql,[...racingIds,firstCustomer,entries[0].f.keyId,
+        model,digest,false,2000,endpoints,false],fixture));
+      const dispatchConnection=await fixture.connect();
+      let dispatchId;
+      try {
+        await dispatchConnection.query('BEGIN');
+        const result=await dispatchConnection.query(dispatchSql,[...racingIds,digest,endpoints]);
+        dispatchId=result.rows[0]?.dispatch_id;
+        assert.ok(dispatchId);
+        await owner.query(`SELECT pg_sleep(greatest(0,extract(epoch FROM deadline-clock_timestamp())))
+          FROM subscription_executions WHERE request_id=$1`,[racingIds[0]]);
+        assert.equal(await value('SELECT public.subscription_recover_fixture($1) AS result',[racingIds[0]],fixture),false);
+        assert.equal((await get(racingIds[0])).status,'started');
+        await dispatchConnection.query('COMMIT');
+      }finally{
+        await dispatchConnection.query('ROLLBACK');
+        dispatchConnection.release();
+      }
+      assert.equal(await value('SELECT public.subscription_recover_fixture($1) AS result',[racingIds[0]],fixture),true);
+      const unknown=await get(racingIds[0]);
+      assert.equal(unknown.outcome_reason,'EXECUTION_OUTCOME_UNKNOWN');
+      assert.equal(unknown.intent_committed,true);
+      await assert.rejects(observer.record({requestId:racingIds[0],executionId:racingIds[1],status:'failed',
+        reason:'TRANSPORT_FAILED',httpStatus:null,durationMs:50,
+        usage:{state:'incomplete',inputTokens:null,outputTokens:null,totalTokens:null}},
+      {processId:racingIds[2],dispatchId,upstreamHttpStatus:null}),/not confirmed/);
+      const late=await get(racingIds[0]);
+      assert.equal(late.late_evidence,true);
+      assert.deepEqual({...late,late_evidence:false,observed_outcome:null},unknown);
+      assert.equal((await fixture.query(dispatchSql,[...racingIds,digest,endpoints])).rowCount,0);
+      assert.equal(posts,recoveryPosts);
+      trace({evidence:'subscription-monitoring-dispatch-race',skipLocked:true,lateOutcomeRetained:true,terminalStatus:late.status});
+
+      const realMonitoring=new SubscriptionMonitoring(fixture);
+      const short=new FixtureExecution(fixture,provider,policy,realMonitoring,500,1048576);
+      const identity={clientId:firstCustomer,apiKeyId:entries[0].f.keyId};
+      let release;
+      holdResponse=new Promise(resolve=>{release=resolve;});
+      try {
+        const timed=await short.admit(identity,{model,input:'withhold'});
+        const result=await short.forward(timed,new ExecutionSink());
+        assert.equal(result.monitoringDelivered,true);
+        const metadata=await get(timed.requestId);
+        assert.deepEqual([metadata.status,metadata.http_status,metadata.total_tokens],['timeout',null,null]);
+      }finally{release();}
+      const cancellable=new FixtureExecution(fixture,provider,policy,realMonitoring,10000,1048576);
+      const cancelled=await cancellable.admit(identity,{model,input:'valid'});
+      const beforeCancellation=posts;
+      await assert.rejects(cancellable.forward(cancelled,new ExecutionSink(),AbortSignal.abort()));
+      const closed=await get(cancelled.requestId);
+      assert.deepEqual([closed.status,closed.outcome_reason,closed.intent_committed],['cancelled','CANCELLED_BEFORE_DISPATCH',false]);
+      assert.equal(posts,beforeCancellation);
+
+      const disabled=entries[2];
+      holdResponse=new Promise(resolve=>{release=resolve;});
+      const alreadySent=seen.length;
+      const inFlight=response(disabled,'withhold');
+      inFlight.catch(()=>{});
+      try {
+        await until(()=>seen.length>alreadySent);
+        await admin.query('SELECT public.source_disable($1)',[disabled.order.sourceId]);
+        assert.deepEqual(await discover(disabled.raw),[]);
+      } finally {release();}
+      const completedAfterDisable=await inFlight;
+      const preserved=await until(async()=>{
+        const result=await get(completedAfterDisable);
+        return result?.persistence_state==='finalized'&&result;
+      });
+      assert.equal(preserved.status,'completed');
+      assert.equal(preserved.source_id,disabled.order.sourceId);
+    }finally{
+      mockExecution=null;
+      await isolated.close();
+    }
+  });
+  const recordSql='SELECT public.subscription_record_fixture($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) AS result';
+  const finalizeSql='SELECT public.subscription_finalize_fixture($1,$2,$3) AS result';
+  const recoverSql='SELECT public.subscription_recover_fixture($1) AS result';
+  const discoverSql='SELECT public.subscription_models_fixture($1,$2,$3) AS model';
+  const outcomeState=(id)=>value('SELECT to_jsonb(u) AS result FROM subscription_execution_usage u WHERE request_id=$1',[id]);
+  async function purchasePatch(code,who=undefined,cat=undefined,label=code) {
+    who??=await addCustomer();
+    cat??=await catalog(code,[120]);
+    await source(cat,label);
+    const order=await reserve(cat.plans[0],label,who);
+    let raw;
+    const result=await fulfillment.accept(await authorize(order),{customerId:who,receive:async(_meta,key)=>{raw=key;return true;}});
+    assert.equal(result.fulfillment.outcome,'FULFILLED');
+    return {who,cat,order,raw,f:result.fulfillment,model:code.toLowerCase()+'-model'};
+  }
+  async function patchAdmit(f,timeout=10000) {
+    const ids=[randomUUID(),randomUUID(),randomUUID()];
+    assert.ok(await value(admissionSql,[...ids,f.who,f.f.keyId,f.model,digest,false,timeout,endpoints,false],fixture));
+    return ids;
+  }
+  async function patchDispatch(ids) {
+    const r=await fixture.query(dispatchSql,[...ids,digest,endpoints]);
+    assert.equal(r.rowCount,1);
+    return r.rows[0].dispatch_id;
+  }
+  const patchRecord=(ids,intent,counts=['1200','350','1550'],state='valid')=>value(recordSql,
+    [...ids,intent,'completed','TERMINAL_COMPLETED',200,2500,state,...counts],fixture);
+  const elapsed=(id)=>owner.query(`SELECT pg_sleep(greatest(0,extract(epoch FROM deadline-clock_timestamp())))
+    FROM subscription_executions WHERE request_id=$1`,[id]);
+  const observationCount=(rid)=>value(`SELECT jsonb_build_array(
+    (SELECT count(*) FROM subscription_execution_outcomes WHERE request_id=$1),
+    (SELECT count(*) FROM subscription_execution_finalizations WHERE request_id=$1)) AS result`,[rid]);
+
+  await t.test('Final Patch F01 Admin reads expose unapplied, applied and late normalized outcomes',async()=>{
+    const f=await purchasePatch('FP_OUTCOME');
+    const initialPosts=posts;
+    const [awaiting,recorded,finalized,late,unknown,zero,missing]=await Promise.all([
+      patchAdmit(f),patchAdmit(f),patchAdmit(f),patchAdmit(f,2000),patchAdmit(f,2000),patchAdmit(f),patchAdmit(f),
+    ]);
+    const rawCounts=['9007199254740991','9007199254740991','18014398509481982'];
+    for(const [ids,counts,state] of [
+      [recorded,rawCounts,'valid'],[finalized,['1200','350','1550'],'valid'],
+      [zero,['0','0','0'],'valid'],[missing,[null,null,null],'missing'],
+    ]){
+      const did=await patchDispatch(ids);
+      assert.equal(await patchRecord(ids,did,counts,state),true);
+      if(ids!==recorded) assert.equal(await value(finalizeSql,ids,fixture),true);
+    }
+    const did=await patchDispatch(late);
+    await elapsed(late[0]);
+    await elapsed(unknown[0]);
+    for(const ids of [late,unknown]) assert.equal(await value(recoverSql,[ids[0]],fixture),true);
+    const prior=await outcomeState(late[0]);
+    assert.equal(prior.outcome_reason,'EXECUTION_OUTCOME_UNKNOWN');
+    assert.equal(await patchRecord(late,did),true);
+    assert.equal(await patchRecord(late,did),true);
+    await assert.rejects(patchRecord(late,did,['0','0','0']),{code:'23505'});
+    assert.equal(await value(finalizeSql,late,fixture),false);
+    assert.deepEqual(await observationCount(late[0]),[1,1]);
+    assert.deepEqual({...await outcomeState(late[0]),late_evidence:false,observed_outcome:null},prior);
+    const legacy=randomUUID();
+    await owner.query(`INSERT INTO api_requests(id,client_id,api_key_id,endpoint,requested_model,status)
+      VALUES($1,$2,$3,'/v1/responses',$4,'completed')`,[legacy,f.who,f.f.keyId,f.model]);
+    await http('GET','/admin/executions',undefined,401,null);
+    await http('GET','/admin/executions?limit=0',undefined,400);
+    const [executions,usage,customerUsage]=await Promise.all([
+      http('GET','/admin/executions?limit=100'),
+      http('GET','/admin/usage?customerId='+f.who),
+      http('GET','/admin/customers/'+f.who+'/usage'),
+    ]);
+    const expected=[
+      [awaiting,'started',null,null],
+      [recorded,'started',rawCounts,false],
+      [finalized,'completed',['1200','350','1550'],true],
+      [late,'incomplete',['1200','350','1550'],false],
+      [unknown,'timeout',null,null],
+      [zero,'completed',['0','0','0'],true],
+      [missing,'completed',[null,null,null],true],
+    ];
+    for(const [ids,status,counts,applied] of expected){
+      const rows=[executions,usage,customerUsage].map(page=>page.data.find(r=>(r.request_id??r.id)===ids[0]));
+      assert.ok(rows.every(Boolean));
+      assert.ok(rows.every(r=>r.status===status));
+      const observed=rows[0].observed_outcome;
+      assert.ok(rows.every(r=>JSON.stringify(r.observed_outcome)===JSON.stringify(observed)));
+      if(counts===null){assert.equal(observed,null);continue;}
+      assert.deepEqual([observed.input_tokens,observed.output_tokens,observed.total_tokens],counts);
+      assert.equal(observed.status,'completed');
+      assert.equal(observed.reason,'TERMINAL_COMPLETED');
+      assert.equal(observed.applied_to_request,applied);
+      assert.equal(observed.late,ids===late);
+      assert.equal(observed.evidence_version,1);
+      assert.equal(observed.http_status,200);
+      assert.equal(observed.duration_ms,2500);
+      assert.ok(Number.isFinite(Date.parse(observed.recorded_at)));
+      assert.doesNotMatch(JSON.stringify(observed),/credential|process_id|digest|upstream_model/);
+    }
+    assert.equal(usage.data.find(r=>r.id===legacy).observed_outcome,null);
+    assert.equal(customerUsage.data.find(r=>r.id===legacy).observed_outcome,null);
+    const customerPage=await http('GET','/api/usage?limit=100',undefined,200,f.raw);
+    assert.ok(customerPage.data.some(r=>r.id===late[0]&&r.status==='incomplete'&&r.total_tokens===null));
+    assert.ok(customerPage.data.every(r=>!Object.hasOwn(r,'observed_outcome')));
+    await assert.rejects(gateway.query('SELECT observed_outcome FROM subscription_execution_usage LIMIT 1'),{code:'42501'});
+    await assert.rejects(admin.query('SELECT * FROM subscription_execution_outcomes LIMIT 1'),{code:'42501'});
+    assert.equal(posts,initialPosts);
+    trace({evidence:'fp-f01-after',endpoints:3,observed:executions.data.find(r=>r.request_id===late[0]).observed_outcome,
+      finalized:prior.status,boundary:rawCounts,customerProjectionUnchanged:true,posts:posts-initialPosts});
+  });
+
+  await t.test('Final Patch F02-A two database-backed processing attempts perform one transport POST and one finalization',async()=>{
+    const {GatewayTransport}=await import('../dist/gateway/transport.js');
+    const {SubscriptionMonitoring}=await import('../dist/usage/subscription-monitoring.js');
+    const {SubscriptionRecovery}=await import('../dist/usage/subscription-recovery.js');
+    const f=await purchasePatch('FP_TRANSPORT');
+    const reference=await execution.admit({clientId:f.who,apiKeyId:f.f.keyId},{model:f.model,input:'fixture'});
+    assert.ok(reference);
+    const x=await bound(reference);
+    const initialPosts=posts;
+    let grants=0,attempts=0;
+    const transport=new GatewayTransport(provider,{claim:async ref=>{
+      attempts++;
+      const {rows:[envelope]}=await fixture.query(dispatchSql,
+        [ref.requestId,ref.executionId,x.process_id,x.body_digest,endpoints]);
+      if(!envelope) throw Error('Contested dispatch denied');
+      grants++;
+      return {...ref,deadline:envelope.deadline.getTime(),publicModel:envelope.public_model,
+        upstreamModel:envelope.upstream_model,source:envelope,
+        observation:{processId:x.process_id,dispatchId:envelope.dispatch_id}};
+    }},new SubscriptionMonitoring(fixture));
+    const barrier=await owner.connect(),pending=[];
+    try {
+      await barrier.query('BEGIN');
+      await barrier.query('SELECT pg_advisory_xact_lock(725190133)');
+      mockExecution=async(req,res)=>{
+        let body='';
+        for await(const chunk of req) body+=chunk;
+        assert.equal(JSON.parse(body).model,'commerce-upstream');
+        res.end(JSON.stringify({object:'response',id:'resp_synthetic',status:'completed',model:'commerce-upstream',output:[],
+          usage:{input_tokens:1200,output_tokens:350,total_tokens:1550}}));
+      };
+      let blocker=barrier.processID;
+      for(let i=0;i<2;i++){
+        const run=transport.forward(reference,{model:f.model,input:'fixture'},new ExecutionSink());
+        run.catch(()=>{});pending.push(run);
+        blocker=await waitBlocked('SELECT * FROM public.subscription_dispatch_fixture%',blocker);
+      }
+      await barrier.query('COMMIT');
+      const results=await Promise.allSettled(pending);
+      const winners=results.filter(r=>r.status==='fulfilled');
+      assert.equal(attempts,2);
+      assert.equal(winners.length,1);
+      assert.equal(winners[0].value.monitoringDelivered,true);
+      assert.match(results.find(r=>r.status==='rejected').reason.message,/Contested dispatch denied/);
+      assert.equal(grants,1);
+      assert.equal(posts,initialPosts+1);
+      assert.deepEqual(await observationCount(reference.requestId),[1,1]);
+      const resolved=await outcomeState(reference.requestId);
+      assert.equal(resolved.status,'completed');
+      assert.equal(resolved.observed_outcome.total_tokens,'1550');
+      const after=await bound(reference);
+      assert.deepEqual({...after,dispatch_id:null,dispatched_at:null},x);
+      await new SubscriptionRecovery(fixture,60000,100).runOnce();
+      assert.deepEqual(await outcomeState(reference.requestId),resolved);
+      assert.equal(posts,initialPosts+1);
+      trace({evidence:'fp-transport-race',attempts,committedGrants:grants,posts:1,outcomes:1,finalizations:1,recoveryPosts:0});
+    } finally {
+      await barrier.query('ROLLBACK');
+      barrier.release();
+      await Promise.allSettled(pending);
+      mockExecution=null;
+    }
+  });
+
+  for(const recoveryFirst of [false,true]) await t.test(
+    'Final Patch F02-B '+(recoveryFirst?'recovery wins and live finalize replays':'live finalize wins while Worker skips the row'),async()=>{
+    const {SubscriptionRecovery}=await import('../dist/usage/subscription-recovery.js');
+    const f=await purchasePatch(recoveryFirst?'FP_RECOVERY_FIRST':'FP_LIVE_FIRST');
+    const ids=await patchAdmit(f);
+    const did=await patchDispatch(ids);
+    assert.equal(await patchRecord(ids,did),true);
+    const tx=await fixture.connect();
+    let other;
+    try {
+      await tx.query('BEGIN');
+      const winner=await value(recoveryFirst?recoverSql:finalizeSql,recoveryFirst?[ids[0]]:ids,tx);
+      assert.equal(winner,true);
+      const stamp=await value('SELECT completed_at::text AS result FROM api_requests WHERE id=$1',[ids[0]],owner);
+      assert.equal(stamp,null);
+      assert.equal((await outcomeState(ids[0])).status,'started');
+      if(recoveryFirst){
+        other=value(finalizeSql,ids,fixture);
+        other.catch(()=>{});
+        await waitBlocked('SELECT public.subscription_finalize_fixture%',tx.processID,'transactionid');
+      }else{
+        const worker=new SubscriptionRecovery(fixture,60000,100);
+        await worker.runOnce();
+        assert.equal(await value(recoverSql,[ids[0]],fixture),false);
+        assert.equal((await outcomeState(ids[0])).status,'started');
+      }
+      await tx.query('COMMIT');
+      const applied=await outcomeState(ids[0]);
+      if(other) assert.equal(await other,true);
+      assert.ok(applied.completed_at);
+      assert.equal(applied.observed_outcome.total_tokens,'1550');
+      assert.equal(applied.observed_outcome.applied_to_request,true);
+      assert.equal(await value(finalizeSql,ids,fixture),true);
+      assert.equal(await value(recoverSql,[ids[0]],fixture),false);
+      assert.deepEqual(await observationCount(ids[0]),[1,1]);
+      assert.deepEqual(await outcomeState(ids[0]),applied);
+      trace({evidence:'fp-finalization-race',winner:recoveryFirst?'recovery':'live',timestamp:applied.completed_at,
+        skipLocked:!recoveryFirst,transactionWait:recoveryFirst,total:applied.observed_outcome.total_tokens});
+    } finally {
+      await tx.query('ROLLBACK');
+      tx.release();
+      if(other) await Promise.allSettled([other]);
+    }
+  });
+
+  await t.test('Final Patch F02-C recovery closure and durable pre-dispatch evidence each fence application dispatch',async()=>{
+    const {FixtureExecution}=await import('../dist/gateway/fixture-execution.js');
+    const {SubscriptionMonitoring}=await import('../dist/usage/subscription-monitoring.js');
+    const f=await purchasePatch('FP_CLOSE_FIRST');
+    const initialPosts=posts;
+    for(const preEvidence of [false,true]){
+      const handler=new FixtureExecution(fixture,provider,policy,new SubscriptionMonitoring(fixture),preEvidence?10000:300,1048576);
+      const ref=await handler.admit({clientId:f.who,apiKeyId:f.f.keyId},{model:f.model,input:'fixture'});
+      assert.ok(ref);
+      const attribution=await bound(ref);
+      if(preEvidence){
+        assert.equal(await value(recordSql,[ref.requestId,ref.executionId,attribution.process_id,null,
+          'cancelled','CANCELLED_BEFORE_DISPATCH',null,null,'incomplete',null,null,null],fixture),true);
+        assert.equal((await outcomeState(ref.requestId)).status,'started');
+        await assert.rejects(handler.forward(ref,new ExecutionSink()),/Dispatch unavailable/);
+        assert.equal(await value(recoverSql,[ref.requestId],fixture),true);
+      }else{
+        await elapsed(ref.requestId);
+        assert.equal(await value(recoverSql,[ref.requestId],fixture),true);
+        const before=await outcomeState(ref.requestId);
+        await assert.rejects(handler.forward(ref,new ExecutionSink()),/Dispatch unavailable/);
+        assert.deepEqual({...await outcomeState(ref.requestId),observed_outcome:null,late_evidence:false},before);
+      }
+      const row=await outcomeState(ref.requestId);
+      assert.equal(row.outcome_reason,preEvidence?'CANCELLED_BEFORE_DISPATCH':'DEADLINE_EXCEEDED_BEFORE_DISPATCH');
+      assert.equal(row.intent_committed,false);
+      assert.deepEqual(await bound(ref),attribution);
+      assert.deepEqual(await observationCount(ref.requestId),[1,1]);
+      assert.equal(await value(recoverSql,[ref.requestId],fixture),false);
+    }
+    assert.equal(posts,initialPosts);
+    trace({evidence:'fp-closure-first',deadlineClosureFenced:true,durablePreDispatchFenced:true,posts:0});
+  });
+
+  const discovery=(who,key)=>fixture.query(discoverSql,[who,key,endpoints]).then(r=>r.rows.map(x=>x.model));
+  const discoveryFacts=['api_requests','subscription_executions','subscription_execution_outcomes',
+    'subscription_execution_finalizations','commerce_orders','commerce_payment_facts','commerce_payment_events',
+    'commerce_fulfillments','source_assignments','source_allowance_units','credit_ledger','request_billing'];
+  await t.test('Final Patch F02-D discovery sees a committed fulfillment after waiting on the commerce lock',async()=>{
+    const who=await addCustomer(),universal=await issuer.create(owner,who);
+    const cat=await catalog('FP_DISCOVER_ACTIVATE',[120]),[plan]=cat.plans;
+    await source(cat,'fp-discover-activate');
+    const o=await reserve(plan,'fp-discover-activate',who);
+    const pay=await verify(await authorize(o));
+    assert.deepEqual(await discovery(who,universal.id),[]);
+    const before=await snapshot(['api_requests','subscription_executions','credit_ledger','request_billing']);
+    const initialPosts=posts;
+    const tx=await fixture.connect();
+    let pending;
+    try {
+      await tx.query('BEGIN');
+      await tx.query('SELECT pg_advisory_xact_lock(725190133)');
+      pending=discovery(who,universal.id);
+      pending.catch(()=>{});
+      const pid=await waitBlocked('SELECT public.subscription_models_fixture%',tx.processID);
+      const start=await value('SELECT query_start::text AS result FROM pg_stat_activity WHERE pid=$1',[pid]);
+      const paid=await finish(pay.paymentId,tx);
+      assert.equal(paid.outcome,'FULFILLED');
+      assert.equal(await value('SELECT $1::timestamptz < $2::timestamptz AS result',[start,paid.fulfilledAt]),true);
+      await tx.query('COMMIT');
+      assert.deepEqual(await pending,['fp_discover_activate-model']);
+      const committed=await snapshot(discoveryFacts);
+      assert.deepEqual(await discovery(who,universal.id),['fp_discover_activate-model']);
+      assert.deepEqual(await snapshot(discoveryFacts),committed);
+      assert.deepEqual(await snapshot(Object.keys(before)),before);
+      assert.equal(posts,initialPosts);
+      trace({evidence:'fp-discovery-activation',statementStarted:start,fulfilledAt:paid.fulfilledAt,models:1,posts:0});
+    } finally {
+      await tx.query('ROLLBACK');tx.release();
+      if(pending) await Promise.allSettled([pending]);
+    }
+  });
+
+  for(const rowWait of [false,true]) await t.test(
+    'Final Patch F02-D discovery excludes an expired interval after '+(rowWait?'waiting on a Source row':'waiting on commerce'),async()=>{
+    const name=rowWait?'FP_DISCOVER_ROW':'FP_DISCOVER_EXPIRY';
+    const who=await addCustomer(),universal=await issuer.create(owner,who);
+    const healthy=await purchasePatch('FP_DISCOVER_HEALTH_'+(rowWait?'ROW':'COMMERCE'),who);
+    const cat=await catalog(name,[120]),[plan]=cat.plans;
+    await source(cat,name);
+    const o=await reserve(plan,name,who);
+    await cancel(o);
+    const aging=await verify(await historicalAttempt(o,name+'-aged',114));
+    const paid=await finish(aging.paymentId);
+    assert.equal(paid.outcome,'FULFILLED');
+    const model=name.toLowerCase()+'-model';
+    assert.deepEqual(await discovery(who,paid.keyId),[model]);
+    const before=await snapshot(discoveryFacts),initialPosts=posts;
+    const tx=await owner.connect();
+    let pending;
+    try {
+      await tx.query('BEGIN');
+      if(rowWait) await tx.query('SELECT id FROM sources WHERE id=$1 FOR UPDATE',[o.sourceId]);
+      else await tx.query('SELECT pg_advisory_xact_lock(725190133)');
+      pending=discovery(who,universal.id);
+      pending.catch(()=>{});
+      const pid=await waitBlocked('SELECT public.subscription_models_fixture%',tx.processID,rowWait?'transactionid':'advisory');
+      const expiry=await value('SELECT expires_at::text AS result FROM entitlements WHERE id=$1',[paid.entitlementId],tx);
+      const started=await value('SELECT query_start::text AS result FROM pg_stat_activity WHERE pid=$1',[pid]);
+      assert.equal(await value('SELECT $1::timestamptz < $2::timestamptz AS result',[started,expiry]),true);
+      await tx.query('SELECT pg_sleep(greatest(0,extract(epoch FROM $1::timestamptz-clock_timestamp())))',[expiry]);
+      await tx.query('COMMIT');
+      assert.deepEqual(await pending,[healthy.model]);
+      assert.deepEqual(await snapshot(discoveryFacts),before);
+      assert.equal(posts,initialPosts);
+      trace({evidence:'fp-discovery-expiry',rowWait,started,expiry,result:[healthy.model],posts:0});
+    } finally {
+      await tx.query('ROLLBACK');tx.release();
+      if(pending) await Promise.allSettled([pending]);
+    }
+  });
+
+  await t.test('Final Patch F02-D discovery sees committed Source disable and keeps scoped distinct public models',async()=>{
+    const who=await addCustomer(),universal=await issuer.create(owner,who),locked=await issuer.create(owner,who);
+    const gone=await purchasePatch('FP_DISCOVER_GONE',who);
+    const keep=await purchasePatch('FP_DISCOVER_KEEP',who);
+    const overlapping=await purchasePatch('FP_DISCOVER_KEEP',who,keep.cat,'fp-discover-overlap');
+    await admin.query('UPDATE api_keys SET preferred_entitlement_id=$1,auto_switch=false WHERE id=$2',[gone.f.entitlementId,locked.id]);
+    const combined=[gone.model,keep.model].sort();
+    assert.deepEqual(await discovery(who,universal.id),combined);
+    assert.deepEqual(await discovery(who,locked.id),[gone.model]);
+    assert.deepEqual(await discovery(who,overlapping.f.keyId),[keep.model]);
+    const before=await snapshot(discoveryFacts),initialPosts=posts;
+    const [changed,listed]=await race([
+      ['SELECT public.source_disable%',()=>admin.query('SELECT public.source_disable($1)',[gone.order.sourceId])],
+      ['SELECT public.subscription_models_fixture%',()=>discovery(who,universal.id)],
+    ]);
+    assert.equal(changed.rowCount,1);
+    assert.deepEqual(listed,[keep.model]);
+    assert.deepEqual(await discovery(who,locked.id),[]);
+    assert.deepEqual(await discovery(who,gone.f.keyId),[]);
+    assert.deepEqual(await discovery(who,keep.f.keyId),[keep.model]);
+    assert.deepEqual(await snapshot(discoveryFacts),before);
+    assert.equal(posts,initialPosts);
+    trace({evidence:'fp-discovery-disable',before:combined,after:listed,distinct:true,restrictedAndLocked:true,posts:0});
+  });
 });

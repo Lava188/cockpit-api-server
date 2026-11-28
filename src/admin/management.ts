@@ -159,8 +159,11 @@ export class AdminManagement {
     if(q.status!==undefined)f.add('r.status',v.enumeration(q.status,['started','completed','incomplete','failed','cancelled','timeout']));
     const {from,to}=v.range(q);if(from)f.add('r.created_at',from,'>=');if(to)f.add('r.created_at',to,'<=');
     return this.list(`SELECT r.id,r.client_id,c.name AS customer_name,r.api_key_id,k.label AS api_key_label,r.source_id,s.name AS source_name,s.provider AS source_provider,
-      b.entitlement_id,b.product_model_id,b.tariff_id,b.estimated_input_tokens,b.output_cap,b.reserved_units,b.actual_charge_units,b.charged_units,b.reason AS reconciliation_reason,r.billing_status,r.source_assignment_id,r.requested_model,r.endpoint,r.status,r.http_status,r.input_tokens,r.output_tokens,r.total_tokens,r.duration_ms,r.created_at,r.completed_at
-      FROM public.api_requests r LEFT JOIN public.request_billing b ON b.request_id=r.id JOIN public.clients c ON c.id=r.client_id JOIN public.api_keys k ON k.id=r.api_key_id LEFT JOIN public.sources s ON s.id=r.source_id`,f,q,'r');
+      b.entitlement_id,b.product_model_id,b.tariff_id,b.estimated_input_tokens,b.output_cap,b.reserved_units,b.actual_charge_units,b.charged_units,b.reason AS reconciliation_reason,r.billing_status,r.source_assignment_id,r.requested_model,r.endpoint,r.status,r.http_status,r.input_tokens,r.output_tokens,r.total_tokens,r.duration_ms,r.created_at,r.completed_at,
+      e.execution_id,e.entitlement_id AS subscription_id,e.allocation_id,e.plan_version_id,e.outcome_reason,e.usage_state,
+      e.persistence_state,e.intent_committed,e.late_evidence,e.recovery_failures,e.retry_at,e.observed_outcome
+      FROM public.api_requests r LEFT JOIN public.request_billing b ON b.request_id=r.id JOIN public.clients c ON c.id=r.client_id JOIN public.api_keys k ON k.id=r.api_key_id LEFT JOIN public.sources s ON s.id=r.source_id
+      LEFT JOIN public.subscription_execution_usage e ON e.request_id=r.id`,f,q,'r');
   }
   async audits(query:unknown) {
     const q=v.object(query,['action','adminId','targetType','targetId','from','to','limit','offset']);const f=new Filters();

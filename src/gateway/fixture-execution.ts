@@ -23,6 +23,7 @@ interface DispatchRow extends QueryResultRow, SelectedSource {
 class TransactionUnconfirmed extends Error {
   constructor() { super('Database transaction outcome unconfirmed'); }
 }
+class DispatchDenied extends Error {}
 
 /** Only the isolated harness constructs this component with explicitly granted fixture authority. */
 export class FixtureExecution {
@@ -70,23 +71,37 @@ export class FixtureExecution {
     const operation=this.operations.get(ref);
     if (!operation) throw new Error('Execution ownership unavailable');
     this.operations.delete(ref);
-    signal?.throwIfAborted();
-    const authority: DispatchAuthority={claim:reference=>this.claim(reference,operation.digest)};
-    const transport=new GatewayTransport(this.provider,authority,this.monitoring);
-    return transport.forward(ref,JSON.parse(operation.serialized),response,signal);
+    response.setHeader('X-Request-Id',ref.requestId);
+    try {
+      signal?.throwIfAborted();
+      const authority: DispatchAuthority={claim:reference=>this.claim(reference,operation.digest)};
+      const transport=new GatewayTransport(this.provider,authority,this.monitoring);
+      return await transport.forward(ref,JSON.parse(operation.serialized),response,signal);
+    } catch (error) {
+      // A lost COMMIT acknowledgement leaves the decision to PostgreSQL recovery.
+      if (error instanceof DispatchDenied || (signal?.aborted && !(error instanceof TransactionUnconfirmed))) {
+        const cancelled=signal?.aborted;
+        await this.monitoring.record({...ref,status:cancelled?'cancelled':'failed',
+          reason:cancelled?'CANCELLED_BEFORE_DISPATCH':'DISPATCH_DENIED',httpStatus:null,durationMs:null,
+          usage:{state:'incomplete',inputTokens:null,outputTokens:null,totalTokens:null}},
+        {processId:this.processId,dispatchId:null,upstreamHttpStatus:null}).catch(()=>{});
+      }
+      throw error;
+    }
   }
 
   private async claim(ref: Readonly<ExecutionReference>,digest: string): Promise<ClaimedDispatch> {
     const [envelope]=await this.committed<DispatchRow>(
       'SELECT * FROM public.subscription_dispatch_fixture($1,$2,$3,$4,$5)',
       [ref.requestId,ref.executionId,this.processId,digest,this.policy.approvedBaseUrls()]);
-    if (!envelope?.dispatch_id) throw new Error('Dispatch unavailable');
+    if (!envelope?.dispatch_id) throw new DispatchDenied('Dispatch unavailable');
     const deadline=envelope.deadline.getTime();
     if (!Number.isFinite(deadline) || Date.now()>=deadline || !/^http:\/\/127[.]0[.]0[.]1:\d{1,5}\/[A-Za-z0-9/_-]+$/.test(envelope.base_url)) {
       throw new Error('Dispatch unavailable');
     }
     // Only this positive COMMIT can pass the encrypted envelope to ProviderService.
-    return {...ref,deadline,source:{id:envelope.id,assignment_id:envelope.assignment_id,base_url:envelope.base_url,
+    return {...ref,deadline,observation:{processId:this.processId,dispatchId:envelope.dispatch_id},
+      source:{id:envelope.id,assignment_id:envelope.assignment_id,base_url:envelope.base_url,
       supported_models:envelope.supported_models,credential:envelope.credential,nonce:envelope.nonce,
       auth_tag:envelope.auth_tag,key_version:envelope.key_version},publicModel:envelope.public_model,upstreamModel:envelope.upstream_model};
   }

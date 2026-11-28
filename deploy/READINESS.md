@@ -1,6 +1,6 @@
 # Task 0.2.6.4 local preparation evidence
 
-> Hồ sơ triển khai lịch sử. Checkpoint cục bộ hiện hành dùng migration 022 và hai grants script đồng phiên bản. Trước đợt triển khai được phê duyệt riêng, dừng instance cũ, sao lưu dữ liệu, chạy migration bằng role owner, áp dụng grants, kiểm tra quyền và khởi động phiên bản tương ứng. Source Admin đọc được metadata commerce và execution. Admission, dispatch và credential handoff dùng riêng fixture cô lập. Gateway giữ 503 sau xác thực. [Hợp đồng Task 1.5.4E](../docs/task-1.5.4e-execution-admission-dispatch.md)
+> Hồ sơ triển khai lịch sử. Checkpoint cục bộ hiện hành dùng migration 024 và hai grants script đồng phiên bản. Trước đợt triển khai được phê duyệt riêng, dừng instance cũ, sao lưu dữ liệu, chạy migration bằng role owner, áp dụng grants, kiểm tra quyền và khởi động phiên bản tương ứng. Chỉ Admin đọc được projection outcome quan sát. Admission, dispatch, giám sát và worker recovery được gọi trong fixture cô lập. Gateway giữ 503 sau xác thực. [Hợp đồng Task 1.5.4F](../docs/task-1.5.4f-usage-persistence-gateway-integration.md)
 
 
 Date: 2026-11-16, Asia/Saigon. No remote commands, transfer, installation,

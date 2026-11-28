@@ -10,6 +10,7 @@ import type { ExecutionMonitoring, ExecutionOutcome, ExecutionStatus, Operationa
 
 export interface ExecutionReference { requestId:string; executionId:string; }
 export interface ClaimedDispatch extends ExecutionReference {
+  observation?: {processId: string; dispatchId: string};
   deadline: number; source: SelectedSource; publicModel: string; upstreamModel: string;
 }
 /** Task 1.5.4 must implement this using committed admission + a single-use DB claim.
@@ -42,6 +43,7 @@ export class GatewayTransport {
     const start=performance.now();
     const abort=new AbortController();
     let timedOut=false, status:ExecutionStatus='failed',httpStatus=502;
+    let upstreamHttpStatus:number|null=null;
     let reason:OperationalReason='TRANSPORT_FAILED',lifecycleComplete=false;
     const usage=new UsageObservation();
     const cancel=()=>abort.abort();
@@ -58,6 +60,7 @@ export class GatewayTransport {
       // One POST only. No retry/switch, regardless of upstream outcome or uncertainty.
       const upstream=await this.provider.request(dispatch.source,credential,abort.signal,
         {...body,model:dispatch.upstreamModel},dispatch.deadline);
+      upstreamHttpStatus=upstream.status;
       if(!upstream.ok) {
         try {const data=authoritativeJson(await readJson(upstream,abort.signal),false);usage.observe(data.usage);lifecycleComplete=true;}
         catch {abort.signal.throwIfAborted();await upstream.body?.cancel().catch(()=>{});}
@@ -117,7 +120,9 @@ export class GatewayTransport {
       durationMs:Math.max(0,Math.round(performance.now()-start)),reason,usage:usage.summary(lifecycleComplete)};
     // Monitoring failure cannot trigger a provider retry or a fake successful write.
     let monitoringDelivered=true;
-    try {await this.monitoring.record(outcome);} catch {monitoringDelivered=false;}
+    try {
+      await this.monitoring.record(outcome,dispatch.observation && {...dispatch.observation,upstreamHttpStatus});
+    } catch {monitoringDelivered=false;}
     return {outcome,monitoringDelivered};
   }
 }

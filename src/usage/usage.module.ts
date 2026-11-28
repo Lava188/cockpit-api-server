@@ -7,7 +7,14 @@ export type RequestStatus = 'completed' | 'incomplete' | 'failed' | 'cancelled' 
 export class UsageRepository {
   constructor(private readonly db: DatabaseService) {}
   async list(clientId: string, limit: number, offset: number) {
-    const result = await this.db.pool.query(`SELECT id,api_key_id,endpoint,requested_model,status,http_status,input_tokens,output_tokens,total_tokens,duration_ms,created_at,completed_at,billing_status, (SELECT charged_units::text FROM public.request_billing WHERE request_id=api_requests.id) AS charged_units, billing_status IN ('RESERVED','RECONCILIATION_REQUIRED') AS billing_pending FROM api_requests WHERE client_id=$1 ORDER BY created_at DESC,id DESC LIMIT $2 OFFSET $3`, [clientId, limit, offset]);
+    const result = await this.db.pool.query(`SELECT r.id,r.api_key_id,r.endpoint,r.requested_model,r.status,r.http_status,
+      r.input_tokens,r.output_tokens,r.total_tokens,r.duration_ms,r.created_at,r.completed_at,r.billing_status,
+      e.entitlement_id AS subscription_id,e.outcome_reason,e.usage_state,e.persistence_state,
+      (SELECT charged_units::text FROM public.request_billing WHERE request_id=r.id) AS charged_units,
+      r.billing_status IN ('RESERVED','RECONCILIATION_REQUIRED') AS billing_pending
+      FROM public.api_requests r LEFT JOIN public.subscription_execution_usage e
+        ON (e.request_id,e.customer_id)=(r.id,r.client_id)
+      WHERE r.client_id=$1 ORDER BY r.created_at DESC,r.id DESC LIMIT $2 OFFSET $3`, [clientId, limit, offset]);
     return { data: result.rows, limit, offset };
   }
 }

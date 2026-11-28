@@ -1,10 +1,16 @@
 import type { UsageSummary } from '../protocol/usage.js';
 export type ExecutionStatus = 'started' | 'completed' | 'failed' | 'incomplete' | 'cancelled' | 'timeout';
 export type OperationalReason = 'TERMINAL_COMPLETED' | 'UPSTREAM_FAILED' | 'UPSTREAM_INCOMPLETE' | 'STREAM_INCOMPLETE'
-  | 'CLIENT_CANCELLED' | 'DEADLINE_EXCEEDED' | 'TRANSPORT_FAILED';
+  | 'CLIENT_CANCELLED' | 'DEADLINE_EXCEEDED' | 'TRANSPORT_FAILED' | 'CANCELLED_BEFORE_DISPATCH' | 'DISPATCH_DENIED';
 export interface ExecutionOutcome {
   requestId: string; executionId: string; status: ExecutionStatus;
-  httpStatus: number; durationMs: number; reason: OperationalReason; usage: UsageSummary;
+  httpStatus: number | null; durationMs: number | null; reason: OperationalReason; usage: UsageSummary;
 }
-/** No active persistence implementation until dedicated allocation can be enforced. */
-export interface ExecutionMonitoring { record(outcome: Readonly<ExecutionOutcome>): Promise<void>; }
+export interface ObservationAuthority {
+  processId: string;
+  dispatchId: string | null;
+  upstreamHttpStatus: number | null;
+}
+export interface ExecutionMonitoring {
+  record(outcome: Readonly<ExecutionOutcome>, authority?: Readonly<ObservationAuthority>): Promise<void>;
+}

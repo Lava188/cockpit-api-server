@@ -389,5 +389,51 @@ test('real NestJS startup enforces Gateway ACLs with or without the Admin pool',
       finally {await db.pool.query('REVOKE EXECUTE ON FUNCTION '+admission+' FROM PUBLIC');}
       assert.match((await start(adminEnv)).stdout,/READY/);
     });
+    await t.test('023 monitoring checkpoint, read grants and isolated mutation boundary are enforced',async()=>{
+      const version='023_subscription_monitoring.sql';
+      const checksum=(await db.pool.query('SELECT checksum FROM schema_migrations WHERE version=$1',[version])).rows[0].checksum;
+      const adminEnv={ADMIN_DATABASE_URL:adminUrl.href};
+      await db.pool.query("UPDATE schema_migrations SET checksum='fixture-stale' WHERE version=$1",[version]);
+      try {
+        await denied(adminEnv);
+        for(const file of ['least-privilege.sql','source-admin-privileges.sql']){
+          const client=await db.pool.connect();
+          try {await assert.rejects(client.query(await readFile('deploy/'+file,'utf8')),/023/);}
+          finally {await client.query('ROLLBACK');client.release();}
+        }
+      } finally {
+        await db.pool.query('UPDATE schema_migrations SET checksum=$2 WHERE version=$1',[version,checksum]);
+      }
+      const recovery='public.subscription_recover_fixture(uuid)';
+      await db.pool.query('GRANT EXECUTE ON FUNCTION '+recovery+' TO gateway_runtime');
+      try {await denied(adminEnv);}
+      finally {await db.pool.query('REVOKE EXECUTE ON FUNCTION '+recovery+' FROM gateway_runtime');}
+      await db.pool.query('GRANT SELECT (execution_id) ON public.subscription_execution_usage TO gateway_runtime');
+      try {await denied(adminEnv);}
+      finally {await db.pool.query('REVOKE SELECT (execution_id) ON public.subscription_execution_usage FROM gateway_runtime');}
+      assert.match((await start(adminEnv)).stdout,/READY/);
+    });
+    await t.test('024 requires the exact migration and keeps observed evidence Admin-only',async()=>{
+      const version='024_subscription_monitoring_safety.sql';
+      const checksum=(await db.pool.query('SELECT checksum FROM schema_migrations WHERE version=$1',[version])).rows[0].checksum;
+      const adminEnv={ADMIN_DATABASE_URL:adminUrl.href};
+      try {
+        await db.pool.query("UPDATE schema_migrations SET version='fixture-withheld-024' WHERE version=$1",[version]);
+        await denied(adminEnv);
+        await db.pool.query("UPDATE schema_migrations SET version=$1,checksum='fixture-stale' WHERE version='fixture-withheld-024'",[version]);
+        await denied(adminEnv);
+        for(const file of ['least-privilege.sql','source-admin-privileges.sql']){
+          const client=await db.pool.connect();
+          try {await assert.rejects(client.query(await readFile('deploy/'+file,'utf8')),/024/);}
+          finally {await client.query('ROLLBACK');client.release();}
+        }
+      } finally {
+        await db.pool.query("UPDATE schema_migrations SET version=$1,checksum=$2 WHERE version IN ($1,'fixture-withheld-024')",[version,checksum]);
+      }
+      await db.pool.query('GRANT SELECT (observed_outcome) ON public.subscription_execution_usage TO gateway_runtime');
+      try {await denied(adminEnv);}
+      finally {await db.pool.query('REVOKE SELECT (observed_outcome) ON public.subscription_execution_usage FROM gateway_runtime');}
+      assert.match((await start(adminEnv)).stdout,/READY/);
+    });
   } finally { await db.close(); }
 });

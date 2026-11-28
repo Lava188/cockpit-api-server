@@ -3213,3 +3213,131 @@ Ca database, business, migration và startup dùng PostgreSQL disposable và rol
 AC08 có bằng chứng admission sau activation và từ chối expiry sau lock. AC21 có bằng chứng đổi kết quả chọn trên A/B, giữ fallback hợp lệ, ưu tiên, expiry và tie-break. Phạm vi fixture tiếp tục yêu cầu fulfillment và admission trong hai transaction riêng. Snapshot liệt kê lấy sau khóa chung, còn các row có thể mất điều kiện khi chờ khóa riêng và được kiểm tra lại ở evaluator. Production execution và durable Usage không nằm trong patch. Chưa có xác nhận review độc lập.
 
 Correction sửa 14 tệp, thêm migration 022. Toàn bộ Task E sửa 16 tệp, thêm 4 tệp và xóa 0 tệp. Gói `Shop_TNS_Task_1.5.4E_Final_Patch_Review.zip` ngoài repo giữ hai diff độc lập. Hai ZIP được đối chiếu lúc bắt đầu vẫn nguyên vẹn. Working tree giữ toàn bộ thay đổi và index sạch.
+
+# Task 1.5.4F — Usage Persistence & Gateway Integration
+
+Checkpoint `3c06f4bcbb3c1f57f2582d1a2819e4b07ad13f84` có cha `9078aad49007d9a5ea3c6358b833ee29b4756934`. Cả 169 tệp của commit trùng byte với ZIP Task E đã duyệt. ZIP có SHA-256 `201256d0c0e7be7e9af14f2ce669af63a494ba4e846c8cc4c0483d637b2c8e74`, 209 tệp, 208 mục manifest. Git index sạch khi bắt đầu. Migrations 001–022 được xác minh nguyên byte.
+
+Migration `023_subscription_monitoring.sql` có SHA-256 `5820c57efabe4f0873bb1de8aa4d14c123c809c866e0f6af1e0873de4e6d5360`. Migration tạo quan hệ outcome, finalization và retry theo execution cũ. Fixture dùng admission 022 và single-use dispatch từ Task E. GatewayTransport lưu quan sát chuẩn hóa sau khi kết thúc vòng đời JSON/SSE. Bằng chứng đã commit có thể được chốt bằng recovery sau khi transaction chốt live gặp lỗi. Định danh, thời điểm, số token và trạng thái tài chính lịch sử được giữ qua upgrade.
+
+## Kết quả nghiệp vụ
+
+- Ba gói mua độc lập gọi đúng ba dedicated Sources bằng Restricted Keys qua HTTP thật trên NestJS và mock loopback. Snapshot tiền, inventory và fulfillment giữ nguyên qua các request kiểm thử.
+- Usage valid 1200/350/1550 và zero có bộ đếm chính xác. Missing, invalid và conflicting lưu NULL. Admin API trả tổng sát biên `18014398509481982` bằng chuỗi thập phân.
+- Một lỗi chốt PostgreSQL sau commit outcome giữ bằng chứng. Recovery chốt execution đó. Tổng POST của recovery bằng 0. Replay sau mất xác nhận giữ terminal timestamp.
+- Batch một tiếp tục chốt bốn execution trong khi một hàng lỗi nằm trong backoff. Thay worker vẫn dùng lịch retry cũ.
+- Hai Customer chỉ thấy model và Usage theo phạm vi của họ. Universal auto-switch thấy union model đủ điều kiện. Source bị disable biến mất khỏi discovery và request đã gửi vẫn chốt với Source cũ.
+- Child processes bị dừng sau commit admission, dispatch và outcome. Ba kết quả tương ứng là `DEADLINE_EXCEEDED_BEFORE_DISPATCH`, `EXECUTION_OUTCOME_UNKNOWN` và `TERMINAL_COMPLETED`. Cả ba mốc có tổng cộng một POST từ tiến trình đã quan sát outcome.
+
+## Kiểm thử
+
+Windows 11 Pro x64 10.0.26200, Node.js 24.22.0, npm 11.19.1, PostgreSQL 18.6 nhúng dùng database tạm và local mock provider. Suite full giữ nguyên toàn bộ 230 đường dẫn test active và thêm ba ca. Bảng dưới ghi số mục theo Node test runner, gồm cả leaf và parent. Các lượt đạt có exit 0 và fail/cancel/skip/todo đều bằng 0.
+
+| Lệnh | Tổng đạt | Leaf | Parent |
+| --- | ---: | ---: | ---: |
+| `npm.cmd test` trong snapshot Task E | 230 | 218 | 12 |
+| `npm.cmd test` | 233 | 221 | 12 |
+| `npm.cmd run test:integration` | 163 | 153 | 10 |
+| `node --test test/commerce.test.cjs` | 28 | 27 | 1 |
+| `node --test test/gateway-startup.test.cjs` | 29 | 28 | 1 |
+| `node --test --test-concurrency=1 test/gateway-transport.test.cjs test/protocol-usage.test.cjs test/transport-security.test.cjs` | 52 | 49 | 3 |
+| `F01_CASE=populated execution migration 022 to 023`, kiểm thử tập trung trên `source-identity-review-safety.test.cjs` | 1 | 1 | 0 |
+
+`npm.cmd run build`, `npm.cmd run check:secrets` và `git diff --check` được kiểm tra riêng. Lượt startup tập trung đầu tiên chạm timeout của child process trong khi các suite chạy song song. Lượt chạy riêng xác nhận lại startup. Ca replay mất xác nhận dùng adapter bỏ phản hồi SQL sau COMMIT đã được quan sát. Các ca SIGKILL dùng child process thật và checkpoint IPC. Các ca race dùng khóa PostgreSQL thật.
+
+## Phạm vi tệp và hồ sơ review
+
+19 tệp sửa, 6 tệp thêm, 0 tệp xóa. Index Git giữ sạch. Các thay đổi gồm:
+
+- Migration mới `023_subscription_monitoring.sql`, `deploy/least-privilege.sql`, `deploy/source-admin-privileges.sql` và `src/admin/privileges.ts`.
+- `src/application.ts`, `src/gateway/execution.ts`, `src/gateway/fixture-execution.ts`, `src/gateway/transport.ts` và factory mới `src/gateway/fixture-application.ts`.
+- `src/usage/usage.module.ts`, `src/admin/management.ts` và hai thành phần mới `src/usage/subscription-monitoring.ts`, `src/usage/subscription-recovery.ts`.
+- Kiểm thử `commerce.test.cjs`, `gateway-startup.test.cjs`, `legacy-fulfillment-upgrade.test.cjs`, `source-identity-review-safety.test.cjs`, `subscription-authorization.test.cjs`, `subscription-migration.test.cjs` và script mới `subscription-interruption-child.cjs`.
+- README, IMPLEMENTATION, READINESS, STAGING và tài liệu thiết kế mới.
+
+ZIP `Shop_TNS_Task_1.5.4F_Usage_Persistence_Gateway_Integration_Review.zip` nằm ngoài repo. Hồ sơ có complete.diff, manifest, hash migrations, test inventory, evidence và danh sách tệp. Tài liệu thiết kế chứa ERD, cơ chế chốt và replay, khóa, ma trận kịch bản và AC01–AC62. [Thiết kế Task F](docs/task-1.5.4f-usage-persistence-gateway-integration.md)
+
+Giới hạn đã ghi gồm PostgreSQL outage, một quan sát đến muộn và phạm vi bộ kiểm thử. Discovery sau đợi khóa được bảo vệ bằng cùng evaluator đã kiểm tra thời gian ở Task E. Kiểm thử mới kiểm tra thay đổi eligibility trực tiếp. Race live/recovery có kiểm tra recovery sau lỗi chốt, replay live và hai worker cạnh tranh. Gateway thông thường duy trì 503 sau xác thực. Hồ sơ dành cho review độc lập và quyết định tiếp theo trong Task G.
+
+# Task 1.5.4F — Final Patch F01/F02: Outcome Visibility & Execution Consistency
+
+HEAD `3c06f4bcbb3c1f57f2582d1a2819e4b07ad13f84`, cha `9078aad49007d9a5ea3c6358b833ee29b4756934`, subject `Execution Admission and Dispatch Authority`. Bản Task F gốc còn trong working tree. Cả 175 tệp khớp ZIP Task F gốc (SHA-256 `5c4c0a3550f780e3953562a690c7c54de12481bdbaaae8f2b9aff47fcb06a338`, 198 tệp, 197 mục manifest). ZIP Task E và 169 tệp commit được đối chiếu. Migrations 001–023 giữ nguyên từng byte.
+
+## F01 — Quan sát và kết quả đã chốt
+
+Trên 023, fixture tạo quyết định recovery `EXECUTION_OUTCOME_UNKNOWN` và ghi outcome completed đến muộn với 1200/350/1550. PostgreSQL giữ cả hai. Cả ba API Admin chỉ có `late_evidence=true` cùng request đã chốt. Đây là kịch bản trạng thái synthetic kết hợp PostgreSQL thật và HTTP Admin đã xác thực.
+
+Migration 024 `ddebde9dd6828f8c595c6ae19492d505a0074277de22aee77c97efd30a1fde2a` bổ sung cột JSONB `observed_outcome`. Ba API Admin dùng cùng view. Cột giữ metadata chuẩn hóa của bằng chứng và biểu thị quan hệ thực của finalization. Bằng chứng chờ chốt và đến muộn có `applied_to_request=false`. Trạng thái đã chốt dựa trên chính bằng chứng có `true`. Request legacy và execution thiếu bằng chứng trả NULL. Token được đưa sang text từ BIGINT, gồm cả tổng `18014398509481982`.
+
+Lịch sử finalized giữ nguyên status, token và timestamp. Gateway runtime chỉ có cột cũ. Customer Usage giữ hợp đồng và cô lập hiện có. Các quyền ghi và giám sát execution thuộc fixture tổng hợp.
+
+## F02 — Giao dịch được kiểm thử
+
+- Hai lượt xử lý tranh cùng execution ID tại PostgreSQL. Mỗi lượt gọi GatewayTransport, một lượt nhận envelope đã commit, ProviderService gửi một POST thật tới mock loopback. Có một outcome và một bản chốt. Recovery thêm 0 POST. Fixture giữ nguyên guard handle một lần.
+- Live finalize giữ khóa thì worker SKIP LOCKED. Recovery giữ khóa thì live finalize đợi `transactionid`, sau commit trả replay tương đương. Hai chiều lưu một kết quả và giữ completed_at.
+- Khi dispatch giữ khóa trước, worker bỏ qua rồi phân loại intent sau COMMIT. Khi closure hoặc bằng chứng pre-dispatch đặt trước, application fixture từ chối dispatch. Attribution giữ nguyên và POST bằng 0.
+- Discovery đợi commerce để thấy fulfillment sau commit, loại model hết hạn và loại model từ Source bị disable. Đợi hàng Source cho thấy interval hết hạn bị loại khi đánh giá tiếp tục, giữ model còn đủ điều kiện. Restricted, Universal khóa và auto-switch có scopes tương ứng. Discovery dùng operation bảo vệ trực tiếp để điều phối khóa. HTTP discovery tiếp tục chạy trong test tích hợp.
+
+## Ma trận Final Patch
+
+| Tiêu chí | Bằng chứng |
+| --- | --- |
+| FP01 | SHA-256 và CRC của hai ZIP, manifest, đối chiếu Git HEAD và working tree trước sửa. |
+| FP02 | `npm.cmd test` chạy 233 mục trong snapshot Task F gốc. |
+| FP03 | Repro 023 lưu valid completed đến muộn và xác nhận ba API Admin thiếu observed metadata. |
+| FP04 | F01 HTTP đọc status, lý do, Usage state, HTTP status, duration, thời điểm và version của bằng chứng. |
+| FP05 | Outcome completed đến muộn hiển thị cạnh finalized incomplete. |
+| FP06 | Migration dùng liên kết `outcome_request_id`; test phân biệt pending, applied và late. |
+| FP07 | SQL snapshot trước/sau late evidence kiểm tra status, token và completed_at. |
+| FP08 | Admin JSON giữ tổng biên 18014398509481982 dưới dạng chuỗi. |
+| FP09 | HTTP kiểm tra zero chuỗi và bộ đếm NULL. |
+| FP10 | Cả ba API Admin trả cùng observed outcome cho cùng execution. |
+| FP11 | F01 HTTP kiểm tra legacy NULL, Customer API tiếp tục hiển thị metadata gốc. |
+| FP12 | ACL test chặn gateway đọc cột mới và chặn Admin đọc bảng bằng chứng. |
+| FP13 | F02-A ghi nhận hai phiên có wait chain trên commerce lock. |
+| FP14 | Mock loopback đếm một POST qua ProviderService. |
+| FP15 | Truy vấn theo request ID xác nhận một outcome và một finalization. |
+| FP16 | Attempt thua được từ chối. Snapshot giữ attribution và kết quả winner. |
+| FP17 | F02-B giữ giao dịch live mở khi worker bỏ qua hàng bị khóa. |
+| FP18 | F02-B giữ giao dịch recovery mở, xác minh live chờ transactionid rồi replay. |
+| FP19 | F02-C gọi FixtureExecution sau closure hoặc khi đã có outcome pre-dispatch. |
+| FP20 | F02-D bắt đầu discovery trước fulfillment, đợi commerce và thấy model sau COMMIT. |
+| FP21 | PostgreSQL chờ qua expires_at dưới commerce lock và Source row lock, kết quả loại model hết hạn. |
+| FP22 | Source disable commit trước discovery, kết quả giữ model độc lập. |
+| FP23 | Hai Subscriptions trùng quyền cho một public ID. Test cả Restricted, Universal lock và auto-switch. |
+| FP24 | Bộ đếm mock không tăng khi recovery hay discovery chạy. |
+| FP25 | Test inventory đối chiếu đủ 233 mục ban đầu và các ca Task B/C/D/E/F. |
+| FP26 | Giữ admission, transport, fulfillment và recovery, cùng hành vi dedicated allocation. |
+| FP27 | Snapshot execution, payment, inventory và financial facts trong discovery và HTTP business tests. |
+| FP28 | Manifest đối chiếu SHA-256 từng migration 001–023 với bản Task F gốc. |
+| FP29 | Clean migration, 023 → 024 có dữ liệu và lặp migration/grants trên PostgreSQL. |
+| FP30 | Snapshot lịch sử billing ở fixture legacy, sáu trạng thái monitoring và retry metadata ở fixture 023. |
+| FP31 | Startup NestJS thật từ chối 024 thiếu hoặc sai checksum và cấp observed_outcome vượt quyền. |
+| FP32 | Test HTTP maintenance xác thực trước 503. |
+| FP33 | Kết quả thực tế trong mục Kiểm thử Final Patch và validation logs. |
+| FP34 | Build, scan nguồn, scan ZIP và kiểm tra whitespace. |
+| FP35 | Tài liệu thiết kế có bảng trạng thái, quan hệ applied và giới hạn late. |
+| FP36 | ZIP có repro trước sửa, traces sau sửa, hai diff, manifests và kiểm tra hash tái dựng. |
+
+AC32, AC33, AC43, AC48 và AC51 có bằng chứng cập nhật trong ma trận Task F. [Thiết kế Task F](docs/task-1.5.4f-usage-persistence-gateway-integration.md)
+
+## Kiểm thử Final Patch
+
+Windows 11 Pro x64 10.0.26200, Node 24.22.0, npm 11.19.1 và PostgreSQL 18.6 cục bộ tạm thời. Các lượt độc lập trong bảng có exit 0. Những mục trích từ suite cha kế thừa exit 0 của suite đó. Fail, cancel, skip và todo đều bằng 0.
+
+| Lệnh hoặc mục kiểm thử | Đạt | Leaf | Parent |
+| --- | ---: | ---: | ---: |
+| `npm.cmd test` trong snapshot Task F gốc | 233/233 | 221 | 12 |
+| Build và `node --test test/commerce.test.cjs` trong repro 023 cô lập | 2/2 | 1 | 1 |
+| `node --test --test-reporter=tap test/commerce.test.cjs` trong bản chẩn đoán cô lập các ca F01/F02 mới | 10/10 | 9 | 1 |
+| `npm.cmd test` | 244/244 | 232 | 12 |
+| `npm.cmd run test:integration` | 173/173 | 163 | 10 |
+| Commerce trong integration | 37/37 | 36 | 1 |
+| Startup NestJS trong full regression | 30/30 | 29 | 1 |
+| `F01_CASE=populated monitoring migration 023 to 024` và `node --test test/source-identity-review-safety.test.cjs` | 1/1 | 1 | 0 |
+
+`npm.cmd run build`, `npm.cmd run check:secrets` và `git diff --check` đạt với exit 0. Các ca tài chính legacy và execution 023 có dữ liệu được so sánh qua hai fixture nâng cấp riêng. Hội đủ 233 mục gốc và 11 mục active mới. Bộ kiểm thử concurrency dùng volatile evaluator và khóa PostgreSQL thật. Bản chẩn đoán chỉ chạy chín ca mới thuộc Commerce. Các ca mới cũng có mặt trong hai suite chính.
+
+Correction sửa 15 tệp, thêm migration 024 và xóa 0 tệp. Tệp sửa gồm IMPLEMENTATION, README, tài liệu thiết kế Task F, bốn tệp trong deploy, hai tệp trong src/admin và sáu tệp kiểm thử hiện hữu. Tổng thay đổi so với Task E gồm 19 tệp sửa, 7 tệp mới và 0 tệp xóa. Git index sạch.
+
+Hồ sơ `Shop_TNS_Task_1.5.4F_Final_Patch_Review.zip` nằm ngoài repo. `final-patch.diff` tái dựng bản Task F gốc và `complete.diff` tái dựng commit Task E khi áp dụng ngược từ nguồn cuối. Các ZIP trước được giữ nguyên. Gateway thường tiếp tục maintenance 503 sau xác thực. Kết quả và hồ sơ dành cho review độc lập.

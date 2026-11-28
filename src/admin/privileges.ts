@@ -14,6 +14,10 @@ const protectedTables: TablePolicy = {
   commerce_delivery_keys: {},
   commerce_fulfillment_retries: {},
   subscription_executions: {},
+  subscription_execution_outcomes: { },
+  subscription_execution_finalizations: { },
+  subscription_execution_retries: { },
+  subscription_execution_usage: { },
 
   source_provider_policies: {},
   source_adapter_policies: {},
@@ -30,6 +34,7 @@ const protectedTables: TablePolicy = {
 };
 const adminPolicy: TablePolicy = {
   ...protectedTables,
+  subscription_execution_usage: {SELECT:'*'},
   clients: {'SELECT':['id','name','active','created_at','updated_at'],'INSERT':'*','UPDATE':['name','active','updated_at']},
   api_keys: {'SELECT':['id','client_id','label','active','expires_at','revoked_at','created_at','policy_type','preferred_entitlement_id','auto_switch'],'INSERT':['id','client_id','key_hash','expires_at'],'UPDATE':['label','active','revoked_at','policy_type','preferred_entitlement_id','auto_switch']},
   sources: {'SELECT':['id','name','provider','base_url','source_type','assignment_mode','supported_models','status','expires_at','created_at','updated_at']},
@@ -59,6 +64,7 @@ const adminPolicy: TablePolicy = {
 };
 // Maintenance runtime can authenticate and read Customer-scoped historical Usage.
 const gatewayPolicy: TablePolicy = {
+  subscription_execution_usage: {SELECT:['request_id','customer_id','entitlement_id','outcome_reason','usage_state','persistence_state']},
   clients: {'SELECT':['id','active']},
   api_keys: {'SELECT':['id','client_id','key_hash','active','expires_at','revoked_at']},
   api_requests: {'SELECT':['id','client_id','api_key_id','endpoint','requested_model','status','http_status','input_tokens','output_tokens','total_tokens','duration_ms','created_at','completed_at','billing_status']},
@@ -100,6 +106,13 @@ const functions = [
   ['public.subscription_admit_fixture(uuid,uuid,uuid,uuid,uuid,text,text,boolean,integer,text[],boolean)',null,true],
   ['public.subscription_dispatch_fixture(uuid,uuid,uuid,text,text[])',null,true],
   ['public.subscription_executions_read(integer,integer)','admin',true],
+  ['public.subscription_record_fixture(uuid,uuid,uuid,uuid,text,text,integer,integer,text,bigint,bigint,bigint)',null,true],
+  ['public.subscription_apply_outcome(uuid,boolean)',null,false],
+  ['public.subscription_finalize_fixture(uuid,uuid,uuid)',null,true],
+  ['public.subscription_recovery_candidates_fixture(integer)',null,true],
+  ['public.subscription_recover_fixture(uuid)',null,true],
+  ['public.subscription_retry_fixture(uuid)',null,true],
+  ['public.subscription_models_fixture(uuid,uuid,text[])',null,true],
   ['public.commerce_guard_delivery_history()',null,false],
   ['public.commerce_reissue_key_fixture(uuid,uuid,integer,uuid,uuid,text)',null,true],
   ['public.commerce_delivery_fixture(uuid,uuid,uuid,integer,boolean)',null,true],
@@ -177,11 +190,11 @@ export async function validateGatewayPrivileges(pool: Queryable) {
 }
 
 async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy) {
-  const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql','019_dedicated_allocation_fulfillment.sql','020_fulfillment_safety.sql','021_subscription_execution_admission.sql','022_execution_admission_safety.sql'];
+  const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql','019_dedicated_allocation_fulfillment.sql','020_fulfillment_safety.sql','021_subscription_execution_admission.sql','022_execution_admission_safety.sql','023_subscription_monitoring.sql','024_subscription_monitoring_safety.sql'];
   const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) THEN checksum END AS checksum FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
       '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[])`,[sourceMigrations]);
-  if (migrations.rowCount!==12) throw new Error('Application privilege validation requires migrations 011, 012, 013, 014, 015, 016, 017, 018, 019, 020, 021 and 022');
+  if (migrations.rowCount!==14) throw new Error('Application privilege validation requires migrations 011, 012, 013, 014, 015, 016, 017, 018, 019, 020, 021, 022, 023 and 024');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
     if (migrations.rows.find(row=>row.version===file)?.checksum!==createHash('sha256').update(bytes).digest('hex'))
@@ -260,6 +273,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
       ('public.commerce_fulfillments','commerce_receipt_fulfillment','public.commerce_assert_fulfillment()'),
       ('public.commerce_fulfillments','commerce_fulfillment_deadline','public.commerce_assert_fulfillment_deadline()'),
       ('public.subscription_executions','subscription_execution_guard','public.subscription_execution_guard()'),
+      ('public.subscription_execution_outcomes','subscription_execution_outcome_immutable','public.catalog_forbid_history_change()'),
+      ('public.subscription_execution_finalizations','subscription_execution_finalization_immutable','public.catalog_forbid_history_change()'),
       ('public.entitlements','commerce_entitlement_fulfillment','public.commerce_assert_fulfillment()'),
       ('public.commerce_delivery_keys','commerce_generation_fulfillment','public.commerce_assert_fulfillment()'),
       ('public.api_keys','commerce_delivery_key_scope','public.commerce_guard_delivery_key()'),

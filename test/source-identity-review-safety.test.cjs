@@ -383,6 +383,58 @@ register('freshness and trusted policy', async t => {
   assert.equal(f.posts(),0);
 });
 
+register('populated monitoring migration 023 to 024',async t=>{
+  const {f,query,endpoint,digest,keyId}=await paidExecutionUpgradeFixture(t);
+  await migrateThrough(t,f.owner,23);
+  async function admit({dispatch=false,timeout=10000}={}) {
+    const ids=[randomUUID(),randomUUID(),randomUUID()];
+    const result=await query('SELECT public.subscription_admit_fixture($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) AS result',
+      [...ids,f.customer,keyId,'f01-model',digest,false,timeout,endpoint,false]);
+    assert.equal(result.requestId,ids[0]);
+    const did=dispatch?await query('SELECT dispatch_id AS result FROM public.subscription_dispatch_fixture($1,$2,$3,$4,$5)',
+      [...ids,digest,endpoint]):null;
+    if(dispatch) assert.ok(did);
+    return {ids,did};
+  }
+  const store=({ids,did})=>query('SELECT public.subscription_record_fixture($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) AS result',
+    [...ids,did,'completed','TERMINAL_COMPLETED',200,61,'valid','1200','350','1550']);
+  const awaiting=await admit(),dispatched=await admit({dispatch:true});
+  const pending=await admit({dispatch:true}),complete=await admit({dispatch:true});
+  const unknown=await admit({dispatch:true,timeout:1000}),late=await admit({dispatch:true,timeout:1000});
+  assert.equal(await store(pending),true);
+  assert.equal(await store(complete),true);
+  assert.equal(await query('SELECT public.subscription_finalize_fixture($1,$2,$3) AS result',complete.ids),true);
+  await f.owner.query(`SELECT pg_sleep(greatest(0,extract(epoch FROM max(deadline)-clock_timestamp())))
+    FROM subscription_executions WHERE request_id=ANY($1)`,[[unknown.ids[0],late.ids[0]]]);
+  for(const entry of [unknown,late]) assert.equal(
+    await query('SELECT public.subscription_recover_fixture($1) AS result',[entry.ids[0]]),true);
+  assert.equal(await store(late),true);
+  assert.equal(await query('SELECT public.subscription_retry_fixture($1) AS result',[pending.ids[0]]),true);
+  const tables=(await f.owner.query("SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows.map(r=>r.tablename);
+  const before=await snapshot(f.owner,tables);
+  assert.equal(before.subscription_executions.length,6);
+  assert.equal(before.subscription_execution_outcomes.length,3);
+  assert.equal(before.subscription_execution_finalizations.length,3);
+  assert.equal(before.subscription_execution_retries.length,1);
+  const {migrate}=await import('../dist/database/migrate.js');
+  await migrate(f.owner);
+  await migrate(f.owner);
+  await f.provision(); await f.provision();
+  const after=await snapshot(f.owner,tables);
+  assert.equal(after.schema_migrations.length,24);
+  assert.deepEqual({...after,schema_migrations:after.schema_migrations.slice(0,23)},before);
+  for(const [entry,status,applied] of [
+    [awaiting,'started',null],[dispatched,'started',null],[pending,'started',false],
+    [complete,'completed',true],[unknown,'incomplete',null],[late,'incomplete',false],
+  ]){
+    const {rows:[row]}=await f.admin.query(
+      'SELECT status,observed_outcome FROM public.subscription_execution_usage WHERE request_id=$1',[entry.ids[0]]);
+    assert.equal(row.status,status);
+    assert.equal(row.observed_outcome?.applied_to_request??null,applied);
+  }
+  assert.equal(f.posts(),0);
+});
+
 register('concurrency and release boundary', async t => {
   const f = await fixture(t);
   const { l,c } = await pair(f);
@@ -552,13 +604,21 @@ register('populated migration 015 to 016', async t => {
   assert.equal(after21.schema_migrations.length,21);
   assert.deepEqual({...after21,schema_migrations:after21.schema_migrations.slice(0,20)},after20);
   assert.equal((await f.owner.query('SELECT 1 FROM public.subscription_executions')).rowCount,0);
+  await migrateThrough(t,f.owner,22);
+  const migrated22=await snapshot(f.owner,upgradedTables);
+  assert.equal(migrated22.schema_migrations.length,22);
+  assert.deepEqual({...migrated22,schema_migrations:migrated22.schema_migrations.slice(0,21)},after21);
+  await migrateThrough(t,f.owner,23);
+  const after23=await snapshot(f.owner,upgradedTables);
+  assert.equal(after23.schema_migrations.length,23);
+  assert.deepEqual({...after23,schema_migrations:after23.schema_migrations.slice(0,22)},migrated22);
   await migrate(f.owner);
-  const after22=await snapshot(f.owner,upgradedTables);
-  assert.equal(after22.schema_migrations.length,22);
-  assert.deepEqual({...after22,schema_migrations:after22.schema_migrations.slice(0,21)},after21);
+  const after24=await snapshot(f.owner,upgradedTables);
+  assert.equal(after24.schema_migrations.length,24);
+  assert.deepEqual({...after24,schema_migrations:after24.schema_migrations.slice(0,23)},after23);
   await migrate(f.owner);
   await f.provision(); await f.provision();
-  assert.deepEqual(await snapshot(f.owner,upgradedTables),after22);
+  assert.deepEqual(await snapshot(f.owner,upgradedTables),after24);
   assert.equal((await f.owner.query('SELECT public.commerce_expire_fixture(100) AS count')).rows[0].count,2);
   const statuses=Object.fromEntries((await f.owner.query('SELECT id,status FROM commerce_orders')).rows.map(o=>[o.id,o.status]));
   assert.equal(statuses[waiting.id],'PENDING_PAYMENT');
@@ -566,5 +626,78 @@ register('populated migration 015 to 016', async t => {
   assert.equal(statuses[exposed.id],'PAYMENT_RECONCILIATION');
   assert.equal(statuses[quarantined.id],'PAYMENT_RECONCILIATION');
   gated(await f.sqlPreview(c));
+  assert.equal(f.posts(),0);
+});
+
+
+async function paidExecutionUpgradeFixture(t) {
+  const f=await fixture(t,{synthetic:true,upgrade:true});
+  await migrateThrough(t,f.owner,22);
+  const query=async(sql,args)=>(await f.owner.query(sql,args)).rows[0]?.result;
+  const paidPlan=await query(`SELECT public.subscription_create_plan(product_id,service_tier_id,'F01_F_PAID','Fixture',120) AS result
+    FROM plan_versions WHERE id=$1`,[f.version]);
+  const paidVersion=await query(`SELECT public.subscription_publish_plan($2,v.service_tier_id,120,1,'XTR',
+    ARRAY[r.product_model_id]) AS result
+    FROM plan_versions v JOIN plan_version_models r ON r.plan_version_id=v.id WHERE v.id=$1`,[f.version,paidPlan]);
+  const dedicated=await f.source('upgrade-monitoring');
+  await f.associate(dedicated,'synthetic-control','upgrade-monitoring');
+  const profile=await query(`SELECT public.source_submit_profile($1,v.product_id,ARRAY[v.id],ARRAY[]::text[],NULL,NULL,$3,
+    ARRAY[r.product_model_id],ARRAY['f01-upstream'], $4) AS result
+    FROM plan_versions v JOIN plan_version_models r ON r.plan_version_id=v.id WHERE v.id=$2`,
+  [dedicated,paidVersion,at(4500),f.actor]);
+  await f.attest(dedicated,profile,kinds,{method:'SYNTHETIC_FIXTURE'});
+  await f.review(dedicated,profile,approval);
+  const endpoint=[f.endpoint];
+  const order=await query('SELECT public.commerce_checkout_fixture($1,$2,$3,$4) AS result',
+    [f.customer,paidVersion,'upgrade-monitoring-paid',endpoint]);
+  assert.equal(order.outcome,'RESERVED',JSON.stringify(await query(
+    'SELECT public.commerce_compatibility_at($1,$2,$3,clock_timestamp(),600) AS result',[dedicated,paidVersion,endpoint])));
+  const attemptId=randomUUID();
+  assert.equal(await query('SELECT public.commerce_expose_fixture($1,$2,$3,$4,$5) AS result',
+    [f.customer,order.orderId,order.claimGeneration,attemptId,endpoint]),true);
+  const succeededAt=await query(`SELECT occurred_at::text AS result FROM commerce_order_events
+    WHERE order_id=$1 AND event='EXPOSURE_AUTHORIZED'`,[order.orderId]);
+  const {FixtureFulfillment}=await import('../dist/commerce/fixture-fulfillment.js');
+  const {ApiKeysRepository}=await import('../dist/api-keys/api-keys.module.js');
+  const {ConfigService}=await import('@nestjs/config');
+  const issuer=new ApiKeysRepository({pool:f.owner},new ConfigService(process.env));
+  const digest=createHash('sha256').update('synthetic upgrade fixture').digest('hex');
+  const payment=await new FixtureFulfillment(f.owner,issuer,()=>endpoint).accept({
+    customerId:f.customer,orderId:order.orderId,claimGeneration:order.claimGeneration,attemptId,
+    provider:'synthetic',merchantRealm:'local',transactionId:randomUUID(),eventId:randomUUID(),
+    amount:order.priceAmount,currency:order.currency,succeededAt,payloadDigest:digest,
+  });
+  assert.ok(payment.fulfillment?.keyId);
+  return {f,query,endpoint,digest,keyId:payment.fulfillment.keyId};
+}
+
+register('populated execution migration 022 to 023',async t=>{
+  const {f,query,endpoint,digest,keyId}=await paidExecutionUpgradeFixture(t);
+  const ids=[];
+  for(const dispatched of [false,true]){
+    const identity=[randomUUID(),randomUUID(),randomUUID()];
+    ids.push(identity[0]);
+    const admission=await query('SELECT public.subscription_admit_fixture($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) AS result',
+      [...identity,f.customer,keyId,'f01-model',digest,false,10000,endpoint,false]);
+    assert.equal(admission.requestId,identity[0]);
+    if(dispatched) assert.ok(await query('SELECT dispatch_id AS result FROM public.subscription_dispatch_fixture($1,$2,$3,$4,$5)',
+      [...identity,digest,endpoint]));
+  }
+  const upgradeTables=(await f.owner.query("SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows.map(r=>r.tablename);
+  const after22=await snapshot(f.owner,upgradeTables);
+  assert.equal(after22.subscription_executions.length,2);
+  assert.equal(after22.subscription_executions.filter(x=>x.row.dispatch_id!==null).length,1);
+  const {migrate}=await import('../dist/database/migrate.js');
+  await migrateThrough(t,f.owner,23);
+  const after23=await snapshot(f.owner,upgradeTables);
+  assert.equal(after23.schema_migrations.length,23);
+  assert.deepEqual({...after23,schema_migrations:after23.schema_migrations.slice(0,22)},after22);
+  assert.equal((await f.owner.query('SELECT 1 FROM public.subscription_execution_outcomes')).rowCount,0);
+  const unfinished=await f.owner.query('SELECT status,usage_state,persistence_state FROM public.subscription_execution_usage WHERE request_id=ANY($1)',[ids]);
+  assert.deepEqual(unfinished.rows,ids.map(()=>({status:'started',usage_state:null,persistence_state:'awaiting_outcome'})));
+  await migrate(f.owner);
+  await f.provision(); await f.provision();
+  const after24=await snapshot(f.owner,upgradeTables);
+  assert.deepEqual({...after24,schema_migrations:after24.schema_migrations.slice(0,23)},after23);
   assert.equal(f.posts(),0);
 });

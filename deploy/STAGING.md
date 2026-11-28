@@ -1,6 +1,6 @@
 # Task 0.2.6.4 — Oracle ARM64 private staging
 
-> Hồ sơ staging lịch sử. Checkpoint cục bộ hiện hành dùng migration 022 và hai grants script đồng phiên bản. Việc triển khai staging cần phê duyệt riêng. Gateway giữ 503 sau xác thực. Principal synthetic chỉ được cấp trong test harness cục bộ. [Hợp đồng Task 1.5.4E](../docs/task-1.5.4e-execution-admission-dispatch.md)
+> Hồ sơ staging lịch sử. Checkpoint cục bộ hiện hành dùng migration 024 và hai grants script đồng phiên bản. Việc triển khai staging cần phê duyệt riêng. Gateway giữ 503 sau xác thực. Quyền ghi outcome và chạy recovery dành cho test harness cục bộ. Chỉ Admin đọc được projection outcome quan sát. [Hợp đồng Task 1.5.4F](../docs/task-1.5.4f-usage-persistence-gateway-integration.md)
 
 
 > Historical runbook. Live AI execution and financial recovery are unavailable in Task 1.5.3. The old live smoke commands and remote test aliases below apply to their original checkpoint. See the [current isolated local setup](../README.md#current-local-setup-powershell).

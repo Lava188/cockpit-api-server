@@ -2,6 +2,10 @@
 
 Standalone NestJS 12.5 / TypeScript service for Node.js 24. The existing `D:\cockpit-api-poc` is untouched. The provider adapter uses pinned native HTTP(S) connections and exact allowlisted base URLs; no provider-specific credentials belong in business modules.
 
+## Task 1.5.4F — Usage Persistence & Gateway Integration
+
+Gateway NestJS cô lập chạy JSON/SSE với Subscription tổng hợp và provider loopback. Worker fixture phục hồi metadata. Migration 024 bổ sung `observed_outcome` cho Admin, gồm bằng chứng đến muộn và trạng thái áp dụng. Customer tiếp tục đọc Usage theo quyền hiện có. Gateway thông thường giữ 503 sau xác thực. Checkpoint hiện hành dùng migration 024 và hai grants script đồng phiên bản. [Thiết kế Task F](docs/task-1.5.4f-usage-persistence-gateway-integration.md)
+
 ## Task 1.5.4E — Execution Admission và Dispatch Authority
 
 Component fixture cô lập nhận Identity đã xác thực, ghi attribution theo dedicated allocation và cấp một dispatch intent qua PostgreSQL. Transport dùng credential đã ràng buộc để gửi một POST đến mock loopback. Admin có thể đọc metadata qua `GET /admin/executions`. Gateway HTTP giữ 503 sau xác thực. [Thiết kế Task E](docs/task-1.5.4e-execution-admission-dispatch.md)
@@ -11,8 +15,6 @@ Component fixture cô lập nhận Identity đã xác thực, ghi attribution th
 Harness cô lập ghi payment fact synthetic, commit rồi tự chạy fulfillment. Một fulfillment thành công chuyển chính claim đã giữ sang `ALLOCATED`, tạo một Subscription ACTIVE và một Restricted TNS API Key mặc định. Với năm allowance, checkout và fulfillment cho tồn kho `5 → 4 → 4`. Lỗi ghi cục bộ để lại payment fact và nghĩa vụ xử lý. Validity bắt đầu từ thời điểm thanh toán thành công của verifier tin cậy.
 
 Admin đọc metadata tại `GET /admin/payments`, `GET /admin/payments/:paymentId`, `GET /admin/fulfillment/obligations`, `GET /admin/allocations` và `GET /admin/orders/:orderId/allocation`. Key hash chỉ dùng xác thực. Khôi phục quyền truy cập trong harness dùng reissue có ủy quyền cho cùng Subscription. [Thiết kế Task 1.5.4D](docs/task-1.5.4d-dedicated-allocation-fulfillment.md)
-
-Chạy migration đến **022** và áp dụng cả hai grants script đồng phiên bản.
 
 ## Task 1.5.4C — Dynamic Inventory và Source Reservation
 

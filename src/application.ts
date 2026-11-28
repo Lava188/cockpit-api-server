@@ -1,11 +1,15 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
+import type { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { json } from 'express';
 import { AppModule } from './app.module.js';
 import { SafeErrorFilter } from './security/error.filter.js';
 export async function createApp() {
   const app = await NestFactory.create(AppModule, { bodyParser: false, logger: ['error', 'warn'] });
+  return configureHttpApp(app);
+}
+export function configureHttpApp(app: INestApplication) {
   app.use((_req: unknown, res: import('express').Response, next: () => void) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store');

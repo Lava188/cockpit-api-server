@@ -1,0 +1,484 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Shop TNS upstream test evidence",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "synthetic",
+    "runId",
+    "stage",
+    "workload",
+    "providerAlias",
+    "approvedModel",
+    "upstreamModel",
+    "testScope",
+    "startedAt",
+    "endedAt",
+    "attemptedRequests",
+    "observedResponses",
+    "httpStatus",
+    "upstreamHttpStatus",
+    "outcome",
+    "latencyMs",
+    "usage",
+    "correlation",
+    "lifecycle",
+    "providerEvidence",
+    "limitations"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "synthetic": {
+      "type": "boolean"
+    },
+    "runId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "stage": {
+      "enum": [
+        "local-transport-component",
+        "direct",
+        "gateway"
+      ]
+    },
+    "workload": {
+      "enum": [
+        "direct-json",
+        "direct-sse",
+        "gateway-json",
+        "gateway-sse"
+      ]
+    },
+    "providerAlias": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+    },
+    "approvedModel": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "upstreamModel": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "testScope": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+    },
+    "startedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "endedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "attemptedRequests": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4
+    },
+    "observedResponses": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4
+    },
+    "httpStatus": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "upstreamHttpStatus": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "outcome": {
+      "enum": [
+        "completed",
+        "failed",
+        "incomplete",
+        "timeout",
+        "cancelled",
+        "started",
+        "not_attempted"
+      ]
+    },
+    "latencyMs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "firstEvent",
+        "firstText",
+        "total"
+      ],
+      "properties": {
+        "firstEvent": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "firstText": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "inputTokens",
+        "outputTokens",
+        "totalTokens"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "valid",
+            "missing",
+            "invalid",
+            "conflicting",
+            "incomplete"
+          ]
+        },
+        "inputTokens": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "maxLength": 20
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outputTokens": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "maxLength": 20
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "totalTokens": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "maxLength": 20
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "state": {
+            "const": "valid"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "inputTokens": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "maxLength": 20
+          },
+          "outputTokens": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "maxLength": 20
+          },
+          "totalTokens": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "maxLength": 20
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "inputTokens": {
+            "type": "null"
+          },
+          "outputTokens": {
+            "type": "null"
+          },
+          "totalTokens": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "correlation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "providerRequestAlias",
+        "providerResponseAlias",
+        "gatewayRequestId",
+        "executionId",
+        "sourceAlias",
+        "scopeAlias",
+        "observedAt"
+      ],
+      "properties": {
+        "providerRequestAlias": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "providerResponseAlias": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gatewayRequestId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "executionId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceAlias": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scopeAlias": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observedAt": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "lifecycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "planned",
+        "dispatchAuthorized",
+        "outcomeObserved",
+        "usageReported",
+        "providerEvidenceVerified"
+      ],
+      "properties": {
+        "planned": {
+          "type": "boolean"
+        },
+        "dispatchAuthorized": {
+          "type": "boolean"
+        },
+        "outcomeObserved": {
+          "type": "boolean"
+        },
+        "usageReported": {
+          "type": "boolean"
+        },
+        "providerEvidenceVerified": {
+          "type": "boolean"
+        }
+      }
+    },
+    "providerEvidence": {
+      "enum": [
+        "VERIFIED_BY_PROVIDER_EVIDENCE",
+        "SUPPORTED_BY_CORRELATED_OBSERVATION",
+        "INCONCLUSIVE",
+        "NOT_VERIFIED"
+      ]
+    },
+    "limitations": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 16,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "stage": {
+            "const": "local-transport-component"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "synthetic": {
+            "const": true
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "synthetic": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "providerEvidence": {
+            "const": "NOT_VERIFIED"
+          },
+          "lifecycle": {
+            "properties": {
+              "providerEvidenceVerified": {
+                "const": false
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "providerEvidence": {
+            "const": "VERIFIED_BY_PROVIDER_EVIDENCE"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lifecycle": {
+            "properties": {
+              "providerEvidenceVerified": {
+                "const": true
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "lifecycle": {
+            "properties": {
+              "providerEvidenceVerified": {
+                "const": false
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

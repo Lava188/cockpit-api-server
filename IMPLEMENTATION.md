@@ -3449,3 +3449,81 @@ Build standalone, secret scan và whitespace kiểm từ các lệnh `npm.cmd ru
 - ZIP review ngoài repo chứa source, diff, manifest, logs, test inventories, evidence và verifier độc lập. Task A chưa có Independent Technical Reviewer acceptance. Chưa chạy inference, thanh toán, native Agent thật hoặc phép đo account-level Usage.
 
 Trong bước chuẩn bị snapshot cuối, lệnh PowerShell sao chép thư mục fixture báo đích đã tồn tại. Tệp fixture có đủ và được đối chiếu byte với bản chuẩn bị. Kết quả build và test chỉ lấy từ các lần thực chạy.
+
+# Task 1.5.5B.1 — Provider Approval & Isolated Upstream Test Harness
+
+## Checkpoint và kết quả
+
+Task A đã commit tại `57f425df374b9fb55d063422e316c765d8c3b191`, parent `3ca2f26fefa2ff500af3376f55f0bc8f9f361e19`, subject `Upstream Capability Audit and Test Preparation`. Trước sửa, tree và index sạch. ZIP Task A có SHA-256 `248b486180bf1524ede3d47c2dfa96f01eb98325387a65a2f29f698bdedc5f26`, 215 tệp và 214 mục manifest. CRC và 186 tệp đã commit khớp byte. Cả 24 migrations khớp byte với checkpoint. Baseline chạy từ snapshot `git archive HEAD` tách riêng, dùng dependencies đã cài qua junction. Giữ nguyên ứng dụng thường, grants, migrations, W01–W08, R01–R13, P01–P36, TG01–TG12 và Q01–Q08.
+
+B.1 thêm preflight và harness chỉ test. Manifest mặc định `NOT_APPROVED`. Preflight kiểm approval, thời gian, scope, endpoint HTTPS được duyệt, model, run budget và cost control reference. Shape hợp lệ vẫn disabled. Chỉ dùng `TEST_UPSTREAM_BASE_URL` và `TEST_UPSTREAM_MODEL` cho preflight. `TEST_UPSTREAM_API_KEY` dành cho bước được duyệt sau. Không nhập secret hoặc runtime config từ app. Local run tái sử dụng GatewayTransport, UpstreamPolicy, ProviderService, SourceCredentials và parser/Usage hiện có, mock pin vào 127.0.0.1. Authority trong bộ nhớ chỉ để thử transport. Regression riêng tiếp tục dùng graph NestJS/fixture/PostgreSQL thực trên loopback.
+
+A-F01 được giữ trong tài liệu và giới hạn thiết kế một test identity, một model, một Source. W06 giữ bằng chứng route khác có thể làm gãy continuation. A-F02 có collector allowlist loại trùng, sai shape và credential echo. Báo cáo chứa request/response aliases HMAC, Shop correlation IDs, HTTP/outcome/latency và Usage decimal strings hoặc NULL. CLI ghi hai report tổng hợp vào `.test-data/upstream-harness`. Confidence giữ `NOT_VERIFIED`. [Kiến trúc, component reuse, kịch bản và kế hoạch attribution](docs/task-1.5.5b1-isolated-upstream-test-harness.md) · [Runbook PowerShell](docs/task-1.5.5b1-windows-runbook.md)
+
+B.2 chờ Independent Technical Review và explicit Owner approval của API scope, provider/adapter, endpoint/model, workload, trần request/input/output/time/cost, evidence retrieval, retention và cleanup. B.3 có thiết kế authority riêng cho admission/dispatch commit một lần, immutable Source/revision, grants hẹp và metadata-only recovery. Cần review schema/role/ingress/egress trước triển khai. Authenticated Gateway thông thường vẫn 503. Technical testing và commercial authorization có gate riêng. Chưa có provider inference, account-level Usage/quota hoặc B.3 thực.
+
+## Kiểm thử thực chạy
+
+Windows 11 Pro x64 10.0.26200 (25H2), PowerShell 5.1.26100.9444, Node.js 24.22.0, npm 11.19.1, PostgreSQL tạm 18.6 và Git 2.50.0.windows.1. Ngày hồ sơ 28/11/2026, Asia/Saigon. Snapshots tách khỏi local .env, dùng installed dependencies qua junction.
+
+| Lệnh | Exit | Đạt/Tổng | Lá | Cha | Fail/Cancel/Skip/Todo | Giây runner |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| `npm.cmd test (snapshot Git Task A)` | 0 | 285/285 | 270 | 15 | 0/0/0/0 | 495.117 |
+| `node --test test/upstream-harness.test.cjs` | 0 | 12/12 | 10 | 2 | 0/0/0/0 | 1.423 |
+| `node --test test/agent-contract.test.cjs` | 0 | 24/24 | 22 | 2 | 0/0/0/0 | 17.912 |
+| `node --test --test-concurrency=1 test/gateway-transport.test.cjs test/protocol-usage.test.cjs test/sse.test.cjs test/sanitize.test.cjs test/transport-security.test.cjs` | 0 | 78/78 | 74 | 4 | 0/0/0/0 | 5.442 |
+| `node --test test/commerce.test.cjs` | 0 | 37/37 | 36 | 1 | 0/0/0/0 | 135.225 |
+| `node --test test/shop-tns-e2e.test.cjs` | 0 | 17/17 | 16 | 1 | 0/0/0/0 | 32.360 |
+| `npm.cmd test` | 0 | 297/297 | 280 | 17 | 0/0/0/0 | 473.955 |
+| `npm.cmd run test:integration` | 0 | 226/226 | 211 | 15 | 0/0/0/0 | 331.414 |
+
+Build, secret scan v? whitespace d?ng c?c l?nh `npm.cmd run build`, `npm.cmd run check:secrets` v? `git diff --check`, ??u exit 0. Xem log trong `review/validation`. Inventory full gi? 285 m?c v? integration gi? 214 m?c Task A. M?i b? th?m c?ng c?c m?c harness ?? ch?y trong focused suite.
+
+`node test/upstream-harness/local.cjs` exit 0 v? sinh hai report t?ng h?p. `node test/upstream-harness/controls.cjs preflight` exit 1 theo thi?t k? v?i manifest m?c ??nh.
+
+## Ma trận nghiệm thu Task B.1
+
+| ID | Trạng thái | Bằng chứng thực tế |
+| --- | --- | --- |
+| AC01 | Đạt | HEAD, parent, subject, ZIP Task A và 186 tệp khớp byte. |
+| AC02 | Đạt | Baseline cô lập chạy `npm.cmd test` và có đủ 285 mục. Inventory full giữ từng path và loại mục. |
+| AC03 | Đạt | 24 checksum và bytes khớp Task A. |
+| AC04 | Đạt | R01–R13, P01–P36, W01–W08, TG01–TG12, Q01–Q08 và Final Patches giữ theo tài liệu/kiểm thử đã duyệt. |
+| AC05 | Đạt | `approval.example.json` version 1, `NOT_APPROVED`, scope/time/cost/retention. |
+| AC06 | Đạt | Preflight mặc định exit 1. Shape đủ vẫn báo `DISABLED`. Entrypoint external không có sender. |
+| AC07 | Đạt | Focused tests chạy missing/default, expiry, future, inconsistency và hạn run. |
+| AC08 | Đạt | `config.example.json` và runbook với `TEST_UPSTREAM_*`. B.1 chỉ xét metadata cấu hình. |
+| AC09 | Đạt | Source, docs, logs và tập ZIP được scan. Mock dùng credential tổng hợp. |
+| AC10 | Đạt | Ma trận ba stage A/B/C và contract run workload scope riêng. |
+| AC11 | Đạt | Test `FixtureExecution` chặn envelope non-loopback trước khi đến provider. Regression 021–024 giữ synthetic fences. |
+| AC12 | Đạt | Maintenance và G16 chạy lại, xác thực 503 với zero upstream POST trên ordinary app. |
+| AC13 | Đạt | Audit bốn nhãn tái sử dụng, file paths và chữ ký liên quan. |
+| AC14 | Đạt | CLI ghi `local-transport-component` và `NO_DATABASE_AUTHORITY`. Evidence database-backed tách theo Task A/G/commerce. |
+| AC15 | Đạt về thiết kế | Đề xuất entities, immutable provenance, commit claim, least-privilege, outcome và migration riêng chờ review. |
+| AC16 | Đạt | Allowlist provider profile, safe request/response aliases, Shop IDs và local observation timestamp. |
+| AC17 | Đạt | Mock HTTP và test reject header trùng, sai kiểu/length/representation. |
+| AC18 | Đạt | Báo cáo không có auth/cookie/header raw hoặc fixture content. Synthetic credential echo bị loại. |
+| AC19 | Đạt | Bốn workload plan từ W01/W02, một model và giới hạn test. W03–W08 giữ riêng trong baseline. |
+| AC20 | Đạt | Offline limits và local monotonic budget, output cap, count, timeout, stop. |
+| AC21 | Đạt về thiết kế | Cost ceiling/control reference bắt buộc. B.2 phải xác minh control thực và ngân sách input/tool/storage. |
+| AC22 | Đạt | Mock đếm một handoff/request cả ở redirect và timeout. External dispatcher vẫn disabled. |
+| AC23 | Đạt | JSON `"0"` và SSE `NULL` từ Usage normalization được kiểm và có report. |
+| AC24 | Đạt về thiết kế | Quy trình baseline/window/after và đối chiếu theo scope alias, correlation, resets và hoạt động chung. |
+| AC25 | Đạt | Schema giữ đủ bốn confidence levels. Report tổng hợp chỉ `NOT_VERIFIED`. |
+| AC26 | Đạt | JSON Schema, mẫu và hai kết quả CLI thực chạy. |
+| AC27 | Đạt | Runbook PowerShell có lệnh local, preflight và quy tắc credential/cleanup. |
+| AC28 | Đạt | Focused harness exit 0, có log và cụ thể từng test entry. |
+| AC29 | Đạt | Full giữ 285 mục, integration giữ 214 mục Task A, cùng contract mới. |
+| AC30 | Đạt | Bảng lệnh, runtimes và log full/integration, tổng, lá/cha và fail/cancel/skip/todo. |
+| AC31 | Đạt | Build, scan, Git whitespace và kiểm patch gồm tệp mới. |
+| AC32 | Đạt | Preflight zero sockets. Mock chỉ 127.0.0.1. PostgreSQL tạm chạy trong regression. |
+| AC33 | Đạt | ZIP có verifier CRC, size/SHA-256, reconstruction hai chiều, protected files và test inventory. |
+| AC34 | Đạt | Gate B.2, authority B.3, A-F01/A-F02, phạm vi còn lại và Owner decisions trong hồ sơ. |
+
+## Tệp thay đổi và review
+
+- Sửa `IMPLEMENTATION.md` và `scripts/test-maintenance.cjs`.
+- Thêm `docs/task-1.5.5b1-isolated-upstream-test-harness.md` và `docs/task-1.5.5b1-windows-runbook.md`.
+- Thêm `test/upstream-harness.test.cjs`, `test/upstream-harness/controls.cjs`, `test/upstream-harness/evidence.cjs` và `test/upstream-harness/local.cjs`.
+- Thêm `test/fixtures/upstream-harness/approval.example.json`, `run.example.json`, `config.example.json`, `report.schema.json` và `report.example.json` trong cùng thư mục.
+- Tổng cộng 2 tệp sửa, 11 tệp thêm, 0 tệp xóa. Git index sạch. ZIP ngoài repo có protected-file comparison và diff so với Task A. Việc hoàn thành B.1 dành cho review độc lập.

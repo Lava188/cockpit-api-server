@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "status": "NOT_APPROVED",
+  "approvalRef": "example-owner-approval",
+  "provider": "example-provider",
+  "adapter": null,
+  "integration": "AUTHORIZED_APPLICATION_API",
+  "authorizationRef": "example-authorization-evidence",
+  "endpoint": "https://provider.example.test/v1",
+  "protocol": "OPENAI_RESPONSES",
+  "model": "example-model",
+  "scopes": [
+    "direct"
+  ],
+  "usageEvidence": "UNAVAILABLE",
+  "limits": {
+    "requestCount": 1,
+    "maxOutputTokens": 32,
+    "maxDurationMs": 10000
+  },
+  "cost": {
+    "currency": "USD",
+    "ceiling": "0.00",
+    "controlRef": "example-provider-cost-control"
+  },
+  "retention": {
+    "days": 0,
+    "policyRef": "example-retention"
+  },
+  "cleanup": "example-cleanup",
+  "validFrom": "2026-11-28T00:00:00.000Z",
+  "validUntil": "2026-11-29T00:00:00.000Z",
+  "scopeRef": "example-api-project"
+}

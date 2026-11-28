@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "synthetic": true,
+  "runId": "5b6bbc79-725f-4144-b440-d7f4010801fd",
+  "stage": "local-transport-component",
+  "workload": "gateway-sse",
+  "providerAlias": "loopback-mock",
+  "approvedModel": "mock-purchased-v1",
+  "upstreamModel": "mock-upstream-v1",
+  "testScope": "synthetic-only",
+  "startedAt": "2026-11-28T12:00:00.000Z",
+  "endedAt": "2026-11-28T12:00:00.016Z",
+  "attemptedRequests": 1,
+  "observedResponses": 1,
+  "httpStatus": 200,
+  "upstreamHttpStatus": 200,
+  "outcome": "completed",
+  "latencyMs": {
+    "firstEvent": 6,
+    "firstText": 6,
+    "total": 16
+  },
+  "usage": {
+    "state": "missing",
+    "inputTokens": null,
+    "outputTokens": null,
+    "totalTokens": null
+  },
+  "correlation": {
+    "providerRequestAlias": "01aac0bb311e21208eadd98b571c6e52",
+    "providerResponseAlias": "987701afab824e0901ef1bb842904145",
+    "gatewayRequestId": "e6355713-5565-4171-b373-9928db411b68",
+    "executionId": "811a51ac-e975-4e86-9edb-0c7eedd8177a",
+    "sourceAlias": "mock-source",
+    "scopeAlias": "mock-project",
+    "observedAt": "2026-11-28T12:00:00.007Z"
+  },
+  "lifecycle": {
+    "planned": true,
+    "dispatchAuthorized": true,
+    "outcomeObserved": true,
+    "usageReported": false,
+    "providerEvidenceVerified": false
+  },
+  "providerEvidence": "NOT_VERIFIED",
+  "limitations": [
+    "SYNTHETIC_ONLY",
+    "NO_DATABASE_AUTHORITY",
+    "NO_PROVIDER_USAGE_EXPORT"
+  ]
+}

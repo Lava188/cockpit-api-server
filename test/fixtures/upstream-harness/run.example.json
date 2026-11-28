@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "runId": "5b6bbc79-725f-4144-b440-d7f4010801fd",
+  "approvalRef": "example-owner-approval",
+  "operatorApprovalRef": "example-run-approval",
+  "workload": "direct-json",
+  "limits": {
+    "requestCount": 1,
+    "maxOutputTokens": 32,
+    "maxDurationMs": 10000
+  },
+  "measurementMode": "RESPONSE_ONLY",
+  "resultDirectory": ".test-data/upstream-harness",
+  "stopConditions": [
+    "deadline",
+    "budget",
+    "response-error",
+    "uncertain-dispatch"
+  ],
+  "scopeRef": "example-api-project"
+}

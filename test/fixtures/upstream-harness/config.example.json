@@ -1,0 +1,5 @@
+{
+  "TEST_UPSTREAM_BASE_URL": "https://provider.example.test/v1",
+  "TEST_UPSTREAM_MODEL": "example-model",
+  "TEST_UPSTREAM_API_KEY": "REPLACE_ONLY_AFTER_B2_APPROVAL"
+}

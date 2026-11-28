@@ -1,5 +1,7 @@
 # Task 1.5.5B.2 — Chuẩn bị xác minh trực tiếp upstream
 
+> Các mục Preparation ghi lại checkpoint đã duyệt. Các lệnh hiện hành nằm ở phần Execution Readiness cuối tài liệu.
+
 ## Phạm vi và checkpoint
 
 HEAD `6a7d2daa8a2cf5e6867fb10bfb501ccf7e729192`, parent `57f425df374b9fb55d063422e316c765d8c3b191`, subject `Isolated Upstream Test Harness`. ZIP B.1 SHA-256 `a1e0bea74bd9a058aaf531d156b4f0e7eab0fb4ff4739ec626498d1576fffeea` có 229 tệp và 228 mục manifest. Đã đối chiếu CRC, 197 tệp nguồn đã commit, 186 tệp baseline, 184 tệp bảo vệ và 24 migration. Git index và working tree ban đầu sạch. Snapshot baseline từ `git archive HEAD`, dependencies dùng junction, không sao chép `.env`.
@@ -50,3 +52,28 @@ Một spending alert chỉ báo ngưỡng. Kể cả cơ chế provider công b�
 Trước test thật, chốt quyền đọc Usage độc lập với key inference, scope và baseline/window/reset/precision. Trong test, ghi số request đã cấp và thử, từng outcome và alias. Sau test, lấy independent record qua kênh provider cho phép. Request join cần đúng scope/model/time và ID đã capture; ambiguous records hoặc thiếu ID giữ riêng. Nếu chỉ có bucket, ghi delta token trong window kiểm soát cùng unit và filters. Reporting chưa ổn định, reset, rounding, phần trăm hoặc hoạt động khác làm phép đo inconclusive. Hai credential khác nhau chưa chứng minh allowance độc lập. [Phương pháp Task A](task-1.5.5-quota-attribution-plan.md) · [Tài liệu request ID](https://developers.openai.com/api/reference/overview)
 
 Dùng `VERIFIED_BY_PROVIDER_EVIDENCE` khi có bằng chứng độc lập nối đúng request/meter/scope, `SUPPORTED_BY_CORRELATED_OBSERVATION` cho quan sát bucket kiểm soát được, `INCONCLUSIVE` khi dữ liệu không đủ, và `NOT_VERIFIED` khi chưa chạy thật. Join synthetic chỉ chứng minh kỹ thuật so sánh, không nâng confidence. Mở B.3 chỉ sau direct verification thực được duyệt và review design authority ở B.1. [Runbook PowerShell](task-1.5.5b2-windows-runbook.md)
+
+## Execution Readiness
+
+Runner `execute` chỉ hỗ trợ OpenAI application API tại `https://api.openai.com/v1`, với project và organization đã ký chạy kèm trong header. API key phải là key ứng dụng trong project đã được review. Các lệnh đang dùng ở bình thường, bao gồm Gateway maintenance và mock, không tự mở đường gửi. Cổng thực thi kiểm biến bật theo từng phiên, manifest, run plan, digest cố định, review cost scope và hai chữ ký Ed25519 từ hai public key đã được xác minh ngoài băng. Bộ mã chỉ xác minh chữ ký và giới hạn số. Người ký phải xác minh quyền sử dụng API, model, nguồn độc lập và bằng chứng trần chi phí thực. [OpenAI API overview](https://developers.openai.com/api/reference/overview)
+
+| Finding | Kết quả |
+| --- | --- |
+| B2-F01 | Lệnh `execute` dùng chung pipeline direct JSON/SSE với mock và chỉ gửi B203 rồi B204. HTTPS allowlist cố định, kiểm DNS/IP, TLS, redirect và thời gian từ policy đã duyệt. |
+| B2-F02 | Report thực ghi `dispatchedAt` và `completedAt` theo từng attempt. Provider record tách `executedAt`, `accountedAt`, `reportedAt` và `collectedAt`. Match dựa trên hash ID, model, scope và thời điểm thực thi. Các mốc đối soát đến muộn hợp lệ đến khi hết TTL. Record từ lượt khác, sai thứ tự hoặc từ tương lai bị loại. Nếu timestamp chỉ ở mức bucket, dùng window evidence. |
+| B2-F03 | Hai chữ ký bao phủ phê duyệt, scope, review và trần chi phí tối đa gồm overrun. Trần được ký phải dương và không vượt giới hạn Owner. Ledger ghi trước POST và giữ claim khi lỗi hoặc timeout. Ledger ở một thư mục Windows cố định với ACL được kiểm. Cần lưu ledger qua restart và giữ đến hết hiệu lực approval. |
+| B2-F04 | DACL thư mục private chỉ cho Windows user hiện tại và SYSTEM, chặn inheritance ở root và kiểm cây dữ liệu. Private join key có TTL. Cleanup xóa key và evidence import của run, giữ report/ledger. PowerShell helper từ chối reparse point và ACL mở ngoài danh sách. |
+
+Schema report v3 cho execution đã chuẩn bị, luôn bắt đầu ở `NOT_VERIFIED`. Chỉ lệnh so sánh offline đọc bản ghi đã được reviewer ký và ràng buộc vào đúng hash báo cáo. Request-level usage match đủ điều kiện có thể được phân loại `VERIFIED_BY_PROVIDER_EVIDENCE`. Bucket kiểm soát được chỉ có thể đạt `SUPPORTED_BY_CORRELATED_OBSERVATION`. Scope hoặc timestamp không đủ bằng chứng dẫn đến `INCONCLUSIVE`. Dữ liệu mock luôn giữ `NOT_VERIFIED`. Kết quả chỉ áp dụng cho Usage đã đối chiếu, không suy ra độc lập của allowance.
+
+Chưa có manifest được duyệt, nguồn bằng chứng provider được xác minh hoặc trần chi phí thật trong phiên này. **EXTERNAL EXECUTION BLOCKED · ACTUAL PROVIDER INFERENCE NOT_STARTED · ACTUAL PROVIDER USAGE NOT_VERIFIED.** Không có thay đổi routing, dữ liệu bán hàng, grants hoặc migration. [Runbook Windows](task-1.5.5b2-windows-runbook.md)
+
+## Final Patch — Quy tắc F02 cho Usage theo cửa sổ
+
+Cửa sổ phải qua các kiểm tra provider, scope, model, thời gian, reset, rounding, báo cáo hoàn tất và hoạt động ngoài run hiện có. Khi các kiểm tra đạt, giữ `delta = final - initial` dưới dạng chuỗi thập phân, kể cả khi không đủ bằng chứng để quy thuộc. Khi cửa sổ không đạt, trả `delta: null`.
+
+- Chỉ trả `SUPPORTED_BY_CORRELATED_OBSERVATION` cho báo cáo thật khi có ít nhất một attempt, **mọi** attempt có Usage `valid` và tổng `totalTokens` bằng đúng delta dương. So sánh và cộng bằng `BigInt`.
+- Usage `missing`, `invalid`, `conflicting` hoặc `incomplete`, danh sách attempt rỗng, hoặc tổng lệch đồng hồ provider đều trả `INCONCLUSIVE`. B.2 hiện chưa có hợp đồng đã duyệt để áp dụng ngoại lệ cho số liệu lệch.
+- Nếu cả tổng và delta đều bằng 0, trả `WINDOW_OBSERVED` để ghi nhận hai quan sát khớp, với confidence `INCONCLUSIVE` vì chưa có bằng chứng tiêu thụ dương. Usage tổng hợp giữ `NOT_VERIFIED` cho mọi kết quả. Đối chiếu từng request giữ quy tắc hiện có.
+
+External runner chỉ hỗ trợ OpenAI application API chính thức. Cockpit Tools và adapter khác chưa được xác minh và nằm ngoài contract runner. Hai khóa ký cục bộ kiểm chữ ký và tách hai khóa, còn xác minh danh tính, đăng ký khóa tin cậy và phê duyệt reviewer là điều kiện vận hành. Giới hạn chi phí do provider cưỡng chế trên scope thật vẫn chưa được xác minh. External execution tiếp tục BLOCKED.

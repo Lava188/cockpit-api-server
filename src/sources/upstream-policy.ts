@@ -83,7 +83,13 @@ export class UpstreamPolicy {
     return addresses[0];
   }
   async request(base: string, credential: string, signal: AbortSignal, body: object, executionDeadline?: number,
-    observe?: (metadata: UpstreamResponseMetadata) => void): Promise<Response> {
+    observe?: (metadata: UpstreamResponseMetadata) => void,
+    openaiScope?: Readonly<{project: string; organization: string}>): Promise<Response> {
+    if (openaiScope && (base !== 'https://api.openai.com/v1' ||
+        !/^proj_[A-Za-z0-9_-]{1,96}$/.test(openaiScope.project) ||
+        !/^org[-_][A-Za-z0-9_-]{1,96}$/.test(openaiScope.organization))) {
+      throw new Error('Invalid application API scope');
+    }
     const destination = await this.destination(base, signal);
     signal.throwIfAborted();
     if(executionDeadline!==undefined && Date.now()>=executionDeadline) throw new Error('Upstream execution deadline expired');
@@ -96,7 +102,8 @@ export class UpstreamPolicy {
           if (options.all) callback(null,[destination]);
           else callback(null,destination.address,destination.family);
         }) as LookupFunction,
-        headers:{Authorization:`Bearer ${credential}`,'Content-Type':'application/json',Accept:'application/json, text/event-stream'},
+        headers:{Authorization:`Bearer ${credential}`,'Content-Type':'application/json',Accept:'application/json, text/event-stream',
+          ...(openaiScope && {'OpenAI-Project':openaiScope.project,'OpenAI-Organization':openaiScope.organization})},
       }, response=>{
         const status = response.statusCode ?? 502;
         if (observe) {

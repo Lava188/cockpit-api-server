@@ -23,7 +23,7 @@ function configuration(approval) {
   return { TEST_UPSTREAM_BASE_URL: approval.endpoint, TEST_UPSTREAM_MODEL: approval.model };
 }
 
-// Synthetic fixture approval. The external CLI has no sender and never reads a credential.
+// The mock always uses a synthetic approval and credential.
 function syntheticPlan(now = Date.now(), limits = basePlan.limits) {
   const approval = { ...structuredClone(baseApproval), status: 'APPROVED', provider: 'loopback-mock', model: MODEL,
     validFrom: new Date(now - 1000).toISOString(), validUntil: new Date(now + 120000).toISOString() };
@@ -61,7 +61,7 @@ async function readStream(response, observer, observeEvent, signal) {
   return observer.finish();
 }
 
-async function attemptDirect({ policy, base, plan, model, workload, key, budget, parentSignal, releaseTerminal }) {
+async function attemptDirect({ policy, base, plan, model, workload, key, budget, parentSignal, runSignal, runDeadline, releaseTerminal, credential, providerScope }) {
   const { readJson } = await import('../../dist/provider/sanitize.js');
   const { authoritativeJson } = await import('../../dist/protocol/responses.js');
   const { UsageObservation } = await import('../../dist/protocol/usage.js');
@@ -69,15 +69,18 @@ async function attemptDirect({ policy, base, plan, model, workload, key, budget,
   const stream = workload === 'B204';
   const request = bodyFor(model, stream, plan.limits);
   if (Buffer.byteLength(request.input) > plan.maxInputBytes) throw new Error('INPUT_LIMIT');
-  const collector = createCorrelationCollector('synthetic', key, CREDENTIAL);
+  const collector = createCorrelationCollector(providerScope ? 'openai' : 'synthetic', key, credential);
   const timer = AbortSignal.timeout(Math.min(plan.requestTimeoutMs, budget.remainingMs()));
   const transportAbort = new AbortController();
-  const signal = AbortSignal.any([timer, transportAbort.signal, parentSignal]);
+  const signal = AbortSignal.any([timer, transportAbort.signal, runSignal]);
   signal.throwIfAborted();
+  if (Date.now() >= runDeadline) throw new Error('RUN_DEADLINE');
   budget.attempt(request.max_output_tokens);
+  const dispatchedAt = new Date().toISOString();
   const start = performance.now();
   const elapsed = () => Math.round(performance.now() - start);
   const usage = new UsageObservation();
+  const streamEvents = { data: 0, text: 0, terminal: 0 };
   let httpStatus = null, outcome = 'failed', firstEvent = null, firstText = null;
   let modelMatched = false, semanticMatch = false, lifecycleComplete = false;
   function observeResponse(response) {
@@ -87,10 +90,10 @@ async function attemptDirect({ policy, base, plan, model, workload, key, budget,
     semanticMatch = acknowledgement(response);
   }
   try {
-    const response = await policy.request(base, CREDENTIAL, signal, request, Date.now() + budget.remainingMs(), observation => {
+    const response = await policy.request(base, credential, signal, request, Math.min(runDeadline, Date.now() + budget.remainingMs()), observation => {
       httpStatus = observation.status;
       collector.observeHeaders({ 'x-request-id': observation.requestId });
-    });
+    }, providerScope);
     if (!stream || !response.ok) {
       if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
         throw new Error('INVALID_JSON_CONTENT_TYPE');
@@ -104,20 +107,25 @@ async function attemptDirect({ policy, base, plan, model, workload, key, budget,
       if (response.ok) observeResponse(raw);
     } else {
       let status, deltaText = '', sequence = -1;
-      const observer = new SseObserver(CREDENTIAL, undefined, true);
+      const observer = new SseObserver(credential, undefined, true);
       const clean = await readStream(response, observer, (event, frameResult) => {
-        if (event) firstEvent ??= elapsed();
+        if (event) {
+          streamEvents.data++;
+          firstEvent ??= elapsed();
+        }
         if (event?.sequence_number !== undefined) {
           if (!Number.isSafeInteger(event.sequence_number) || event.sequence_number <= sequence) throw new Error('INVALID_SEQUENCE');
           sequence = event.sequence_number;
         }
         if (event?.type === 'response.output_text.delta' && typeof event.delta === 'string' && event.delta) {
           if (status) throw new Error('DELTA_AFTER_TERMINAL');
+          streamEvents.text++;
           firstText ??= elapsed();
           releaseTerminal();
           deltaText = (deltaText + event.delta.slice(0, ACK.length + 1)).slice(0, ACK.length + 1);
         }
         if (frameResult.terminal) {
+          streamEvents.terminal++;
           status = frameResult.outcome;
           usage.observe(frameResult.usage);
           if (status === 'completed') observeResponse(event?.response);
@@ -128,13 +136,14 @@ async function attemptDirect({ policy, base, plan, model, workload, key, budget,
       semanticMatch &&= deltaText === ACK;
     }
   } catch {
-    outcome = parentSignal.aborted ? 'cancelled' : timer.aborted || budget.remainingMs() === 0 ? 'timeout' :
+    outcome = parentSignal.aborted ? 'cancelled' : timer.aborted || runSignal.aborted || budget.remainingMs() === 0 ? 'timeout' :
       firstEvent !== null ? 'incomplete' : 'failed';
     lifecycleComplete = false;
   } finally {
     transportAbort.abort();
   }
   return { workload, httpStatus, outcome, modelMatched, semanticMatch,
+    ...(providerScope && { dispatchedAt, completedAt: new Date().toISOString(), streamEvents: stream ? streamEvents : null }),
     latencyMs: { firstEvent, firstText, total: elapsed() }, usage: usage.summary(lifecycleComplete),
     correlation: collector.summary() };
 }
@@ -185,8 +194,6 @@ async function runLocal(root, { mode = 'normal', artifacts = syntheticPlan(), si
       res.end();
     } catch { res.destroy(); }
   });
-  const startedAt = new Date().toISOString();
-  const budget = createBudget(plan.limits), attempts = [];
   try {
     await new Promise((done, fail) => {
       server.once('error', fail);
@@ -194,27 +201,8 @@ async function runLocal(root, { mode = 'normal', artifacts = syntheticPlan(), si
     });
     const base = 'http://127.0.0.1:' + server.address().port + '/v1';
     const policy = new UpstreamPolicy({ SOURCE_INTERNAL_ENDPOINTS: JSON.stringify([{ baseUrl: base, addresses: ['127.0.0.1'] }]) });
-    for (const workload of WORKLOADS) {
-      if (!budget.remainingMs() || signal.aborted) break;
-      let observation;
-      try { observation = await attemptDirect({ policy, base, plan, model: approval.model,
-        workload, key, budget, parentSignal: signal, releaseTerminal: terminalGate.resolve }); }
-      catch (error) { if (signal.aborted || error.message === 'RUN_DEADLINE') break; throw error; }
-      attempts.push(observation);
-      if (observation.outcome !== 'completed' || !observation.modelMatched || !observation.semanticMatch ||
-          ['invalid', 'conflicting', 'incomplete'].includes(observation.usage.state)) break;
-    }
-    budget.stop();
-    const report = { schemaVersion: 2, synthetic: true, stage: 'direct-loopback', runId: plan.runId,
-      approvalRef: approval.approvalRef, operatorApprovalRef: plan.operatorApprovalRef,
-      providerAlias: approval.provider, modelAlias: approval.model, scopeAlias: approval.scopeRef,
-      startedAt, endedAt: new Date().toISOString(), authorizedCount: plan.limits.requestCount, attemptedCount: budget.attempted,
-      independentEvidenceAvailability: 'SYNTHETIC_RECORDS_ONLY', attributionConfidence: 'NOT_VERIFIED',
-      limitations: ['SYNTHETIC_ONLY', 'NO_PROVIDER_ACCOUNT_EVIDENCE'], attempts };
-    if (!validReport(report)) throw new Error('INVALID_REPORT');
-    const publicDirectory = join(root, 'reports');
-    await mkdir(publicDirectory, { recursive: true });
-    await writeFile(join(publicDirectory, report.runId + '.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
+    const report = await runDirect(root, { approval, plan, policy, base, signal, synthetic: true,
+      credential: CREDENTIAL, joinKey: key, releaseTerminal: terminalGate.resolve, started: Date.now() });
     return { report, requests };
   } finally {
     terminalGate.resolve();
@@ -223,12 +211,70 @@ async function runLocal(root, { mode = 'normal', artifacts = syntheticPlan(), si
   }
 }
 
+async function runDirect(root, { approval, plan, policy, base, signal, synthetic, credential, joinKey,
+  releaseTerminal = () => {}, providerScope, started }) {
+  const startedAt = new Date(started).toISOString();
+  const budget = createBudget(plan.limits);
+  const runDeadline = started + plan.limits.maxDurationMs;
+  const runSignal = AbortSignal.any([signal, AbortSignal.timeout(Math.max(0,
+    Math.min(plan.limits.maxDurationMs, runDeadline - Date.now())))]);
+  const attempts = [];
+  for (const workload of WORKLOADS) {
+    if (!budget.remainingMs() || runSignal.aborted || Date.now() >= runDeadline) break;
+    let observation;
+    try { observation = await attemptDirect({ policy, base, plan, model: approval.model, workload,
+      key: joinKey, budget, parentSignal: signal, runSignal, runDeadline, releaseTerminal, credential, providerScope }); }
+    catch (error) { if (runSignal.aborted || error.message === 'RUN_DEADLINE') break; throw error; }
+    attempts.push(observation);
+    if (observation.outcome !== 'completed' || !observation.modelMatched || !observation.semanticMatch ||
+        ['invalid', 'conflicting', 'incomplete'].includes(observation.usage.state)) break;
+  }
+  budget.stop();
+  const report = { schemaVersion: synthetic ? 2 : 3, synthetic,
+    stage: synthetic ? 'direct-loopback' : 'direct-application-api', runId: plan.runId,
+    approvalRef: approval.approvalRef, operatorApprovalRef: plan.operatorApprovalRef,
+    providerAlias: approval.provider, modelAlias: approval.model, scopeAlias: approval.scopeRef,
+    startedAt, endedAt: new Date().toISOString(), authorizedCount: plan.limits.requestCount, attemptedCount: budget.attempted,
+    independentEvidenceAvailability: synthetic ? 'SYNTHETIC_RECORDS_ONLY' : approval.usageEvidence,
+    attributionConfidence: 'NOT_VERIFIED',
+    limitations: synthetic ? ['SYNTHETIC_ONLY', 'NO_PROVIDER_ACCOUNT_EVIDENCE'] :
+      ['RESPONSE_USAGE_ONLY', 'INDEPENDENT_REVIEW_PENDING'], attempts };
+  if (!validReport(report)) throw new Error('INVALID_REPORT');
+  const publicDirectory = join(root, 'reports');
+  await mkdir(publicDirectory, { recursive: true });
+  await writeFile(join(publicDirectory, report.runId + '.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
+  return report;
+}
+
 function syntheticRecords(report) {
   return PROVIDER_RECORDS.map(entry => ({ ...entry, providerAlias: 'loopback-mock',
     scopeAlias: report.scopeAlias, modelAlias: MODEL, observedAt: report.endedAt }));
 }
 
 async function main([command, ...args], env) {
+  const external = require('./external.cjs');
+  if (command === 'execute') {
+    const cancellation = new AbortController();
+    const stop = () => cancellation.abort();
+    process.once('SIGINT', stop);
+    try {
+      const report = await external.execute(runDirect, args, env, cancellation.signal);
+      console.log(JSON.stringify({ runId: report.runId, attempted: report.attemptedCount,
+        attributionConfidence: report.attributionConfidence }));
+      return report.attempts.length === 2 && report.attempts.every(item =>
+        item.outcome === 'completed' && item.modelMatched && item.semanticMatch &&
+        ['valid', 'missing'].includes(item.usage.state)) ? 0 : 1;
+    } finally { process.removeListener('SIGINT', stop); }
+  }
+  if (command === 'compare-reviewed' && args.length === 1) {
+    console.log(JSON.stringify(await external.compare(args[0])));
+    return 0;
+  }
+  if (command === 'cleanup-private' && args.length === 1) {
+    await external.cleanup(args[0]);
+    console.log(JSON.stringify({ status: 'PRIVATE_JOIN_MATERIAL_REMOVED' }));
+    return 0;
+  }
   if (command === 'fingerprint' && args.length === 2) {
     const [approval, plan] = await Promise.all(args.map(readDocument));
     console.log(JSON.stringify({ planSha256: planDigest(approval, plan), externalExecution: 'DISABLED' }));
@@ -265,8 +311,10 @@ async function main([command, ...args], env) {
 
 if (require.main === module) main(process.argv.slice(2), process.env).then(code => {
   process.exitCode = code;
-}).catch(() => {
-  console.error('DIRECT_HARNESS_FAILED');
+}).catch(error => {
+  const message = error?.message;
+  console.error(typeof message === 'string' && /^[A-Z_]{1,64}$/.test(message) ?
+    message : 'DIRECT_HARNESS_FAILED');
   process.exitCode = 1;
 });
-module.exports = { runLocal, syntheticPlan, syntheticRecords };
+module.exports = { runLocal, syntheticPlan, syntheticRecords, runDirect };

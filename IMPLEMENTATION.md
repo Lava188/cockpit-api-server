@@ -3611,3 +3611,72 @@ Lệnh `runner.cjs local`, `fingerprint` và `cleanup-mock-join` có exit 0. Pre
 - Thêm `test/upstream-direct.test.cjs` và `authorization.cjs`, `report.cjs`, `runner.cjs` trong `test/upstream-direct/`.
 - Thêm `approval.example.json`, `run.example.json`, `review.example.json`, `report.schema.json` và `report.example.json` trong `test/fixtures/upstream-direct/`.
 - Tổng cộng 4 tệp sửa, 11 tệp thêm, 0 tệp xóa. ZIP review để ngoài repo, giữ 24 migrations, logs, manifests, full patch và verifier độc lập. Chưa có chấp nhận độc lập cho B.2 hoặc approval để chạy thật.
+
+# Task 1.5.5B.2 — External Execution Readiness
+
+**IMPLEMENTATION COMPLETE · LOCAL VERIFICATION COMPLETE · EXTERNAL EXECUTION BLOCKED · ACTUAL PROVIDER INFERENCE NOT_STARTED · ACTUAL PROVIDER USAGE NOT_VERIFIED.**
+
+Checkpoint `4fcad0dbf5bdf7961b139ab60ca36ecffc72f4bc`, parent `6a7d2daa8a2cf5e6867fb10bfb501ccf7e729192`, subject `Direct Upstream Verification Preparation`. Working tree ban đầu sạch. ZIP B.2 Preparation có SHA-256 `1c4a4ddaee1f40aad071095aa068a6c62250e1b72b041d7ca427351b3103cbed`. Đã đối chiếu 252 archive members, 251 mục manifest, 208 tệp commit và migrations 001–024. Baseline chạy từ Git archive tách riêng.
+
+- **B2-F01** thêm entrypoint operator `execute` dành riêng cho official OpenAI Responses application API. Dùng chung bộ thực thi B203/B204 với mock, pin endpoint, project, organization, model và payload.
+- **B2-F02** tách thời gian dispatch/completion khỏi execution/accounting/reporting/collection của provider evidence. Join cho phép reporting delay trong TTL, giữ receipt cùng request và không xét các records ngoài execution window hoặc scope. Evidence được reviewer ký và bind với report.
+- **B2-F03** giữ giới hạn hai POST, no retry, deadlines và ledger một lần. Hai chữ ký độc lập bao phủ approval, model/scope, review và trần chi phí bằng số. Thiếu tài liệu về hard provider bound, overrun hoặc quyền API thì vẫn bị chặn.
+- **B2-F04** kho Windows dùng DACL kiểm tra thay vì POSIX file modes. Root thuộc operator, tệp con có thể mang owner Administrators trên phiên nâng quyền nhưng ACL allowlist vẫn chỉ có operator và SYSTEM. TTL và cleanup giữ riêng khóa join, evidence và ledger.
+
+Không gửi provider, không lấy credential thật và không triển khai B.3. Gateway thường giữ 503 sau xác thực. B.2 cần independent technical acceptance, evidence provider/cost thực và sự chấp thuận của Owner trước khi chạy thật. [Thiết kế B.2](docs/task-1.5.5b2-direct-upstream-verification.md) · [Runbook](docs/task-1.5.5b2-windows-runbook.md)
+
+## Xác minh
+
+Windows 11 Pro x64 build 10.0.26200, PowerShell 5.1.26100.9444, Node 24.22.0, npm 11.19.1, PostgreSQL tạm 18.6, Git 2.50.0.windows.1. Ngày 29/11/2026, Asia/Saigon. Baseline và final dùng snapshot cô lập và dependencies đã cài qua junction. Hai suite dùng PostgreSQL chạy tuần tự. Yêu cầu giữ máy thức chỉ có hiệu lực trong tiến trình validation.
+
+| Lệnh | Exit | Đạt/Tổng | Lá | Cha | Fail/Cancel/Skip/Todo | Giây runner |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| `npm.cmd test (snapshot Git B.2 Preparation)` | 0 | 307/307 | 288 | 19 | 0/0/0/0 | 444.027 |
+| `node --test test/upstream-execution.test.cjs` | 0 | 3/3 | 3 | 0 | 0/0/0/0 | 4.870 |
+| `node --test test/upstream-direct.test.cjs` | 0 | 10/10 | 8 | 2 | 0/0/0/0 | 1.140 |
+| `npm.cmd test` | 0 | 310/310 | 291 | 19 | 0/0/0/0 | 449.212 |
+| `npm.cmd run test:integration` | 0 | 239/239 | 222 | 17 | 0/0/0/0 | 300.886 |
+
+Build, secret scan và whitespace đều exit 0. Mock CLI exit 0. Preflight mặc định exit 1 theo thiết kế. Secret scan dùng snapshot không có tệp môi trường. Lệnh và log đầy đủ nằm trong review/validation.
+
+Lượt focused đầu tiên exit 1, đạt 2/3, 3 lá, 0 cha, fail/cancel/skip/todo là 1/0/0/0. Windows gán quyền sở hữu Administrators cho tệp con do process nâng quyền tạo. Kiểm ACL sửa cách xét owner đó và tiếp tục từ chối ACE ngoài operator/SYSTEM. Focused chạy lại đạt. Log đầu tiên được lưu.
+
+Lượt kiểm ZIP đầu phát hiện file report mock có chuỗi backslash và n ở cuối, khiến JSON parser từ chối. Đã sửa newline khi ghi và thêm assertion đọc lại report từ đĩa. Sau khi sửa đã chạy focused, direct suite để kiểm đúng lỗi ghi report, rồi chạy lại full và integration tuần tự. Log xác minh trước và sau sửa được giữ trong hồ sơ.
+
+## Trạng thái nghiệm thu
+
+| Hạng mục | Trạng thái | Bằng chứng |
+| --- | --- | --- |
+| Checkpoint và migrations | Đạt | HEAD, parent, SHA-256, CRC, 208 tệp nguồn và 24 migration đối chiếu theo byte. |
+| B2-F01 | Đạt cục bộ | Runner execute yêu cầu hai chữ ký và scope HTTPS đã ký. Test đi qua cổng đến handoff giả lập, không kết nối remote. |
+| B2-F02 | Đạt cục bộ | Request ID, execution time và ba mốc đối soát tách riêng. Test dữ liệu muộn, record ngoài scope/window, chữ ký evidence và confidence. |
+| B2-F03 | Đạt cục bộ | Scope, plan, cost bound, signature tamper, expiry và ledger một lần. Test giữ đúng cap hai POST cùng deadline và no retry. |
+| B2-F04 | Đạt cục bộ | ACL Windows, inheritance, Everyone bị từ chối, TTL và cleanup. Ledger vẫn giữ. |
+| JSON, SSE và Usage | Đạt cục bộ | Mock JSON zero, SSE incremental, terminal, decimal Usage và NULL trong regression. |
+| Gateway, fixtures và business | Đạt | Original regression giữ từng test entry. G16 giữ authenticated 503. Không có thay đổi migrations, routing hoặc privileges. |
+| Full/integration/build/secret/diff | Đạt | Lệnh, counts và log trong hồ sơ review. |
+| ZIP | Đạt | CRC, size, SHA-256, manifests và reconstruction hai chiều. |
+| Provider authorization và cost scope thực | BLOCKED | Thiếu hồ sơ scope thật, trần provider đã xác minh và hai chữ ký đã duyệt. |
+| Inference và provider Usage thật | NOT_STARTED / NOT_VERIFIED | Chỉ chạy loopback và preflight ngoại tuyến. |
+
+## Tệp thay đổi
+
+Sửa hai tài liệu B.2, `IMPLEMENTATION.md`, `scripts/test-maintenance.cjs`, `src/sources/upstream-policy.ts`, cùng `authorization.cjs`, `report.cjs` và `runner.cjs` trong `test/upstream-direct/`. Thêm `test/upstream-direct/external.cjs`, `test/upstream-direct/private-store.ps1` và `test/upstream-execution.test.cjs`. Không xóa tệp. ZIP ngoài repo loại credential, private evidence và authorization ledger.
+
+# Task 1.5.5B.2 — Execution Readiness Final Patch
+
+Đã đối chiếu 211 tệp nguồn với ZIP prepatch SHA-256 `04e4e1128fcf3c3247f82a8963a290bb654d6ee9e49ce490a6e533fec644d630` và giữ snapshot cô lập. HEAD Preparation là `4fcad0dbf5bdf7961b139ab60ca36ecffc72f4bc`. Migrations 001–024 khớp byte. Mọi thay đổi Execution Readiness trước patch nằm trong delta từ commit.
+
+**F02.** Prepatch trả `SUPPORTED_BY_CORRELATED_OBSERVATION` với Usage 0 + 12 và provider 100 → 100. Assertion tái hiện exit 1, đạt 0/1, có 1 lá và 0 cha, fail/cancel/skip/todo là 1/0/0/0. Sau sửa, kết quả là `INCONCLUSIVE` cùng delta `"0"`. Confidence chỉ được nâng khi cửa sổ hợp lệ, danh sách attempt có ít nhất một mục, tất cả Usage là `valid` và tổng BigInt bằng đúng delta dương. Matching zero giữ `WINDOW_OBSERVED` với `INCONCLUSIVE`. Không có ngoại lệ đã duyệt cho delta lệch. Request-level matching giữ nguyên, synthetic luôn `NOT_VERIFIED`. [Thiết kế B.2](docs/task-1.5.5b2-direct-upstream-verification.md#final-patch--quy-tắc-f02-cho-usage-theo-cửa-sổ)
+
+| Lệnh | Exit | Đạt/Tổng | Lá | Cha | Fail/Cancel/Skip/Todo |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `node --test test/upstream-execution.test.cjs` | 0 | 4/4 | 4 | 0 | 0/0/0/0 |
+| `node --test test/upstream-direct.test.cjs` | 0 | 10/10 | 8 | 2 | 0/0/0/0 |
+| `node --test test/upstream-harness.test.cjs` | 0 | 12/12 | 10 | 2 | 0/0/0/0 |
+| `npm.cmd test` | 0 | 311/311 | 292 | 19 | 0/0/0/0 |
+| `npm.cmd run test:integration` | 0 | 240/240 | 223 | 17 | 0/0/0/0 |
+
+Windows PowerShell, Node 24.22.0, npm 11.19.1, PostgreSQL tạm 18.6. Full và integration chạy tuần tự trong snapshot cô lập. Build, secret scan và whitespace có exit 0. Danh sách test được đối chiếu đủ 310 mục full và 239 mục integration prepatch. Log và exit codes nằm trong ZIP.
+
+Patch chỉ sửa `test/upstream-direct/report.cjs`, thêm assertion vào `test/upstream-execution.test.cjs` và cập nhật hai tài liệu B.2 cùng mục báo cáo này. Gateway ordinary giữ authenticated 503. Chưa thay đổi approval, endpoint, routing, privileges hoặc commerce. External runner chỉ hỗ trợ OpenAI application API chính thức. Cockpit Tools và adapter khác chưa được xác minh hoặc hỗ trợ. Hai khóa local không xác nhận danh tính reviewer. External execution vẫn BLOCKED, chờ review độc lập, trust enrollment, quyền provider, xác minh cost control và phê duyệt vận hành. Inference thật NOT_STARTED, Usage thực NOT_VERIFIED.

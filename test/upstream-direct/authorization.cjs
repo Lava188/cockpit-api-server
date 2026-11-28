@@ -87,4 +87,4 @@ async function consumeAuthorization(directory, operatorApprovalRef, runId, diges
   }
 }
 
-module.exports = { prepare, planDigest, consumeAuthorization, WORKLOADS, ACK, bodyFor };
+module.exports = { prepare, canonical, planDigest, consumeAuthorization, WORKLOADS, ACK, bodyFor };

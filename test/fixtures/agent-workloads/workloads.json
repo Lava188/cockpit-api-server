@@ -1,0 +1,429 @@
+{
+  "W01": {
+    "request": {
+      "input": "Name the fictional station: Heliotrope.",
+      "instructions": "Repeat only the station name."
+    },
+    "response": {
+      "id": "resp_basic",
+      "status": "completed",
+      "output": [
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "Heliotrope",
+              "annotations": []
+            }
+          ]
+        }
+      ],
+      "usage": {
+        "input_tokens": 12,
+        "output_tokens": 3,
+        "total_tokens": 15
+      }
+    }
+  },
+  "W02": {
+    "request": {
+      "input": "Read the two fictional route markers.",
+      "stream": true
+    },
+    "events": [
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 1,
+        "delta": "Étoile "
+      },
+      {
+        "type": "response.output_text.delta",
+        "sequence_number": 2,
+        "delta": "Gate"
+      },
+      {
+        "type": "response.completed",
+        "sequence_number": 3,
+        "response": {
+          "object": "response",
+          "id": "resp_stream",
+          "status": "completed",
+          "output": [],
+          "usage": {
+            "input_tokens": 9,
+            "output_tokens": 2,
+            "total_tokens": 11
+          }
+        }
+      }
+    ]
+  },
+  "W03": {
+    "request": {
+      "input": "Add 17 and 25.",
+      "tools": [
+        {
+          "type": "function",
+          "name": "add",
+          "description": "Add two integers.",
+          "strict": true,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "left": {
+                "type": "integer"
+              },
+              "right": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "left",
+              "right"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ]
+    },
+    "calls": [
+      {
+        "type": "function_call",
+        "id": "fc_add",
+        "call_id": "call_add",
+        "name": "add",
+        "arguments": "{\"left\":17,\"right\":25}",
+        "status": "completed"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "function_call_output",
+        "call_id": "call_add",
+        "output": "42"
+      }
+    ]
+  },
+  "W04": {
+    "request": {
+      "input": "Add 2 and 3 and double 7.",
+      "parallel_tool_calls": true,
+      "tools": [
+        {
+          "type": "function",
+          "name": "add",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "left": {
+                "type": "integer"
+              },
+              "right": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        {
+          "type": "function",
+          "name": "double",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "calls": [
+      {
+        "type": "function_call",
+        "id": "fc_sum",
+        "call_id": "call_sum",
+        "name": "add",
+        "arguments": "{\"left\":2,\"right\":3}"
+      },
+      {
+        "type": "function_call",
+        "id": "fc_twice",
+        "call_id": "call_twice",
+        "name": "double",
+        "arguments": "{\"value\":7}"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "function_call_output",
+        "call_id": "call_twice",
+        "output": "14"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "call_sum",
+        "output": "5"
+      }
+    ]
+  },
+  "W05": {
+    "request": {
+      "instructions": "Use the fictional travel log.",
+      "store": false,
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "In the travel log, Mara visits Juniper Bay."
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "Mara visits Juniper Bay.",
+              "annotations": []
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Which bay did Mara visit?"
+            }
+          ]
+        }
+      ]
+    },
+    "response": {
+      "id": "resp_history",
+      "output": [
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "Juniper Bay",
+              "annotations": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "W06": {
+    "request": {
+      "input": "Remember the invented lantern code AMBER.",
+      "store": true
+    },
+    "response": {
+      "id": "resp_lantern"
+    },
+    "continuation": {
+      "input": "Repeat the lantern code.",
+      "previous_response_id": "resp_lantern"
+    },
+    "continuedResponse": {
+      "id": "resp_lantern_next",
+      "output": [
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "AMBER",
+              "annotations": []
+            }
+          ]
+        }
+      ]
+    },
+    "foreignReferenceHttp": 404
+  },
+  "W07": {
+    "request": {
+      "input": "Return the fictional station as a JSON object.",
+      "reasoning": {
+        "effort": "medium",
+        "summary": "auto"
+      },
+      "text": {
+        "format": {
+          "type": "json_schema",
+          "name": "station",
+          "strict": true,
+          "schema": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "include": [
+        "reasoning.encrypted_content"
+      ],
+      "max_output_tokens": 256
+    },
+    "response": {
+      "id": "resp_station",
+      "output": [
+        {
+          "type": "reasoning",
+          "id": "rs_station",
+          "summary": [
+            {
+              "type": "summary_text",
+              "text": "Selected fictional station name."
+            }
+          ],
+          "encrypted_content": "synthetic-opaque-reasoning"
+        },
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "{\"name\":\"Heliotrope\"}",
+              "annotations": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "W08": {
+    "request": {
+      "input": "Check the fictional instrument."
+    },
+    "cases": [
+      {
+        "mode": "valid",
+        "http": 200,
+        "status": "completed",
+        "quality": "valid",
+        "tokens": [
+          12,
+          3,
+          15
+        ]
+      },
+      {
+        "mode": "zero",
+        "http": 200,
+        "status": "completed",
+        "quality": "valid",
+        "tokens": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "mode": "missing",
+        "http": 200,
+        "status": "completed",
+        "quality": "missing"
+      },
+      {
+        "mode": "invalid",
+        "http": 200,
+        "status": "completed",
+        "quality": "invalid"
+      },
+      {
+        "mode": "conflict",
+        "stream": true,
+        "http": 200,
+        "status": "completed",
+        "quality": "conflicting"
+      },
+      {
+        "mode": "incomplete",
+        "http": 200,
+        "status": "incomplete",
+        "quality": "valid",
+        "tokens": [
+          12,
+          3,
+          15
+        ]
+      },
+      {
+        "mode": "interrupted",
+        "stream": true,
+        "http": 200,
+        "status": "incomplete",
+        "quality": "incomplete"
+      },
+      {
+        "mode": "cancel",
+        "stream": true,
+        "http": 200,
+        "status": "cancelled",
+        "quality": "incomplete"
+      },
+      {
+        "mode": "timeout",
+        "http": 504,
+        "status": "timeout",
+        "quality": "incomplete"
+      },
+      {
+        "mode": "authentication",
+        "upstream": 401,
+        "http": 502,
+        "status": "failed",
+        "quality": "missing"
+      },
+      {
+        "mode": "permission",
+        "upstream": 403,
+        "http": 502,
+        "status": "failed",
+        "quality": "missing"
+      },
+      {
+        "mode": "quota",
+        "upstream": 429,
+        "http": 429,
+        "status": "failed",
+        "quality": "missing"
+      },
+      {
+        "mode": "server",
+        "upstream": 500,
+        "http": 502,
+        "status": "failed",
+        "quality": "missing"
+      },
+      {
+        "mode": "network",
+        "http": 502,
+        "status": "failed",
+        "quality": "incomplete"
+      }
+    ]
+  }
+}

@@ -23,7 +23,7 @@ async function waitFor(read,description) {
   assert.fail('Timed out waiting for '+description);
 }
 
-function localProvider() {
+function localProvider(handleResponse) {
   const sources=new Map(),posts=[];
   let heldResponse;
   const server=createServer((req,res)=>void answer(req,res).catch(error=>res.destroy(error)));
@@ -37,6 +37,7 @@ function localProvider() {
     posts.push({sourceId:source??null,model:body.model,mode});
     assert.ok(source);
     assert.equal(body.model,upstreamModel);
+    if (handleResponse) return handleResponse(body,res,source);
     if(mode==='held') await heldResponse;
     if(mode==='quota'){
       res.writeHead(429,{'content-type':'application/json'}).end(JSON.stringify({error:{type:'insufficient_quota'}}));
@@ -73,8 +74,8 @@ function localProvider() {
   }};
 }
 
-async function setup(t) {
-  const mock=localProvider();
+async function setup(t, { handleResponse } = {}) {
+  const mock=localProvider(handleResponse);
   await new Promise(resolve=>mock.server.listen(0,'127.0.0.1',resolve));
   const endpoint='http://127.0.0.1:'+mock.server.address().port+'/v1';
   const apps=[],pools=[];

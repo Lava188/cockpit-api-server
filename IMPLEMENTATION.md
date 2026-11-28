@@ -3378,3 +3378,74 @@ Windows 11 Pro x64 10.0.26200, Node 24.22.0, npm 11.19.1 và PostgreSQL 18.6 dis
 Build, secret scan và whitespace check đạt. Suite full giữ đủ 244 mục cũ và thêm 17 mục. Log chẩn đoán G-ENV01 giữ kết quả exit 1 trước khi đổi phương thức kiểm graph.
 
 Sửa 4 tệp và thêm 3 tệp. Không có tệp xóa. ZIP Shop_TNS_Task_1.5.4G_End_to_End_Acceptance_Review.zip nằm ngoài repo. Manifest và complete.diff dùng để xác minh byte-for-byte hai checkpoint. Git index sạch.
+
+# Task 1.5.5A — Upstream Capability Audit, Transparent Gateway & Usage Attribution Preparation
+
+## Phạm vi và bằng chứng
+
+HEAD `3ca2f26fefa2ff500af3376f55f0bc8f9f361e19`, parent `fed7131cf1fec682686072f95cbfc3629805ab96`, subject `End-to-end Business Acceptance`. Tree và index sạch lúc bắt đầu. Đã xác minh CRC, SHA-256, 205 mục manifest trong ZIP Task G và đối chiếu 179 tệp nguồn đã commit theo byte. Baseline chạy từ `git archive HEAD` tách riêng. Toàn bộ migrations 001–024 khớp byte. Bản ghi, thời điểm và quyết định lịch sử Task G được giữ trong hồ sơ cũ. [Audit và ma trận phụ thuộc](docs/task-1.5.5a-upstream-capability-audit.md)
+
+Bộ W01–W08 dùng lại graph isolated NestJS, PostgreSQL tạm, quyền fixture, thanh toán tổng hợp và loopback provider. Kiểm model mapping, input/instructions, tools và call IDs, client-managed history, reasoning, SSE phát tăng dần, terminal, exact/nullable Usage và lỗi. Workload W06 cho thấy Gateway truyền `previous_response_id` sang Source của admission mới. Mock trả 404 sau khi Universal chuyển Source. Execution cũ giữ attribution. Cần quyết định ownership/affinity trước thử nghiệm stateful của Task C. Ordinary Gateway giữ 503 sau xác thực. Task A chỉ ghi nhận bằng chứng cục bộ. [Hợp đồng TG01–TG12 và continuity](docs/task-1.5.5-transparent-gateway-contract.md) · [Ma trận protocol và W01–W08](docs/task-1.5.5-agent-compatibility-matrix.md)
+
+Ba stage tương lai tách direct control, Gateway cô lập và native Agent. So semantics và terminal cùng model/config, ghi correlation theo từng lượt, rồi đối chiếu provider export theo scope/window độc lập. Không dùng kết quả phản hồi hay số token do Gateway lưu để kết luận account-level Usage. Provider evidence và khả năng độc lập allowance hiện `NOT_VERIFIED`. Task B cần review độc lập, duyệt provider/adapter, quyền API, endpoint, model, model mapping, số request, input/output, thời lượng, chi phí, evidence/retention và cleanup. Task C cần chọn state policy và client/version. Task D cần scope/reader/correlation thật. Task E tổng hợp release gaps. [Kiến trúc, ngân sách và roadmap](docs/task-1.5.5-real-upstream-test-plan.md) · [Phép đo, confidence và mẫu báo cáo](docs/task-1.5.5-quota-attribution-plan.md)
+
+## Xác minh thực chạy
+
+Windows 11 Pro x64 10.0.26200 (25H2), PowerShell 5.1.26100.9444, Node.js 24.22.0, npm 11.19.1, embedded PostgreSQL 18.6, Git 2.50.0.windows.1. Snapshot baseline và snapshot cuối dùng dependencies đã cài qua junction, database test riêng tại loopback và không chép các tệp môi trường cục bộ. Dùng giờ Asia/Saigon cho ngày hồ sơ 28/11/2026.
+
+| Lệnh | Exit | Đạt/Tổng | Lá | Cha | Fail/Cancel/Skip/Todo | Giây runner |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| `npm.cmd test (snapshot Git Task G)` | 0 | 261/261 | 248 | 13 | 0/0/0/0 | 480.876 |
+| `node --test test/agent-contract.test.cjs` | 0 | 24/24 | 22 | 2 | 0/0/0/0 | 14.458 |
+| `node --test --test-concurrency=1 test/gateway-transport.test.cjs test/protocol-usage.test.cjs test/sse.test.cjs test/sanitize.test.cjs test/transport-security.test.cjs` | 0 | 78/78 | 74 | 4 | 0/0/0/0 | 5.292 |
+| `node --test test/commerce.test.cjs` | 0 | 37/37 | 36 | 1 | 0/0/0/0 | 143.983 |
+| `node --test test/shop-tns-e2e.test.cjs` | 0 | 17/17 | 16 | 1 | 0/0/0/0 | 35.693 |
+| `npm.cmd test` | 0 | 285/285 | 270 | 15 | 0/0/0/0 | 528.080 |
+| `npm.cmd run test:integration` | 0 | 214/214 | 201 | 13 | 0/0/0/0 | 333.368 |
+
+Build standalone, secret scan và whitespace kiểm từ các lệnh `npm.cmd run build`, `npm.cmd run check:secrets` và `git diff --check`. Xem mã thoát và log trong `review/validation`. Node test inventory giữ tên nhóm và ca lá. suite full/integration chỉ thêm contract Agent.
+
+## Ma trận nghiệm thu Task A
+
+| ID | Trạng thái | Bằng chứng |
+| --- | --- | --- |
+| AC01 | Đạt | HEAD/parent/subject, ZIP Task G, 179 tệp khớp byte. |
+| AC02 | Đạt | Snapshot Task G đạt 261/261. Inventory xác minh cả 261 mục vẫn chạy trong full mới. |
+| AC03 | Đạt | 24 SHA-256 khớp archive Task G, baseline và nguồn cuối. |
+| AC04 | Đạt | Blueprint R01–R13, P01–P36, Final Patches và hồ sơ Q01–Q08 được đối chiếu với nguồn Task G. |
+| AC05 | Đạt | Ma trận KEEP/EXTEND/ISOLATE/DEFER theo file, entry point và giới hạn. |
+| AC06 | Đạt | Audit, G16 và W01 chỉ ra graph ordinary và fixture synthetic riêng. |
+| AC07 | Đạt | Mẫu hồ sơ và ba ứng viên trên tài liệu. Quyền test và thương mại còn chờ. |
+| AC08 | Đạt | Ma trận 20 năng lực với evidence và phép thử tiếp theo. |
+| AC09 | Đạt | Trạng thái ma trận tách bằng chứng local, tài liệu và xác minh thực. |
+| AC10 | Đạt | Phân tích stateless, history, tool result, response reference, file/conversation. |
+| AC11 | Đạt trong mock | W06 hai Source cùng Customer, continuation cùng Source thành công, khác Source trả 404 và giữ attribution lịch sử. |
+| AC12 | Đạt | W01–W08 có JSON test data, assertions, giới hạn và yêu cầu xác minh thật. |
+| AC13 | Đạt | Agent contract chạy qua loopback HTTP, PostgreSQL tạm và app fixture thật. |
+| AC14 | Đạt | Transport/protocol, Task G và W01–W08 kiểm JSON/SSE. |
+| AC15 | Đạt | G12–G15, commerce F và W08 kiểm exact/zero/NULL, durable finalization và metadata recovery. |
+| AC16 | Đạt về thiết kế | Stage 2 private ingress/egress, test principal/authority/Source và DB riêng chờ phê duyệt. |
+| AC17 | Đạt về thiết kế | Quy trình direct/Gateway đo trước–sau và nối provider correlation. |
+| AC18 | Đạt về thiết kế | Canonical quota scope, window, meter, export, quyền đọc và bằng chứng độc lập. |
+| AC19 | Đạt về thiết kế | Development Agent, activity ngoài test, reset, delay, rounding và scope ambiguity. |
+| AC20 | Đạt về thiết kế | Phiếu duyệt provider/model, tối đa request/token/thời lượng/chi phí và điều kiện dừng. |
+| AC21 | Đạt | Quyền thương mại có gate riêng trong hồ sơ ứng viên và roadmap. |
+| AC22 | Đạt | Chỉ chạy synthetic; tài liệu công khai là nguồn đánh giá bên ngoài. |
+| AC23 | Đạt | Ordinary app kiểm xác thực/rate guard và 503, chạy lại G16/W01. |
+| AC24 | Đạt | Manifest đối chiếu ứng dụng, grants và migrations theo byte với Task G. |
+| AC25 | Đạt | Log, exit code, inventory và số mục full/integration trong hồ sơ. |
+| AC26 | Đạt | Build, secret scan và whitespace exit 0. Patch kiểm whitespace cả các tệp mới. |
+| AC27 | Đạt | ZIP kèm verifier CRC, size/SHA-256, diff hai chiều, reconstruction và test inventory. |
+| AC28 | Đạt | Roadmap B–E, dependency, continuity/correlation gaps và các quyết định của Owner. |
+| AC29 | Đạt | Bảng TG01–TG12 đối chiếu test, component và phép kiểm thực tế còn lại. |
+| AC30 | Đạt về thiết kế | Cùng model/workload/scope theo phê duyệt, window và request ID riêng cho direct/Gateway. |
+| AC31 | Đạt | Mẫu attribution đã sanitize và ví dụ synthetic. |
+| AC32 | Đạt | Usage/quota thực `NOT_VERIFIED`; Stage B–E chờ. |
+
+## Tệp thay đổi và review
+
+- Sửa `IMPLEMENTATION.md`, `scripts/test-maintenance.cjs` và `test/shop-tns-e2e-fixtures.cjs`. Fixture mặc định của Task G tiếp tục dùng response hiện hữu. Handler tùy chọn chỉ dùng cho mock loopback.
+- Thêm `test/agent-contract.test.cjs`, `test/fixtures/agent-workloads/workloads.json` và năm tài liệu Task 1.5.5/1.5.5A liên kết ở trên. Tổng cộng 3 sửa, 7 thêm, 0 xóa. App, migrations, grants và lịch sử tài liệu được bảo vệ trong archive.
+- ZIP review ngoài repo chứa source, diff, manifest, logs, test inventories, evidence và verifier độc lập. Task A chưa có Independent Technical Reviewer acceptance. Chưa chạy inference, thanh toán, native Agent thật hoặc phép đo account-level Usage.
+
+Trong bước chuẩn bị snapshot cuối, lệnh PowerShell sao chép thư mục fixture báo đích đã tồn tại. Tệp fixture có đủ và được đối chiếu byte với bản chuẩn bị. Kết quả build và test chỉ lấy từ các lần thực chạy.

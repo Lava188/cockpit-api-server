@@ -2,6 +2,10 @@
 
 Standalone NestJS 12.5 / TypeScript service for Node.js 24. The existing `D:\cockpit-api-poc` is untouched. The provider adapter uses pinned native HTTP(S) connections and exact allowlisted base URLs; no provider-specific credentials belong in business modules.
 
+## Task 1.5.4G — Nghiệm thu end-to-end Shop TNS
+
+`npm test` và `npm run test:integration` chạy G01–G16 với PostgreSQL tạm, Admin và Customer HTTP dùng role hạn chế, synthetic payment và provider loopback. Bộ test kiểm tra luồng từ stock đến Usage cùng các ca tranh chấp, rollback và phục hồi. Ordinary Gateway giữ maintenance. Real payment vẫn disabled và commercial release cần duyệt riêng. [Hồ sơ nghiệm thu Task G](docs/task-1.5.4g-end-to-end-acceptance.md)
+
 ## Task 1.5.4F — Usage Persistence & Gateway Integration
 
 Gateway NestJS cô lập chạy JSON/SSE với Subscription tổng hợp và provider loopback. Worker fixture phục hồi metadata. Migration 024 bổ sung `observed_outcome` cho Admin, gồm bằng chứng đến muộn và trạng thái áp dụng. Customer tiếp tục đọc Usage theo quyền hiện có. Gateway thông thường giữ 503 sau xác thực. Checkpoint hiện hành dùng migration 024 và hai grants script đồng phiên bản. [Thiết kế Task F](docs/task-1.5.4f-usage-persistence-gateway-integration.md)

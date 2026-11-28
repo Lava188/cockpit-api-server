@@ -3341,3 +3341,40 @@ Windows 11 Pro x64 10.0.26200, Node 24.22.0, npm 11.19.1 và PostgreSQL 18.6 c�
 Correction sửa 15 tệp, thêm migration 024 và xóa 0 tệp. Tệp sửa gồm IMPLEMENTATION, README, tài liệu thiết kế Task F, bốn tệp trong deploy, hai tệp trong src/admin và sáu tệp kiểm thử hiện hữu. Tổng thay đổi so với Task E gồm 19 tệp sửa, 7 tệp mới và 0 tệp xóa. Git index sạch.
 
 Hồ sơ `Shop_TNS_Task_1.5.4F_Final_Patch_Review.zip` nằm ngoài repo. `final-patch.diff` tái dựng bản Task F gốc và `complete.diff` tái dựng commit Task E khi áp dụng ngược từ nguồn cuối. Các ZIP trước được giữ nguyên. Gateway thường tiếp tục maintenance 503 sau xác thực. Kết quả và hồ sơ dành cho review độc lập.
+
+# Task 1.5.4G — End-to-end Business Acceptance
+
+Checkpoint `fed7131cf1fec682686072f95cbfc3629805ab96` có cha `3c06f4bcbb3c1f57f2582d1a2819e4b07ad13f84` và subject `Usage Persistence and Gateway Integration`. Cả 176 tệp nguồn khớp byte với ZIP Task F Final Patch gồm 209 tệp và 208 mục manifest. SHA-256 ZIP là `27ac8399cdd88c6eb24a1b8305457b605116b1176a025089c42a6ebd4ffad9ac`. Baseline Git archive cô lập đạt 244/244. Migrations 001–024 giữ nguyên từng byte.
+
+Suite G01–G16 chạy hai graph NestJS trên cùng PostgreSQL tạm và mock loopback. Admin HTTP provision Category, Product, Tier, public model, versions, Customer và Source identity/evidence. Checkout và verified synthetic payment chạy qua role fixture. Fulfillment trả default Restricted Key qua callback sau commit. Key đó thực thi JSON/SSE từ dedicated Source, rồi Customer và Admin đọc Usage đã chốt.
+
+## Kết quả nghiệp vụ và nhất quán
+
+- G01 giữ 600 giây và stock 1 → 0 → 0, Customer nhận một ACTIVE Subscription và một Restricted Key. G02 đo stock 5 → 4 → 3 → 2 → 2 cho ba Plan chồng lấn. Ba gói có payment, allowance và key riêng. G03 xác minh canonical aliases, G04 có một checkout thắng khi hai phiên tranh cùng allowance.
+- G05 dùng worker thật và revision hold 3 giây để quan sát 3 → 0 → 1 → 2. Uncertain exposure giữ claim đến nonpayment. G06 xác minh duplicate, hai payment transactions cạnh tranh, validity theo succeeded_at và obligation khi allowance đã cấp người khác.
+- G07 rollback khi ghi event FULFILLED lỗi. Verified fact và nghĩa vụ còn đọc được. Processor mới hoàn tất Order gốc. G08 reissue generation 2 giữ cùng allocation và revoke key cũ.
+- G09–G11 xác minh scopes, preferred/expiry ordering, retired sale, expiry, revoke và Source ineligibility. Request đang chạy vẫn chốt attribution gốc khi Source bị disable.
+- G12 kiểm tra 11 kết quả JSON/SSE, body bounds và exact Usage. G13 upstream 429 gửi một POST và giữ nguyên stock, allocation và các bảng commerce. G14 kiểm ba điểm SIGKILL, tranh cùng execution và retry sau lỗi metadata. Recovery thêm 0 POST.
+- G15 đối chiếu Order-to-Usage qua API Admin và Usage của hai Customer. Late evidence applied=false giữ nguyên timestamp đã chốt. G16 với fulfilled packages vẫn trả 503 sau auth ở hai endpoint thường, 401 cho thiếu/sai key và không tạo execution hay POST.
+
+Truy vấn invariant trả 0 mismatch trong 16 ca. Các mốc stock, event/timestamp, PID chờ khóa và snapshot kiểm tra thêm inventory, quyền sở hữu, payment, lifecycle và Usage. Tài liệu ghi đủ R01–R13, P01–P36, G01–G16 và AC01–AC56. [Hồ sơ nghiệm thu Task G](docs/task-1.5.4g-end-to-end-acceptance.md)
+
+G-ENV01 là lỗi test fixture ban đầu. NestApplication.get với provider vắng mặt ở G16 làm tiến trình test thoát. Kiểm bằng ModulesContainer cho phép xác minh provider vắng mặt và cleanup bình thường. Log exit 1 ban đầu được giữ. Lượt chạy lại xác minh G16. Trong phạm vi đã thực thi không phát hiện lỗi application hoặc sai lệch dữ liệu mới.
+
+Production Gateway ở MAINTENANCE, real payment ở DISABLED và commercial release ở NOT APPROVED. Provider/Agent thật, chữ ký và finality payment, tính độc lập allowance, commercial authorization, Source Health, tải, vận hành và Q01–Q08 vẫn cần đánh giá bên ngoài. Task 1.5.5 cần review Task G và phê duyệt riêng.
+
+
+## Kiểm thử và hồ sơ review
+
+Windows 11 Pro x64 10.0.26200, Node 24.22.0, npm 11.19.1 và PostgreSQL 18.6 disposable loopback. Bảng tổng hợp các lượt exit 0. Fail/cancel/skip/todo đều bằng 0.
+
+| Lệnh | Đạt | Leaf | Parent |
+| --- | ---: | ---: | ---: |
+| npm.cmd test trong snapshot Task F | 244/244 | 232 | 12 |
+| node --test test/shop-tns-e2e.test.cjs | 17/17 | 16 | 1 |
+| npm.cmd test | 261/261 | 248 | 13 |
+| npm.cmd run test:integration | 190/190 | 179 | 11 |
+
+Build, secret scan và whitespace check đạt. Suite full giữ đủ 244 mục cũ và thêm 17 mục. Log chẩn đoán G-ENV01 giữ kết quả exit 1 trước khi đổi phương thức kiểm graph.
+
+Sửa 4 tệp và thêm 3 tệp. Không có tệp xóa. ZIP Shop_TNS_Task_1.5.4G_End_to_End_Acceptance_Review.zip nằm ngoài repo. Manifest và complete.diff dùng để xác minh byte-for-byte hai checkpoint. Git index sạch.

@@ -13,13 +13,13 @@ export function businessError(error: unknown): never {
 }
 
 export async function auditedMutation<T>(db: AdminDatabase, actor: string, action: string, target: string,
-  run: (c:PoolClient)=>Promise<{id:string;result:T;metadata?:Input;replayed?:boolean}>) {
+  run: (c:PoolClient)=>Promise<{id:string;result:T;metadata?:Input;replayed?:boolean;auditId?:string}>) {
   try {
     return await db.transaction(async c=>{
       const operation=await run(c);
       if (!operation.replayed) {
         await c.query('INSERT INTO public.admin_audit_logs(id,admin_id,action,target_type,target_id,metadata) VALUES($1,$2,$3,$4,$5,$6)',
-          [randomUUID(),actor,action,target,operation.id,JSON.stringify(operation.metadata ?? {})]);
+          [operation.auditId ?? randomUUID(),actor,action,target,operation.id,JSON.stringify(operation.metadata ?? {})]);
       }
       return operation.result;
     });

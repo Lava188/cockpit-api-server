@@ -2,7 +2,7 @@ import { BillingController, BillingManagement } from '../billing/admin.js';
 import { CatalogController } from '../catalog/catalog.controller.js';
 import { CatalogManagement } from '../catalog/catalog.js';
 import { EntitlementManagement } from '../catalog/entitlements.js';
-import { Body, Controller, Get, Module, Param, Patch, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Module, Param, Patch, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
 import { ApiKeysModule } from '../api-keys/api-keys.module.js';
 import { ClientsModule } from '../clients/clients.module.js';
 import { ProviderModule } from '../provider/provider.module.js';
@@ -11,10 +11,11 @@ import { AdminAuthController, AdminAuthService, AdminGuard, AdminTransportGuard,
 import { AdminManagement } from './management.js';
 import { SourceIdentityController, SourceIdentityManagement } from './source-identity.js';
 import { CommerceReadController, CommerceReads } from './commerce.js';
+import { SourceOperations } from './source-operations.js';
 @Controller('admin')
 @UseGuards(AdminTransportGuard,AdminGuard)
 export class AdminController {
-  constructor(private readonly service:AdminManagement) {}
+  constructor(private readonly service:AdminManagement,private readonly operations:SourceOperations) {}
   @Post('customers') createCustomer(@Req() r:AdminRequest,@Body() b:unknown) { return this.service.createCustomer(r.admin.id,b); }
   @Get('customers') customers(@Query() q:unknown) { return this.service.listCustomers(q); }
   @Get('customers/:customerId') customer(@Param('customerId') id:string) { return this.service.getCustomer(id); }
@@ -26,6 +27,8 @@ export class AdminController {
   @Get('sources') sources(@Query() q:unknown) { return this.service.listSources(q); }
   @Get('sources/approved-endpoints') endpoints() { return this.service.approvedEndpoints(); }
   @Get('sources/:sourceId') source(@Param('sourceId') id:string) { return this.service.getSource(id); }
+  @Post('sources/:sourceId/health/reviews') @HttpCode(200)
+  reviewSource(@Req() r:AdminRequest,@Param('sourceId') id:string,@Body() b:unknown) { return this.operations.review(r.admin.id,id,b); }
   @Post('sources/:sourceId/disable') disable(@Req() r:AdminRequest,@Param('sourceId') id:string,@Body() b:unknown) { return this.service.disableSource(r.admin.id,id,b); }
   @Get('customers/:customerId/sources') assignments(@Param('customerId') id:string,@Query() q:unknown) { return this.service.assignments(id,q); }
   @Post('customers/:customerId/sources') assign(@Req() r:AdminRequest,@Param('customerId') id:string,@Body() b:unknown) { throw new ServiceUnavailableException(); }
@@ -38,6 +41,6 @@ export class AdminController {
 }
 @Module({imports:[ApiKeysModule,ClientsModule,ProviderModule],
   providers:[BillingManagement,AdminDatabase,AdminAuthService,AdminGuard,AdminTransportGuard,AdminManagement,CatalogManagement,
-    EntitlementManagement,SourceIdentityManagement,CommerceReads],
+    EntitlementManagement,SourceIdentityManagement,CommerceReads,SourceOperations],
   controllers:[BillingController,AdminAuthController,AdminController,CatalogController,SourceIdentityController,CommerceReadController]})
 export class AdminModule {}

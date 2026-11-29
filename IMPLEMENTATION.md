@@ -3709,3 +3709,39 @@ Hai inventory giữ đủ 311 mục full và 240 mục integration từ B.2, và
 Lệnh Windows `mock`, `evidence` và `cleanup` có exit 0. Report mock ghi đúng hai POST, hai bộ đếm `"3"/"2"/"5"`, delta trước terminal và readback sau restart. Ca bổ sung dừng tiến trình Node sau khi intent đã commit. Tiến trình thay thế nhận 0 claim, operator chốt `EXECUTION_OUTCOME_UNKNOWN`, Usage NULL và 0 POST thêm. Ca này cũng kiểm cặp Customer/key khác không đọc được Usage đã commit. G16 xác nhận 503 sau xác thực ở Gateway thường. B.1 xác nhận fixture chặn dispatch ngoài loopback. B.3 xác nhận bảng commerce, Source và tài chính giữ nguyên. Gói `Shop_TNS_Task_1.5.5B3_Gateway_Smoke_Test_Review.zip` gồm source/test, manifest, checksum, bằng chứng đã lọc, logs và complete diff.
 
 External execution B.3 còn khóa ở launcher, adapter và schema. Chạy thật cần review riêng cho provider adapter, quyền application API, endpoint/model/scope, egress, hard cost bound và bằng chứng Usage độc lập. Mock PASS chỉ xác nhận Gateway localhost và PostgreSQL. Commercial readiness, real provider compatibility và native Agent compatibility vẫn ngoài phạm vi B.3.
+
+# Task 1.5.6 — Source Health & Operations
+
+## Checkpoint và phạm vi
+
+HEAD `23cc79539998fb48733a9458cf1e212c68c32af3` (`Isolated Gateway Smoke Test`) trên `main`. Worktree ban đầu chỉ có tài liệu thiết kế chưa track. Đối chiếu đủ 219 tệp của Git archive với ZIP B.3 đã chấp nhận. SHA-256 của ZIP B.3 là `8cced3c3883418fce91bdb045aaf6ac17d0fa9ba213dec625c46c08f79a01441`. Baseline full 323 mục, integration 252 mục, B.3 focused 12 mục. Cả 24 migration và các tệp quyền production giữ nguyên từng byte.
+
+## Kết quả triển khai
+
+- `GET /admin/sources` và `GET /admin/sources/:sourceId` trả expiry, health và chỉ báo vận hành. Expiry dùng đồng hồ PostgreSQL với ngưỡng sắp hết hạn 168 giờ. List giữ filter, thứ tự và phân trang hiện có. Filter `needsReview` dùng một snapshot đọc và các batch tối đa 100 Source. Detail hiển thị tối đa năm outcome synthetic trong cửa sổ bảy ngày.
+- `POST /admin/sources/:sourceId/health/reviews` hỗ trợ Owner ghi quan sát, ACK, confirm/reconfirm và resolve. `UNKNOWN` là mặc định. `HEALTHY`, `DEGRADED` và `CONFIRMED_FAULT` dựa trên quan sát có provenance `OWNER_REPORTED`, hiện hành với credential revision và còn tươi trong 24 giờ. Health giữ model/workload đã quan sát và `providerVerified: false`. 429, timeout và 5xx chỉ mở review. Lỗi access đã xác nhận còn mở khi health trở về `UNKNOWN` vì chứng cứ cũ.
+- Review đọc lại revision, hạn và basis sau khi lấy shared lock của Source policy rồi lấy khóa theo Source. Trigger credential rotation và security disable lấy exclusive lock tương ứng. Exact normalized replay trả lại audit ID gốc kể cả khi basis đã đổi. Case trùng hoặc quyết định trên basis cũ nhận 409. Mỗi quyết định mới ghi đúng một dòng append-only. Lỗi ghi audit không để lại thay đổi.
+- Test dùng ordinary Admin HTTP graph và quyền DB thực trong PostgreSQL disposable. Kiểm biên expiry, upstream status so với downstream, late evidence, rotation, disable và stale basis sau lock wait, case/replay, rollback, bộ lọc trên 106 Source và giới hạn diagnostic. Snapshot nghiệp vụ giữ nguyên qua review, bao gồm stock, claims, ownership, Customer Key, Usage và tài chính. Hai route ordinary Gateway vẫn trả 503 sau xác thực và 401 khi thiếu xác thực.
+
+## Tệp và ranh giới
+
+- Mới gồm `src/sources/operations.ts`, `src/admin/source-operations.ts` và `test/source-operations.test.cjs`. Sửa `src/admin/admin.module.ts`, `src/admin/management.ts`, `src/admin/mutation.ts`, `src/sources/inventory.ts` và `scripts/test-maintenance.cjs`.
+- Migration delta 0, privilege delta 0. Health và review không thay đổi readiness, quyền thương mại, stock, routing, allocation hay Usage. Legacy replacement vẫn maintenance. B.4 và real acceptance 1.5.5C/D/E tiếp tục hoãn. Actual provider Usage giữ `NOT_VERIFIED`.
+- [Thiết kế và điều chỉnh SH-D01–SH-D04](docs/task-1.5.6-source-health-operations-design.md)
+
+## Xác minh thực chạy
+
+Validation chạy tuần tự trên snapshot cô lập không chứa `.env` hay `.env.admin`, dùng Node.js 24.22.0, PostgreSQL disposable và mock loopback. Số mục dưới đây tính cả mục cha của Node test runner.
+
+| Lệnh | Exit | Đạt/tổng | Lá | Cha | Fail/Cancel/Skip/Todo |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `node --test --test-concurrency=1 test/source-operations.test.cjs` | 0 | 12/12 | 11 | 1 | 0/0/0/0 |
+| `npm run build` | 0 | — | — | — | — |
+| `npm test` | 0 | 335/335 | 315 | 20 | 0/0/0/0 |
+| `npm run test:integration` | 0 | 264/264 | 246 | 18 | 0/0/0/0 |
+| `npm run check:secrets` | 0 | 223 tệp | — | — | — |
+| `git diff --check` | 0 | — | — | — | — |
+
+Đối chiếu theo tên, loại và cấp lồng nhau với log B.3 cho thấy full giữ đủ 323 mục và integration giữ đủ 252 mục. Hai suite đều thêm đúng 12 mục Source Operations. Log còn giữ bootstrap build exit 2 do lỗi thu hẹp kiểu TypeScript, hai focused run exit 1 do kỳ vọng sai ở fixture về HTTP status, giá trị token và trường allocation, cùng lượt full bị dừng để chốt isolation level trước validation cuối.
+
+Gói review `Shop_TNS_Task_1.5.6_Source_Health_Operations_Review.zip` nằm ngoài repo, chứa 223 tệp nguồn, checkpoint, manifest tệp và test entry, checksum migration, complete diff, log validation và acceptance evidence đã lọc. Kiểm CRC, SHA-256 và kích thước từng mục. Apply diff xuôi và ngược trên hai cây cô lập rồi đối chiếu từng byte với manifest đích. Gói loại credentials, dữ liệu riêng, DB dumps, dependencies, `.git` và build artifacts.

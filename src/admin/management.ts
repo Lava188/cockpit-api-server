@@ -8,14 +8,16 @@ import { ApiKeysRepository } from '../api-keys/api-keys.module.js';
 import { ClientsRepository } from '../clients/clients.module.js';
 import { SourceAdminService } from '../sources/sources.module.js';
 import { SourceCredentials } from '../sources/credentials.js';
+import { expiryStates } from '../sources/operations.js';
 import { UpstreamPolicy } from '../sources/upstream-policy.js';
+import { SourceOperations } from './source-operations.js';
 import * as v from './validation.js';
 const customerColumns='id,name,active,created_at,updated_at';
 const keyColumns='id,client_id,label,active,expires_at,revoked_at,created_at,policy_type,preferred_entitlement_id,auto_switch,false AS live_gateway_policy_enforced';
 const sourceColumns=`s.id,s.name,s.provider,s.base_url,s.source_type,s.assignment_mode,s.supported_models,s.status,s.expires_at,s.created_at,s.updated_at,
   a.id AS assignment_id,a.client_id AS customer_id,c.name AS customer_name,
-  ${inventoryState()}`;
-const sourceJoin='FROM public.sources s LEFT JOIN public.source_assignments a ON a.source_id=s.id AND a.ended_at IS NULL LEFT JOIN public.clients c ON c.id=a.client_id';
+  ${inventoryState('s','clock.as_of')}`;
+const sourceJoin='FROM public.sources s LEFT JOIN public.source_assignments a ON a.source_id=s.id AND a.ended_at IS NULL LEFT JOIN public.clients c ON c.id=a.client_id CROSS JOIN clock';
 class Filters {
   values:unknown[]=[];
   clauses:string[]=[];
@@ -26,7 +28,7 @@ class Filters {
 @Injectable()
 export class AdminManagement {
   constructor(private readonly db:AdminDatabase,private readonly keys:ApiKeysRepository,private readonly clients:ClientsRepository,
-    private readonly credentials:SourceCredentials,private readonly policy:UpstreamPolicy) {}
+    private readonly credentials:SourceCredentials,private readonly policy:UpstreamPolicy,private readonly operations:SourceOperations) {}
   private sourceAdmin() { return new SourceAdminService(this.db.pool,this.policy); }
   private async customer(c:PoolClient,id:string,active=false) {
     const row=(await c.query(`SELECT ${customerColumns} FROM public.clients WHERE id=$1 FOR NO KEY UPDATE`,[v.uuid(id)])).rows[0];
@@ -111,7 +113,7 @@ export class AdminManagement {
   }
 
   async listSources(query:unknown) {
-    const q=v.object(query,['name','provider','sourceType','model','status','assigned','available','limit','offset']);const f=new Filters();
+    const q=v.object(query,['name','provider','sourceType','model','status','assigned','available','expiryState','needsReview','limit','offset']);const f=new Filters();
     f.values.push(this.policy.approvedBaseUrls());
     if(q.name!==undefined)f.add('s.name',`%${v.text(q.name)}%`,'ILIKE');
     if(q.provider!==undefined)f.add('s.provider',v.text(q.provider));
@@ -119,12 +121,14 @@ export class AdminManagement {
     if(q.model!==undefined)f.add('s.supported_models',[this.model(q.model)],'@>');
     if(q.status!==undefined)f.add('s.status',v.enumeration(q.status,['ACTIVE','DISABLED','EXHAUSTED','EXPIRED','INVALID']));
     if(q.assigned!==undefined)f.add('(a.id IS NOT NULL)',v.enumeration(q.assigned,['true','false'])==='true');
-    if(q.available!==undefined)f.add(inventoryAvailability(),v.enumeration(q.available,['true','false'])==='true');
-    return this.list(`SELECT ${sourceColumns} ${sourceJoin}`,f,q,'s');
+    if(q.available!==undefined)f.add(inventoryAvailability('s','clock.as_of'),v.enumeration(q.available,['true','false'])==='true');
+    const expiry=q.expiryState===undefined ? null : v.enumeration(q.expiryState,[...expiryStates]);
+    const needsReview=q.needsReview===undefined ? undefined : v.enumeration(q.needsReview,['true','false'])==='true';
+    return this.operations.list({sql:`SELECT ${sourceColumns} ${sourceJoin}${f.sql()}`,values:f.values},v.page(q),expiry,needsReview);
   }
   async getSource(id:string) {
-    const row=(await this.db.pool.query(`SELECT ${sourceColumns} ${sourceJoin} WHERE s.id=$2`,[this.policy.approvedBaseUrls(),v.uuid(id)])).rows[0];
-    if(!row)throw new NotFoundException();return row;
+    return this.operations.detail({sql:`SELECT ${sourceColumns} ${sourceJoin} WHERE s.id=$2`,
+      values:[this.policy.approvedBaseUrls(),v.uuid(id)]});
   }
   disableSource(admin:string,id:string,body:unknown) {
     v.uuid(id);v.object(body ?? {},[]);

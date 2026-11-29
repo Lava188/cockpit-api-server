@@ -1,7 +1,6 @@
 // Internal component only. Intentionally no Injectable, Module, controller or production factory.
 import type { Response as Downstream } from 'express';
-import type { ProviderService } from '../provider/provider.module.js';
-import type { SelectedSource } from '../sources/sources.module.js';
+import type { ProviderService, TransportSource } from '../provider/provider.module.js';
 import { readJson, sanitizeJson } from '../provider/sanitize.js';
 import { authoritativeJson, publicModelMetadata } from '../protocol/responses.js';
 import { UsageObservation } from '../protocol/usage.js';
@@ -11,7 +10,7 @@ import type { ExecutionMonitoring, ExecutionOutcome, ExecutionStatus, Operationa
 export interface ExecutionReference { requestId:string; executionId:string; }
 export interface ClaimedDispatch extends ExecutionReference {
   observation?: {processId: string; dispatchId: string};
-  deadline: number; source: SelectedSource; publicModel: string; upstreamModel: string;
+  deadline: number; source: TransportSource; publicModel: string; upstreamModel: string;
 }
 /** Task 1.5.4 must implement this using committed admission + a single-use DB claim.
  * A structural type is NOT an authorization capability. There is deliberately no
@@ -33,7 +32,7 @@ export async function writeFrame(res: Downstream, frame: string, signal: AbortSi
   });
 }
 export class GatewayTransport {
-  constructor(private readonly provider: ProviderService, private readonly authority: DispatchAuthority,
+  constructor(private readonly provider: Pick<ProviderService, 'credential' | 'request'>, private readonly authority: DispatchAuthority,
     private readonly monitoring: ExecutionMonitoring) {}
   async forward(reference: ExecutionReference, body: Record<string,unknown>, res: Downstream, signal?: AbortSignal) {
     // Authority errors propagate before any credential read or provider POST.

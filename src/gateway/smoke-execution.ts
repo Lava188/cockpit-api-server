@@ -1,0 +1,144 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type { Response } from 'express';
+import type { Pool, QueryResultRow } from 'pg';
+import type { Identity } from '../api-keys/api-keys.module.js';
+import { ProviderService, type TransportSource } from '../provider/provider.module.js';
+import { SourceCredentials } from '../sources/credentials.js';
+import { UpstreamPolicy } from '../sources/upstream-policy.js';
+import { GatewayTransport } from './transport.js';
+import type { ExecutionOutcome, ObservationAuthority } from './execution.js';
+
+export const smokeModels = Object.freeze({ public: 'shop-tns-smoke', upstream: 'mock-responses-v1' });
+export const smokeAdapter = Object.freeze({ id: 'loopback-responses', version: '1' });
+export function smokeBody(stream: boolean) {
+  return { model: smokeModels.public, input: 'Reply with exactly: SHOP_TNS_TEST_OK',
+    stream, max_output_tokens: 32, store: false };
+}
+export const smokeDigest = (body: object) => createHash('sha256').update(JSON.stringify(body)).digest('hex');
+
+export interface SmokeBinding {
+  runId: string;
+  sourceId: string;
+  revisionId: string;
+  baseUrl: string;
+  planDigest: string;
+}
+export type SmokePool = Pick<Pool, 'connect' | 'query'>;
+type ProviderAdapter = Pick<ProviderService, 'request' | 'credential'>;
+interface DispatchRow extends QueryResultRow, TransportSource {
+  dispatch_id: string;
+  deadline: Date;
+  credential_revision_id: string;
+  public_model: string;
+  upstream_model: string;
+  adapter_id: string;
+  adapter_version: string;
+}
+
+function createLoopbackAdapter(baseUrl: string, credentials: SourceCredentials): ProviderAdapter {
+  if (!/^http:\/\/127[.]0[.]0[.]1:[1-9][0-9]{0,4}\/v1$/.test(baseUrl) || new URL(baseUrl).origin + '/v1' !== baseUrl) {
+    throw new Error('Smoke upstream must be an exact local mock URL');
+  }
+  const policy = new UpstreamPolicy({
+    SOURCE_INTERNAL_ENDPOINTS: JSON.stringify([{ baseUrl, addresses: ['127.0.0.1'] }]),
+  });
+  return new ProviderService(credentials, policy);
+}
+
+class DispatchDenied extends Error {}
+
+export class SmokeExecution {
+  private readonly processId = randomUUID();
+  private readonly provider: ProviderAdapter;
+  constructor(private readonly pool: SmokePool, private readonly binding: Readonly<SmokeBinding>,
+    credentials: SourceCredentials) {
+    this.provider = createLoopbackAdapter(binding.baseUrl, credentials);
+  }
+
+  async models({ clientId, apiKeyId }: Identity) {
+    const { rows } = await this.pool.query<{ model: string | null }>(
+      'SELECT gateway_smoke.models($1,$2,$3) AS model', [this.binding.runId, clientId, apiKeyId]);
+    const model = rows[0]?.model;
+    return { object: 'list', data: model ? [{ id: model, object: 'model', created: 0, owned_by: 'shop-tns' }] : [] };
+  }
+
+  async usage({ clientId, apiKeyId }: Identity, limit: number) {
+    const { rows } = await this.pool.query<{ entry: unknown }>(
+      'SELECT gateway_smoke.usage($1,$2,$3,$4) AS entry', [this.binding.runId, clientId, apiKeyId, limit]);
+    return { data: rows.map(({ entry }) => entry), limit };
+  }
+
+  async respond(identity: Identity, input: unknown, res: Response, signal: AbortSignal) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return 'invalid';
+    const values = input as Record<string, unknown>;
+    if (typeof values.stream !== 'boolean') return 'invalid';
+    const body = smokeBody(values.stream);
+    if (Object.keys(values).length !== Object.keys(body).length ||
+      !Object.entries(body).every(([key, value]) => Object.hasOwn(values, key) && values[key] === value)) return 'invalid';
+    const digest = smokeDigest(body);
+    const requestId = randomUUID(), executionId = randomUUID();
+    const { runId, planDigest } = this.binding;
+    const reference = { requestId, executionId };
+    const owned = [runId, requestId, executionId, this.processId];
+    if (signal.aborted) return 'denied';
+    const [admission] = await this.committed<{ admitted: boolean }>(
+      'SELECT gateway_smoke.admit($1,$2,$3,$4,$5,$6,$7,$8,$9) AS admitted',
+      [runId, identity.clientId, identity.apiKeyId, requestId, executionId, this.processId,
+        body.stream ? 2 : 1, digest, planDigest]);
+    if (!admission?.admitted) return 'denied';
+
+    const record = async (outcome: Readonly<ExecutionOutcome>, authority?: Readonly<ObservationAuthority>) => {
+      if (!authority || outcome.requestId !== requestId || outcome.executionId !== executionId ||
+        authority.processId !== this.processId) throw new Error('Smoke outcome identity mismatch');
+      const { usage } = outcome;
+      const save = () => this.pool.query<{ recorded: boolean }>(
+        'SELECT gateway_smoke.record($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) AS recorded',
+        [...owned, authority.dispatchId, outcome.status, outcome.reason, outcome.httpStatus, authority.upstreamHttpStatus,
+          outcome.durationMs, usage.state, usage.inputTokens, usage.outputTokens, usage.totalTokens, null]);
+      const result = await save().catch(save);
+      if (!result.rows[0]?.recorded) throw new Error('Smoke Usage persistence unavailable');
+    };
+    const transport = new GatewayTransport(this.provider, { claim: async () => {
+      if (signal.aborted) throw new DispatchDenied();
+      const [row] = await this.committed<DispatchRow>('SELECT * FROM gateway_smoke.claim($1,$2,$3,$4,$5,$6)',
+        [...owned, digest, planDigest]);
+      if (!row) throw new DispatchDenied();
+      if (row.id !== this.binding.sourceId || row.credential_revision_id !== this.binding.revisionId ||
+        row.base_url !== this.binding.baseUrl || row.public_model !== smokeModels.public ||
+        row.upstream_model !== smokeModels.upstream || row.adapter_id !== smokeAdapter.id ||
+        row.adapter_version !== smokeAdapter.version) throw new Error('Smoke binding mismatch');
+      return { ...reference, deadline: row.deadline.getTime(), source: row,
+        observation: { processId: this.processId, dispatchId: row.dispatch_id },
+        publicModel: row.public_model, upstreamModel: row.upstream_model };
+    } }, { record });
+    try {
+      return await transport.forward(reference, body, res, signal);
+    } catch (error) {
+      if (!(error instanceof DispatchDenied)) throw error;
+      await record({ ...reference, httpStatus: null, durationMs: null, status: signal.aborted ? 'cancelled' : 'failed',
+        reason: signal.aborted ? 'CANCELLED_BEFORE_DISPATCH' : 'DISPATCH_DENIED',
+        usage: { state: 'incomplete', inputTokens: null, outputTokens: null, totalTokens: null } },
+      { processId: this.processId, dispatchId: null, upstreamHttpStatus: null });
+      return 'denied';
+    }
+  }
+
+  private async committed<Row extends QueryResultRow>(sql: string, parameters: unknown[]) {
+    const client = await this.pool.connect();
+    let committing = false, discard = false;
+    try {
+      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      await client.query("SET LOCAL statement_timeout='2s'");
+      const { rows } = await client.query<Row>(sql, parameters);
+      committing = true;
+      await client.query('COMMIT');
+      return rows;
+    } catch {
+      discard = committing;
+      try { await client.query('ROLLBACK'); } catch { discard = true; }
+      throw new Error('Smoke authority transaction unavailable');
+    } finally {
+      client.release(discard);
+    }
+  }
+}

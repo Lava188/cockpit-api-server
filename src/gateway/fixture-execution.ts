@@ -101,8 +101,8 @@ export class FixtureExecution {
     }
     // Only this positive COMMIT can pass the encrypted envelope to ProviderService.
     return {...ref,deadline,observation:{processId:this.processId,dispatchId:envelope.dispatch_id},
-      source:{id:envelope.id,assignment_id:envelope.assignment_id,base_url:envelope.base_url,
-      supported_models:envelope.supported_models,credential:envelope.credential,nonce:envelope.nonce,
+      source:{id:envelope.id,base_url:envelope.base_url,
+        credential:envelope.credential,nonce:envelope.nonce,
       auth_tag:envelope.auth_tag,key_version:envelope.key_version},publicModel:envelope.public_model,upstreamModel:envelope.upstream_model};
   }
 

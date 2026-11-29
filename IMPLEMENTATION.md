@@ -3680,3 +3680,32 @@ Sửa hai tài liệu B.2, `IMPLEMENTATION.md`, `scripts/test-maintenance.cjs`, 
 Windows PowerShell, Node 24.22.0, npm 11.19.1, PostgreSQL tạm 18.6. Full và integration chạy tuần tự trong snapshot cô lập. Build, secret scan và whitespace có exit 0. Danh sách test được đối chiếu đủ 310 mục full và 239 mục integration prepatch. Log và exit codes nằm trong ZIP.
 
 Patch chỉ sửa `test/upstream-direct/report.cjs`, thêm assertion vào `test/upstream-execution.test.cjs` và cập nhật hai tài liệu B.2 cùng mục báo cáo này. Gateway ordinary giữ authenticated 503. Chưa thay đổi approval, endpoint, routing, privileges hoặc commerce. External runner chỉ hỗ trợ OpenAI application API chính thức. Cockpit Tools và adapter khác chưa được xác minh hoặc hỗ trợ. Hai khóa local không xác nhận danh tính reviewer. External execution vẫn BLOCKED, chờ review độc lập, trust enrollment, quyền provider, xác minh cost control và phê duyệt vận hành. Inference thật NOT_STARTED, Usage thực NOT_VERIFIED.
+
+# Task 1.5.5B.3 — Gateway Smoke Test
+
+HEAD `9b2bc18d2cccc6f57c1cfc3e0ad7910a66733607`, subject `Authorized Upstream Execution Readiness`. Khi bắt đầu chỉ có tài liệu thiết kế B.3 chưa được track. SHA-256 của archive B.2 F02 là `ff649e85f5ec4dc03d24819d218f8a477f9f2cac823dcf405170694f30f0f3a3`. Toàn bộ 211 tệp nguồn tại HEAD khớp manifest B.2. Đối chiếu test theo đường dẫn lồng nhau, loại entry và kết quả. [Thiết kế B.3](docs/task-1.5.5b3-gateway-smoke-test-design.md)
+
+Launcher tạo một Customer, một TNS key và một Source mock trên loopback. Graph NestJS riêng dùng guard, HTTP parser, transport, AES-GCM và chuẩn hóa Usage hiện hữu. Model public map sang model upstream cố định. JSON và SSE chạy tuần tự, terminal SSE chỉ được mở sau khi client đọc được delta. `gateway_smoke.runs` và `gateway_smoke.executions` giữ binding, slot, intent và kết quả bất biến. SQL chỉ áp trên database disposable, sau migrations 001–024. App dùng role auth hiện hành và role B.3 giới hạn hàm. Role operator có thể revoke, chốt bản ghi quá deadline và đọc evidence đã lọc.
+
+Sau khi hai workload hoàn tất, launcher thu hồi quyền gửi, restart PostgreSQL và Gateway ở chế độ chỉ đọc rồi dùng lại TNS key để kiểm hai bản Usage. Số 0 lưu thành `"0"`, thiếu Usage lưu NULL. Concurrent admission, timeout, revoke và mất ACK không cấp thêm POST. Nếu commit Usage không được xác nhận, launcher thoát lỗi và không chạy workload tiếp. Lần chạy mock ghi `providerUsage=NOT_VERIFIED`.
+
+Mã mới nằm trong `src/gateway/smoke-application.ts`, `src/gateway/smoke-execution.ts`, `src/http-application.ts`, `test/upstream-gateway/authority-v1.sql`, `test/upstream-gateway/runner.cjs` và `test/upstream-gateway.test.cjs`. Tách cấu hình HTTP và thu hẹp envelope dùng chung ở `src/application.ts`, `src/gateway/fixture-execution.ts`, `src/gateway/transport.ts` và `src/provider/provider.module.ts`. `test/helpers.cjs` bổ sung lifecycle database smoke, `scripts/test-maintenance.cjs` đăng ký suite mới. Migrations 001–024, grants production, graph ordinary và ràng buộc synthetic fixture giữ nguyên. [Runbook Windows](docs/task-1.5.5b3-windows-runbook.md)
+
+## Kiểm thử và hồ sơ review
+
+Windows PowerShell, Node 24.22.0, npm 11.19.1 và Embedded PostgreSQL 18.6. Suite chạy tuần tự trong snapshot không chứa `.env` hoặc `.env.admin`.
+
+| Lệnh | Exit | Đạt/Tổng | Lá | Cha | Fail/Cancel/Skip/Todo |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `node --test --test-concurrency=1 test/upstream-gateway.test.cjs` | 0 | 12/12 | 12 | 0 | 0/0/0/0 |
+| `npm.cmd run build` | 0 | — | — | — | — |
+| `npm.cmd test` | 0 | 323/323 | 304 | 19 | 0/0/0/0 |
+| `npm.cmd run test:integration` | 0 | 252/252 | 235 | 17 | 0/0/0/0 |
+| `npm.cmd run check:secrets` | 0 | — | — | — | — |
+| `git diff --check` | 0 | — | — | — | — |
+
+Hai inventory giữ đủ 311 mục full và 240 mục integration từ B.2, và thêm đúng 12 mục B.3 trong mỗi suite. Log initial lưu ca lỗi trong fault injector khi nó ném lỗi ACK lần nữa cho replay bị từ chối. Lượt full đầu đạt 314/323 và exit 1 do cấu hình reporter TAP bị kế thừa vào chín tiến trình con đã chọn reporter riêng. Lượt pass dùng reporter mặc định. Secret scan ngoài sandbox exit 1 trước khi báo inventory. Chạy lại scanner dưới tài khoản tạo snapshot cho exit 0.
+
+Lệnh Windows `mock`, `evidence` và `cleanup` có exit 0. Report mock ghi đúng hai POST, hai bộ đếm `"3"/"2"/"5"`, delta trước terminal và readback sau restart. Ca bổ sung dừng tiến trình Node sau khi intent đã commit. Tiến trình thay thế nhận 0 claim, operator chốt `EXECUTION_OUTCOME_UNKNOWN`, Usage NULL và 0 POST thêm. Ca này cũng kiểm cặp Customer/key khác không đọc được Usage đã commit. G16 xác nhận 503 sau xác thực ở Gateway thường. B.1 xác nhận fixture chặn dispatch ngoài loopback. B.3 xác nhận bảng commerce, Source và tài chính giữ nguyên. Gói `Shop_TNS_Task_1.5.5B3_Gateway_Smoke_Test_Review.zip` gồm source/test, manifest, checksum, bằng chứng đã lọc, logs và complete diff.
+
+External execution B.3 còn khóa ở launcher, adapter và schema. Chạy thật cần review riêng cho provider adapter, quyền application API, endpoint/model/scope, egress, hard cost bound và bằng chứng Usage độc lập. Mock PASS chỉ xác nhận Gateway localhost và PostgreSQL. Commercial readiness, real provider compatibility và native Agent compatibility vẫn ngoài phạm vi B.3.

@@ -7,7 +7,7 @@ const run = (file,args)=>new Promise((resolve,reject)=>{
   const child=spawn(file,args,{windowsHide:true,stdio:'ignore'});
   child.once('error',reject);child.once('exit',code=>code===0?resolve():reject(new Error(`Test PostgreSQL command exited ${code}`)));
 });
-async function database({ migrateSchema=true, provisionRuntime=true }={}) {
+async function database({ migrateSchema=true, provisionRuntime=true, smoke=false }={}) {
   const { default: EmbeddedPostgres } = await import('embedded-postgres');
   const probe = net.createServer(); await new Promise(r=>probe.listen(0,'127.0.0.1',r));
   const port = probe.address().port; await new Promise(r=>probe.close(r));
@@ -23,35 +23,50 @@ async function database({ migrateSchema=true, provisionRuntime=true }={}) {
   // pg_ctl can report shutdown before Windows releases the last file handles.
   const clean=()=>rm(directory,{recursive:true,force:true,maxRetries:8,retryDelay:100});
   try { await pg.initialise(); await start(); } catch(error) { await clean(); throw error; }
-  const url = `postgresql://gateway_test:${password}@127.0.0.1:${port}/postgres`;
-  process.env.SOURCE_ENCRYPTION_KEYS = JSON.stringify({v1:'11'.repeat(32)});
-  process.env.SOURCE_ENCRYPTION_VERSION = 'v1';
-  process.env.SOURCE_FINGERPRINT_KEY = '22'.repeat(32);
-  process.env.SOURCE_INTERNAL_ENDPOINTS = JSON.stringify([{baseUrl:process.env.UPSTREAM_BASE_URL,addresses:['127.0.0.1']}]);
-  process.env.DATABASE_URL = url;
-  process.env.ADMIN_DATABASE_URL = '';
-  process.env.SOURCE_ADMIN_DATABASE_URL = '';
-  process.env.SOURCE_PUBLIC_BASE_URLS = '[]';
-  // Never let the developer's .env direct URL route CLI tests to a cloud DB.
-  process.env.DATABASE_DIRECT_URL = url;
+  const initial = `postgresql://gateway_test:${password}@127.0.0.1:${port}/postgres`;
+  const url = smoke ? initial.replace(/\/postgres$/, '/gateway_smoke_local') : initial;
   const { Pool } = await import('pg');
+  if (!smoke) {
+    process.env.SOURCE_ENCRYPTION_KEYS = JSON.stringify({v1:'11'.repeat(32)});
+    process.env.SOURCE_ENCRYPTION_VERSION = 'v1';
+    process.env.SOURCE_FINGERPRINT_KEY = '22'.repeat(32);
+    process.env.SOURCE_INTERNAL_ENDPOINTS = JSON.stringify([{baseUrl:process.env.UPSTREAM_BASE_URL,addresses:['127.0.0.1']}]);
+    process.env.DATABASE_URL = url;
+    process.env.ADMIN_DATABASE_URL = '';
+    process.env.SOURCE_ADMIN_DATABASE_URL = '';
+    process.env.SOURCE_PUBLIC_BASE_URLS = '[]';
+    // Never let the developer's .env direct URL route CLI tests to a cloud DB.
+    process.env.DATABASE_DIRECT_URL = url;
+  }
   const pool = new Pool({connectionString:url});
   pool.on('error',()=>{});
-  const { migrate } = await import('../dist/database/migrate.js');
-  if (migrateSchema) {
-    await migrate(pool);
-    await migrate(pool);
-    if (provisionRuntime) {
-      const runtimePassword=randomBytes(24).toString('hex');
-      await pool.query(`CREATE ROLE gateway_runtime LOGIN NOINHERIT PASSWORD '${runtimePassword}'`);
-      await pool.query(await readFile(join(__dirname,'../deploy/least-privilege.sql'),'utf8'));
-      const runtime=new URL(url);
-      runtime.username='gateway_runtime';
-      runtime.password=runtimePassword;
-      process.env.DATABASE_URL=runtime.href;
+  const close = async()=>{ await pool.end(); await stop(); await clean(); };
+  let runtimeUrl;
+  try {
+    if (smoke) {
+      const setup = new Pool({connectionString:initial});
+      try { await setup.query('CREATE DATABASE gateway_smoke_local'); } finally { await setup.end(); }
     }
+    const { migrate } = await import('../dist/database/migrate.js');
+    if (migrateSchema) {
+      await migrate(pool);
+      if (!smoke) await migrate(pool);
+      if (provisionRuntime) {
+        const runtimePassword=randomBytes(24).toString('hex');
+        await pool.query(`CREATE ROLE gateway_runtime LOGIN NOINHERIT PASSWORD '${runtimePassword}'`);
+        await pool.query(await readFile(join(__dirname,'../deploy/least-privilege.sql'),'utf8'));
+        const runtime=new URL(url);
+        runtime.username='gateway_runtime';
+        runtime.password=runtimePassword;
+        runtimeUrl=runtime.href;
+        if (!smoke) process.env.DATABASE_URL=runtimeUrl;
+      }
+    }
+    return {pool, url, runtimeUrl, restart:async()=>{ await stop(); await start(); }, close};
+  } catch (error) {
+    await close().catch(()=>{});
+    throw error;
   }
-  return {pool, url, restart:async()=>{ await stop(); await start(); }, close:async()=>{ await pool.end(); await stop(); await clean(); }};
 }
 async function provision(app, ownerPool, name='Test client',expiresAt=null) {
   const { ClientsRepository } = await import('../dist/clients/clients.module.js');

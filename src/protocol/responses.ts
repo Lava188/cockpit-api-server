@@ -37,6 +37,19 @@ const responseTerminalTypes = new Map<string,ResponseTerminalStatus>([
   ['response.completed','completed'],['response.failed','failed'],['response.incomplete','incomplete'],
 ]);
 const record = (value:unknown):value is Record<string,unknown> => !!value && typeof value==='object' && !Array.isArray(value);
+export function safeReportedModel(value:unknown, credential:string):string|null {
+  return typeof value==='string' && /^[A-Za-z0-9][A-Za-z0-9._:/+@-]{0,199}$/.test(value) &&
+    !value.includes(credential) && !/^(?:gw_|sk-|ghp_|github_pat_|eyJ)/.test(value) ? value : null;
+}
+export function outputBoundIssue(value:unknown, cap:number):string|null {
+  if(!record(value)) return null;
+  if(record(value.error) && value.error.param==='max_output_tokens') return 'OUTPUT_CAP_REJECTED';
+  if(value.max_output_tokens!=null && value.max_output_tokens!==cap) return 'OUTPUT_CAP_MISMATCH';
+  if(record(value.usage) && typeof value.usage.output_tokens==='number' && value.usage.output_tokens>cap) {
+    return 'OUTPUT_CAP_EXCEEDED';
+  }
+  return null;
+}
 /** Strict Responses SSE authority. Optional envelope metadata may be absent, never contradictory.
  * Generic errors are operational failure signals, not authoritative response Usage.
  */

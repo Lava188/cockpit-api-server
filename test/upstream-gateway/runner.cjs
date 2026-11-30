@@ -202,7 +202,7 @@ function verifyOutput(text, h) {
 // Shared by the existing runner and deterministic receive-boundary regressions.
 async function readGatewayStream(response, { started, verify = () => {}, releaseTerminal = () => {}, delivery }) {
   if (!response.headers.get('content-type')?.startsWith('text/event-stream')) throw new Error('Smoke MIME mismatch');
-  let pending = '', text = '', terminal, firstEventMs = null, firstTextMs = null;
+  let pending = '', text = '', terminal, done = false, firstEventMs = null, firstTextMs = null;
   const decoder = new TextDecoder();
   for await (const chunk of response.body) {
     const receive = delivery?.receive();
@@ -214,6 +214,10 @@ async function readGatewayStream(response, { started, verify = () => {}, release
       verify(block);
       const line = block.split('\n').find(value => value.startsWith('data: '));
       if (!line) continue;
+      if (line === 'data: [DONE]' && terminal && !done) {
+        done = true;
+        continue;
+      }
       const event = JSON.parse(line.slice(6));
       if (terminal) throw new Error('Smoke event after terminal');
       firstEventMs ??= Math.round(performance.now() - started);
@@ -232,26 +236,30 @@ async function readGatewayStream(response, { started, verify = () => {}, release
   return { terminal, firstEventMs, firstTextMs };
 }
 
-async function runMock({ quality, wrapPool, localPlan, signal } = {}) {
+async function runSmoke({ quality, wrapPool, localPlan, cockpit, signal } = {}) {
   const gate = Promise.withResolvers();
-  const h = await setup({ gate: localPlan ? undefined : gate, quality, wrapPool, maxAttemptMs: 5000, localPlan, signal });
-  const report = { runId: h.binding.runId, mode: localPlan ? 'LOCAL_REAL' : 'MOCK',
+  const h = cockpit ?? await setup({ gate: localPlan ? undefined : gate, quality, wrapPool, maxAttemptMs: 5000, localPlan, signal });
+  const report = { runId: h.binding.runId, mode: h.technical ? 'BLACK_BOX_ISOLATED' : cockpit ? 'COCKPIT' : localPlan ? 'LOCAL_REAL' : 'MOCK',
     ...(localPlan && { stage: 'B3', synthetic: false, planSha256: require('../upstream-direct/local-real.cjs').hash(localPlan) }),
     providerUsage: 'NOT_VERIFIED', attempts: [] };
   let activeDelivery = null;
+  let gatewayStage = 'START', observedResponse = false, partialUsage = false;
   try {
     await h.start();
+    gatewayStage = 'LOCAL_MODEL_BINDING';
     const models = await h.request('/v1/models');
     if (!models.ok || (await models.json()).data.map(({ id }) => id).join() !== h.workloads[0].model) {
       throw new Error('Smoke model discovery mismatch');
     }
     for (const body of h.workloads) {
+      gatewayStage = body.stream ? 'SSE_HTTP' : 'JSON_HTTP';
       const started = performance.now();
       const response = await h.request('/v1/responses', { body });
       const id = response.headers.get('x-request-id');
       if (!response.ok || !id || response.headers.has('x-mock-secret')) throw new Error('Smoke HTTP response invalid');
+      gatewayStage = body.stream ? 'SSE_TERMINAL' : 'JSON_ENVELOPE';
       let terminal, firstEventMs = null, firstTextMs = null;
-      activeDelivery = localPlan && body.stream ? deliveryObservation(started) : null;
+      activeDelivery = (localPlan || cockpit) && body.stream ? deliveryObservation(started) : null;
       if (body.stream) {
         ({ terminal, firstEventMs, firstTextMs } = await readGatewayStream(response, {
           started, verify: block => verifyOutput(block, h), releaseTerminal: gate.resolve, delivery: activeDelivery,
@@ -262,21 +270,38 @@ async function runMock({ quality, wrapPool, localPlan, signal } = {}) {
         verifyOutput(reply, h);
         terminal = JSON.parse(reply);
       }
-      const textMatched = localPlan ? terminal?.output?.filter(x => x.type === 'message').flatMap(x => x.content ?? [])
+      const textMatched = (localPlan || cockpit) ? terminal?.output?.filter(x => x.type === 'message').flatMap(x => x.content ?? [])
         .filter(x => x.type === 'output_text').map(x => x.text).join('').trim() === 'SHOP_TNS_TEST_OK'
         : terminal?.output?.[0]?.content?.[0]?.text === 'SHOP_TNS_TEST_OK';
       if (terminal?.status !== 'completed' || terminal.model !== body.model || !textMatched) throw new Error('Smoke terminal mismatch');
+      observedResponse = true;
+      gatewayStage = 'USAGE_PERSISTENCE';
       const totalMs = Math.round(performance.now() - started);
       const usage = await waitUsage(h, id);
-      if (usage.status !== 'completed' || usage.usage_state !== 'valid' || usage.source_id !== h.binding.sourceId ||
+      if (h.technical && (usage.protocol_issue || usage.reported_model !== h.binding.cockpit.upstreamModel)) {
+        gatewayStage = usage.protocol_issue ?? 'RESPONSE_MODEL';
+        throw new Error('Smoke supplier protocol mismatch');
+      }
+      const supplied = terminal.usage;
+      const expectedTotal = h.technical && supplied?.total_tokens === undefined &&
+        Number.isSafeInteger(supplied?.input_tokens) && Number.isSafeInteger(supplied?.output_tokens)
+        ? String(BigInt(supplied.input_tokens) + BigInt(supplied.output_tokens)) : String(supplied?.total_tokens);
+      const validUsage = usage.usage_state === 'valid' && usage.input_tokens === String(supplied?.input_tokens) &&
+        usage.output_tokens === String(supplied?.output_tokens) && usage.total_tokens === expectedTotal;
+      const missingUsage = h.technical && usage.usage_state === 'missing' && supplied == null &&
+        usage.input_tokens === null && usage.output_tokens === null && usage.total_tokens === null;
+      if (usage.status !== 'completed' || (!validUsage && !missingUsage) || usage.source_id !== h.binding.sourceId ||
         usage.credential_revision_id !== h.binding.revisionId || usage.public_model !== body.model ||
-        ['input_tokens', 'output_tokens', 'total_tokens'].some(key => usage[key] !== String(terminal.usage?.[key]))) {
+        (h.technical && usage.requested_model !== h.binding.cockpit.upstreamModel)) {
         throw new Error('Smoke normalized Usage mismatch');
       }
+      partialUsage ||= Boolean(missingUsage);
       report.attempts.push({ workload: body.stream ? 'SSE' : 'JSON', firstEventMs, firstTextMs, totalMs, usage,
+        ...(cockpit && { responseText: 'SHOP_TNS_TEST_OK' }),
         ...(activeDelivery && { delivery: activeDelivery.summary(true) }) });
       activeDelivery = null;
     }
+    gatewayStage = 'USAGE_READBACK';
     await h.revoke();
     await h.closeGateway();
     await h.db.restart();
@@ -285,10 +310,21 @@ async function runMock({ quality, wrapPool, localPlan, signal } = {}) {
     const entries = (await readback.json()).data;
     const operatorEvidence = await h.evidence();
     if (!readback.ok || JSON.stringify(entries) !== JSON.stringify(report.attempts.map(item => item.usage)) ||
-      operatorEvidence.length !== 2 || (await h.request('/v1/responses', { body: h.workloads[0] })).status !== 503 ||
-      (!localPlan && (h.requests.length !== 2 || !h.requests.every(request => request.matched)))) throw new Error('Smoke restart or POST count mismatch');
-    return { ...report, verdict: 'PASS', ...(localPlan ? { admittedExecutions: operatorEvidence.length } : { observedPosts: h.requests.length }), readbackAfterRestart: true };
+      operatorEvidence.length !== 2 || (!h.technical && (await h.request('/v1/responses', { body: h.workloads[0] })).status !== 503) ||
+      (!localPlan && !cockpit && (h.requests.length !== 2 || !h.requests.every(request => request.matched)))) throw new Error('Smoke restart or POST count mismatch');
+    return { ...report, verdict: partialUsage ? 'PARTIAL' : 'PASS',
+      ...(localPlan || cockpit ? { admittedExecutions: operatorEvidence.length } : { observedPosts: h.requests.length }),
+      ...(cockpit && { executionSnapshot: operatorEvidence }), readbackAfterRestart: true };
   } catch (error) {
+    if (cockpit) {
+      await h.revoke();
+      const executionSnapshot = await h.evidence();
+      const last = executionSnapshot.at(-1);
+      if (h.technical && last?.protocol_issue) gatewayStage = last.protocol_issue;
+      return { ...report, verdict: h.technical && observedResponse && gatewayStage.startsWith('USAGE_') ? 'PARTIAL' : 'FAIL',
+        failure: h.technical ? gatewayStage : 'COCKPIT_GATEWAY_RUN_FAILED', executionSnapshot,
+        ...(activeDelivery && { failedStreamDelivery: activeDelivery.summary(false) }), readbackAfterRestart: false };
+    }
     if (!localPlan) throw error;
     await h.revoke();
     const snapshot = (await h.operator.query('SELECT gateway_smoke.local_real_snapshot($1) AS entry', [h.binding.runId])).rows.map(r => r.entry);
@@ -300,12 +336,19 @@ async function runMock({ quality, wrapPool, localPlan, signal } = {}) {
   }
 }
 
+const runMock = options => runSmoke(options);
+const runCockpit = cockpit => runSmoke({ cockpit });
+
 function reportPath(id) {
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id ?? '')) throw new Error('Invalid smoke run ID');
   return join(reports, id + '.json');
 }
 
 async function main([command, id, ...extra]) {
+  if (command?.startsWith('cockpit-')) {
+    process.exitCode = await require('./cockpit.cjs').main(command, [id, ...extra].filter(x => x !== undefined));
+    return;
+  }
   if (command?.startsWith('local-real-')) {
     const code = await require('../upstream-direct/local-real.cjs').main(command, [id, ...extra].filter(x => x !== undefined), process.env, 'B3');
     process.exitCode = code; return;
@@ -327,4 +370,5 @@ if (require.main === module) main(process.argv.slice(2)).catch(error => {
   console.error(/^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'B.3 local operation failed');
   process.exitCode = 1;
 });
-module.exports = { setup, runMock, waitUsage, readGatewayStream, runLocalReal: (plan, signal) => runMock({ localPlan: plan, signal }) };
+module.exports = { setup, runMock, runCockpit, waitUsage, readGatewayStream, authoritySha256,
+  runLocalReal: (plan, signal) => runSmoke({ localPlan: plan, signal }) };

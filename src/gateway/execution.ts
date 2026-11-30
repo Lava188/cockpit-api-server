@@ -5,6 +5,7 @@ export type OperationalReason = 'TERMINAL_COMPLETED' | 'UPSTREAM_FAILED' | 'UPST
 export interface ExecutionOutcome {
   requestId: string; executionId: string; status: ExecutionStatus;
   httpStatus: number | null; durationMs: number | null; reason: OperationalReason; usage: UsageSummary;
+  supplierObservation?: Readonly<{reportedModel: string | null; issue: string | null; requestFlushed: boolean}>;
 }
 export interface ObservationAuthority {
   processId: string;

@@ -1,5 +1,7 @@
 # Task 1.5.5B.4 — Ubuntu runbook
 
+LOCAL_REAL là luồng Ollama tùy chọn. Với supplier Base URL và API key trên Windows, dùng [runbook supplier hiện hành](task-1.5.8-cockpit-windows-runbook.md).
+
 ## Chính sách LOCAL_REAL hiện hành
 
 Owner đã duyệt thay hai chữ ký bằng xác nhận trực tiếp trong terminal cho isolated LOCAL_REAL Ollama. Không cần Owner/Reviewer signing keys, enrollment hoặc `trust.json` cho mode này. Chính sách này thay workflow ký LOCAL_REAL trước đây; remote-provider dual-signature và authorization giữ nguyên. Ordinary commercial Gateway vẫn authenticated maintenance 503, không yêu cầu xác nhận từng customer request và không được kích hoạt ở task này.

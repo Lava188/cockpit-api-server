@@ -24,6 +24,13 @@ export interface SmokeBinding {
   baseUrl: string;
   planDigest: string;
   localReal?: LocalRealProfile;
+  cockpit?: Readonly<{
+    publicModel: string;
+    upstreamModel: string;
+    workloads: ReadonlyArray<Readonly<{ model: string; input: string; stream: boolean; max_output_tokens: number; store: boolean }>>;
+    verify: () => Promise<void>;
+    technical?: Readonly<{ requestBytes: number; outputCap: number; responseBytes: number }>;
+  }>;
 }
 export type SmokePool = Pick<Pool, 'connect' | 'query'>;
 type ProviderAdapter = Pick<ProviderService, 'request' | 'credential'>;
@@ -56,10 +63,19 @@ export class SmokeExecution {
   private readonly adapterBinding;
   constructor(private readonly pool: SmokePool, private readonly binding: Readonly<SmokeBinding>,
     credentials: SourceCredentials) {
-    this.modelsBinding = binding.localReal ? localRealModels : smokeModels;
-    this.adapterBinding = binding.localReal ? localRealAdapter : smokeAdapter;
-    this.provider = binding.localReal ? createLocalRealAdapter(binding.baseUrl, credentials, binding.localReal)
-      : createLoopbackAdapter(binding.baseUrl, credentials);
+    if (binding.cockpit) {
+      if (binding.localReal) throw new Error('Conflicting smoke profiles');
+      const policy = new UpstreamPolicy({ SOURCE_PUBLIC_BASE_URLS: JSON.stringify([binding.baseUrl]) });
+      if (policy.approve(binding.baseUrl) !== binding.baseUrl) throw new Error('Cockpit endpoint mismatch');
+      this.provider = new ProviderService(credentials, policy);
+      this.modelsBinding = { public: binding.cockpit.publicModel, upstream: binding.cockpit.upstreamModel };
+      this.adapterBinding = { id: binding.cockpit.technical ? 'supplier-responses' : 'cockpit-responses', version: '1' };
+    } else {
+      this.modelsBinding = binding.localReal ? localRealModels : smokeModels;
+      this.adapterBinding = binding.localReal ? localRealAdapter : smokeAdapter;
+      this.provider = binding.localReal ? createLocalRealAdapter(binding.baseUrl, credentials, binding.localReal)
+        : createLoopbackAdapter(binding.baseUrl, credentials);
+    }
   }
 
   async models({ clientId, apiKeyId }: Identity) {
@@ -79,7 +95,12 @@ export class SmokeExecution {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return 'invalid';
     const values = input as Record<string, unknown>;
     if (typeof values.stream !== 'boolean') return 'invalid';
-    const body = this.binding.localReal ? localRealBody(values.stream) : smokeBody(values.stream);
+    const body = this.binding.cockpit ? this.binding.cockpit.workloads[Number(values.stream)]
+      : this.binding.localReal ? localRealBody(values.stream) : smokeBody(values.stream);
+    if (!body) return 'invalid';
+    const technical = this.binding.cockpit?.technical;
+    if (technical && (Buffer.byteLength(JSON.stringify(values)) > technical.requestBytes ||
+      body.max_output_tokens !== technical.outputCap || values.max_output_tokens !== technical.outputCap)) return 'invalid';
     const canonical = (value: unknown): unknown => {
       if (Array.isArray(value)) return value.map(canonical);
       if (!value || typeof value !== 'object') return value;
@@ -91,6 +112,7 @@ export class SmokeExecution {
     const { runId, planDigest } = this.binding;
     const reference = { requestId, executionId };
     const owned = [runId, requestId, executionId, this.processId];
+    await this.binding.cockpit?.verify();
     if (signal.aborted) return 'denied';
     const [admission] = await this.committed<{ admitted: boolean }>(
       'SELECT gateway_smoke.admit($1,$2,$3,$4,$5,$6,$7,$8,$9) AS admitted',
@@ -102,14 +124,20 @@ export class SmokeExecution {
       if (!authority || outcome.requestId !== requestId || outcome.executionId !== executionId ||
         authority.processId !== this.processId) throw new Error('Smoke outcome identity mismatch');
       const { usage } = outcome;
-      const save = () => this.pool.query<{ recorded: boolean }>(
-        'SELECT gateway_smoke.record($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) AS recorded',
-        [...owned, authority.dispatchId, outcome.status, outcome.reason, outcome.httpStatus, authority.upstreamHttpStatus,
-          outcome.durationMs, usage.state, usage.inputTokens, usage.outputTokens, usage.totalTokens, null]);
+      const parameters = [...owned, authority.dispatchId, outcome.status, outcome.reason, outcome.httpStatus,
+        authority.upstreamHttpStatus, outcome.durationMs, usage.state, usage.inputTokens, usage.outputTokens, usage.totalTokens, null];
+      const save = () => technical
+        ? this.pool.query<{ recorded: boolean }>(
+          'SELECT gateway_smoke.record_black_box($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) AS recorded',
+          [...parameters, outcome.supplierObservation?.reportedModel ?? null, outcome.supplierObservation?.issue ?? null,
+            outcome.supplierObservation?.requestFlushed ?? false])
+        : this.pool.query<{ recorded: boolean }>(
+          'SELECT gateway_smoke.record($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) AS recorded', parameters);
       const result = await save().catch(save);
       if (!result.rows[0]?.recorded) throw new Error('Smoke Usage persistence unavailable');
     };
     const transport = new GatewayTransport(this.provider, { claim: async () => {
+      await this.binding.cockpit?.verify();
       if (signal.aborted) throw new DispatchDenied();
       const [row] = await this.committed<DispatchRow>('SELECT * FROM gateway_smoke.claim($1,$2,$3,$4,$5,$6)',
         [...owned, digest, planDigest]);
@@ -120,7 +148,7 @@ export class SmokeExecution {
         row.adapter_version !== this.adapterBinding.version) throw new Error('Smoke binding mismatch');
       return { ...reference, deadline: row.deadline.getTime(), source: row,
         observation: { processId: this.processId, dispatchId: row.dispatch_id },
-        publicModel: row.public_model, upstreamModel: row.upstream_model };
+        publicModel: row.public_model, upstreamModel: row.upstream_model, acceptance: technical };
     } }, { record });
     try {
       return await transport.forward(reference, body, res, signal);

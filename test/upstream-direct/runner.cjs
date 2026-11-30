@@ -45,11 +45,11 @@ function acknowledgement(response) {
     content[0]?.type === 'output_text' && content[0]?.text === ACK;
 }
 
-async function readStream(response, observer, observeEvent, signal, delivery) {
-  if (!response.body || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
-    throw new Error('INVALID_STREAM');
-  }
+async function readStream(response, observer, observeEvent, signal, delivery, maxBytes = Infinity) {
+  let received = 0;
   for await (const chunk of response.body) {
+    received += chunk.length;
+    if (received > maxBytes) throw new Error('RESPONSE_SIZE_LIMIT');
     const receive = delivery?.receive();
     signal.throwIfAborted();
     const frames = observer.push(chunk);
@@ -63,16 +63,19 @@ async function readStream(response, observer, observeEvent, signal, delivery) {
   return observer.finish();
 }
 
-async function attemptDirect({ policy, base, plan, model, workload, key, budget, parentSignal, runSignal, runDeadline, releaseTerminal, credential, providerScope, approvedBody, deliveryEvidence = false }) {
+async function attemptDirect({ policy, base, plan, model, workload, key, budget, parentSignal, runSignal, runDeadline, releaseTerminal, credential, providerScope, approvedBody, deliveryEvidence = false, protocolDiagnostics = false, acceptance }) {
   const { readJson } = await import('../../dist/provider/sanitize.js');
-  const { authoritativeJson } = await import('../../dist/protocol/responses.js');
+  const { authoritativeJson, outputBoundIssue, safeReportedModel } = await import('../../dist/protocol/responses.js');
   const { UsageObservation } = await import('../../dist/protocol/usage.js');
   const { SseObserver } = await import('../../dist/gateway/sse.js');
   const stream = workload === 'B204';
   const request = approvedBody ?? bodyFor(model, stream, plan.limits);
   if (Buffer.byteLength(request.input) > plan.maxInputBytes) throw new Error('INPUT_LIMIT');
+  if (acceptance && Buffer.byteLength(JSON.stringify(request)) > acceptance.requestBytes) throw new Error('REQUEST_BODY_LIMIT');
   const collector = createCorrelationCollector(providerScope ? 'openai' : 'synthetic', key, credential);
-  const timer = AbortSignal.timeout(Math.min(plan.requestTimeoutMs, budget.remainingMs()));
+  const requestDuration = Math.min(plan.requestTimeoutMs, budget.remainingMs());
+  const attemptDeadline = Date.now() + requestDuration;
+  const timer = AbortSignal.timeout(requestDuration);
   const transportAbort = new AbortController();
   const signal = AbortSignal.any([timer, transportAbort.signal, runSignal]);
   signal.throwIfAborted();
@@ -86,39 +89,59 @@ async function attemptDirect({ policy, base, plan, model, workload, key, budget,
   const streamEvents = { data: 0, text: 0, terminal: 0 };
   let httpStatus = null, outcome = 'failed', firstEvent = null, firstText = null;
   let modelMatched = false, semanticMatch = false, lifecycleComplete = false;
+  let phase = 'TRANSPORT', incompleteReason = null, reportedModel = null, outputIssue = null, requestFlushed = false;
+  function observeMetadata(value) {
+    if (!acceptance || !value) return;
+    reportedModel = safeReportedModel(value.model, credential);
+    outputIssue ??= outputBoundIssue(value, request.max_output_tokens);
+  }
   function observeResponse(response) {
     if (response?.object !== 'response') return;
     collector.observeResponseId(response.id);
     modelMatched = response.model === model;
     semanticMatch = acknowledgement(response);
+    const reason = response.incomplete_details?.reason;
+    if (reason === 'max_output_tokens' || reason === 'content_filter') incompleteReason = reason;
   }
   try {
-    const response = await policy.request(base, credential, signal, request, Math.min(runDeadline, Date.now() + budget.remainingMs()), observation => {
+    const deadline = Math.min(runDeadline, Date.now() + budget.remainingMs(), acceptance ? attemptDeadline : Infinity);
+    const response = await policy.request(base, credential, signal, request, deadline, observation => {
       httpStatus = observation.status;
       collector.observeHeaders({ 'x-request-id': observation.requestId });
-    }, providerScope);
+    }, providerScope, acceptance ? () => { requestFlushed = true; } : undefined);
     if (!stream || !response.ok) {
+      phase = 'JSON_CONTENT_TYPE';
       if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
         throw new Error('INVALID_JSON_CONTENT_TYPE');
       }
-      const raw = await readJson(response, signal);
+      phase = 'JSON_PARSE';
+      const raw = await readJson(response, signal, acceptance?.responseBytes);
       signal.throwIfAborted();
+      observeMetadata(raw);
+      phase = 'JSON_ENVELOPE';
       const terminal = authoritativeJson(raw, response.ok);
-      usage.observe(terminal.usage);
+      if (!acceptance || raw?.object === 'response') usage.observe(terminal.usage);
       lifecycleComplete = true;
       outcome = response.ok ? terminal.status : 'failed';
       if (response.ok) observeResponse(raw);
     } else {
+      phase = 'SSE_CONTENT_TYPE';
+      if (!response.body || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
+        throw new Error('INVALID_STREAM');
+      }
+      phase = 'SSE_FRAMING';
       let status, deltaText = '', sequence = -1;
-      const observer = new SseObserver(credential, undefined, true);
+      const observer = new SseObserver(credential, undefined, true, !!acceptance);
       const clean = await readStream(response, observer, (event, frameResult, receive) => {
         if (event) {
           streamEvents.data++;
           firstEvent ??= elapsed();
         }
         if (event?.sequence_number !== undefined) {
+          phase = 'SSE_SEQUENCE';
           if (!Number.isSafeInteger(event.sequence_number) || event.sequence_number <= sequence) throw new Error('INVALID_SEQUENCE');
           sequence = event.sequence_number;
+          phase = 'SSE_FRAMING';
         }
         if (event?.type === 'response.output_text.delta' && typeof event.delta === 'string' && event.delta) {
           if (status) throw new Error('DELTA_AFTER_TERMINAL');
@@ -129,29 +152,40 @@ async function attemptDirect({ policy, base, plan, model, workload, key, budget,
           deltaText = (deltaText + event.delta.slice(0, ACK.length + 1)).slice(0, ACK.length + 1);
         }
         if (frameResult.terminal) {
+          observeMetadata(frameResult.responseMetadata);
           streamEvents.terminal++;
           delivery?.terminal(receive);
           status = frameResult.outcome;
           usage.observe(frameResult.usage);
-          if (status === 'completed') observeResponse(event?.response);
+          if (status === 'completed' || (protocolDiagnostics && status === 'incomplete')) observeResponse(event?.response);
         }
-      }, signal, delivery);
+      }, signal, delivery, acceptance?.responseBytes);
       lifecycleComplete = clean && status !== undefined;
       outcome = lifecycleComplete ? status : 'incomplete';
+      if (clean && status === undefined) phase = 'SSE_TERMINAL';
       semanticMatch &&= deltaText === ACK;
     }
-  } catch {
+  } catch (error) {
+    if (acceptance && (error.message === 'RESPONSE_SIZE_LIMIT' || error.message === 'Upstream body exceeds limit')) {
+      phase = 'RESPONSE_SIZE_LIMIT';
+    }
     outcome = parentSignal.aborted ? 'cancelled' : timer.aborted || runSignal.aborted || budget.remainingMs() === 0 ? 'timeout' :
       firstEvent !== null ? 'incomplete' : 'failed';
     lifecycleComplete = false;
   } finally {
     transportAbort.abort();
   }
+  const usageSummary = usage.summary(lifecycleComplete);
+  const protocol = { incompleteReason, streamEvents: stream ? streamEvents : null,
+    failureAt: outputIssue ?? (!lifecycleComplete ? phase : httpStatus >= 400 ? 'HTTP_STATUS' : outcome !== 'completed' ? 'RESPONSE_STATUS' :
+      !modelMatched ? 'RESPONSE_MODEL' : !semanticMatch ? 'ACKNOWLEDGEMENT' : usageSummary.state !== 'valid' ? 'USAGE' : null) };
   return { workload, httpStatus, outcome, modelMatched, semanticMatch,
+    ...(protocolDiagnostics && { protocol }),
+    ...(acceptance && { reportedModel, requestFlushed: requestFlushed || httpStatus !== null, dispatchedAt, completedAt: new Date().toISOString() }),
     ...(providerScope && { dispatchedAt, completedAt: new Date().toISOString(), streamEvents: stream ? streamEvents : null }),
-    latencyMs: { firstEvent, firstText, total: elapsed() }, usage: usage.summary(lifecycleComplete),
+    latencyMs: { firstEvent, firstText, total: elapsed() }, usage: usageSummary,
     ...(delivery && { delivery: delivery.summary(lifecycleComplete && outcome === 'completed' &&
-      modelMatched && semanticMatch && usage.summary(lifecycleComplete).state === 'valid') }),
+      modelMatched && semanticMatch && usageSummary.state === 'valid') }),
     correlation: collector.summary() };
 }
 

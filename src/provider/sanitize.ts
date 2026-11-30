@@ -6,13 +6,16 @@ export function sanitizeJson(value: unknown, secret: string): unknown {
   }
   return value;
 }
-export async function readJson(response: Response, signal: AbortSignal) {
+export async function readJson(response: Response, signal: AbortSignal, maxBytes = 16 * 1024 * 1024,
+  onBytesRead?: (bytes: number) => void) {
   if (!response.body) throw new Error('Missing upstream body');
   let length = 0;
   const chunks: Uint8Array[] = [];
   for await (const chunk of response.body) {
-    signal.throwIfAborted(); length += chunk.length;
-    if (length > 16 * 1024 * 1024) throw new Error('Upstream body exceeds limit');
+    length += chunk.byteLength;
+    onBytesRead?.(length);
+    signal.throwIfAborted();
+    if (length > maxBytes) throw new Error('Upstream body exceeds limit');
     chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;

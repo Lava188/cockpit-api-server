@@ -5,7 +5,7 @@ import { EntitlementManagement } from '../catalog/entitlements.js';
 import { Body, Controller, Get, HttpCode, Module, Param, Patch, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
 import { ApiKeysModule } from '../api-keys/api-keys.module.js';
 import { ClientsModule } from '../clients/clients.module.js';
-import { ProviderModule } from '../provider/provider.module.js';
+import { SourceConnectionModule } from '../sources/source-connection.module.js';
 import { AdminDatabase } from './database.js';
 import { AdminAuthController, AdminAuthService, AdminGuard, AdminTransportGuard, type AdminRequest } from './auth.js';
 import { AdminManagement } from './management.js';
@@ -39,7 +39,7 @@ export class AdminController {
   @Get('customers/:customerId/usage') customerUsage(@Param('customerId') id:string,@Query() q:unknown) { return this.service.usage(q,id); }
   @Get('audit-logs') audit(@Query() q:unknown) { return this.service.audits(q); }
 }
-@Module({imports:[ApiKeysModule,ClientsModule,ProviderModule],
+@Module({imports:[ApiKeysModule,ClientsModule,SourceConnectionModule],
   providers:[BillingManagement,AdminDatabase,AdminAuthService,AdminGuard,AdminTransportGuard,AdminManagement,CatalogManagement,
     EntitlementManagement,SourceIdentityManagement,CommerceReads,SourceOperations],
   controllers:[BillingController,AdminAuthController,AdminController,CatalogController,SourceIdentityController,CommerceReadController]})

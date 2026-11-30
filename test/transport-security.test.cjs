@@ -45,7 +45,17 @@ test('isolated HTTPS preserves certificate trust and hostname verification',asyn
   t.after(()=>fs.rm(directory,{recursive:true,force:true}));
   const key=path.join(directory,'key.pem'),cert=path.join(directory,'cert.pem');
   await run(openssl,['req','-x509','-newkey','rsa:2048','-nodes','-keyout',key,'-out',cert,'-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost'],{windowsHide:true});
-  const server=require('node:https').createServer({key:await fs.readFile(key),cert:await fs.readFile(cert)},(_req,res)=>res.end('{}'));
+  const discovered=[];
+  const server=require('node:https').createServer({key:await fs.readFile(key),cert:await fs.readFile(cert)},async(req,res)=>{
+    if(req.method==='GET'){
+      let bytes=0;
+      for await(const chunk of req)bytes+=chunk.length;
+      discovered.push([req.url,req.headers.authorization,bytes]);
+      if(req.url==='/redirect/v1/models'){res.writeHead(307,{location:'/must-not-follow'}).end();return;}
+      res.setHeader('Content-Length',2);
+    }
+    res.end('{}');
+  });
   await new Promise(r=>server.listen(0,'::',r));
   t.after(()=>new Promise(r=>{server.closeAllConnections();server.close(r);}));
   const port=server.address().port;
@@ -53,13 +63,23 @@ test('isolated HTTPS preserves certificate trust and hostname verification',asyn
     import {UpstreamPolicy} from './dist/sources/upstream-policy.js';
     const base='https://localhost:${port}/v1';
     const bad='https://127.0.0.1:${port}/v1';
-    const policy=new UpstreamPolicy({SOURCE_INTERNAL_ENDPOINTS:JSON.stringify([{baseUrl:base,addresses:['127.0.0.1','::1']},{baseUrl:bad,addresses:['127.0.0.1']}])});
+    const redirects='https://localhost:${port}/redirect/v1';
+    const policy=new UpstreamPolicy({SOURCE_INTERNAL_ENDPOINTS:JSON.stringify([{baseUrl:base,addresses:['127.0.0.1','::1']},
+      {baseUrl:redirects,addresses:['127.0.0.1','::1']},{baseUrl:bad,addresses:['127.0.0.1']}])});
     const response=await policy.request(base,'synthetic',new AbortController().signal,{});
     if(response.status!==200)throw Error('HTTPS failed');await response.text();
+    const signal=AbortSignal.timeout(5000);
+    let declaredContentLength;
+    const models=await policy.discoverModels(base,'synthetic',signal,metadata=>{declaredContentLength=metadata.declaredContentLength;});
+    if(models.status!==200)throw Error('HTTPS discovery failed');await models.text();
+    if(declaredContentLength!==2)throw Error('Discovery Content-Length observation failed');
+    let redirectRejected=false;try{await policy.discoverModels(redirects,'synthetic',signal,()=>{});}catch{redirectRejected=true;}
+    if(!redirectRejected)throw Error('Discovery followed a redirect');
     let rejected=false;try{await policy.request(bad,'synthetic',new AbortController().signal,{});}catch{rejected=true;}
     if(!rejected)throw Error('Hostname verification bypassed');
   `;
   await run(process.execPath,['--input-type=module','-e',script],{env:{...process.env,NODE_EXTRA_CA_CERTS:cert},windowsHide:true});
+  assert.deepEqual(discovered,[['/v1/models','Bearer synthetic',0],['/redirect/v1/models','Bearer synthetic',0]]);
   await assert.rejects(run(process.execPath,['--input-type=module','-e',script],{env:{...process.env,NODE_EXTRA_CA_CERTS:''},windowsHide:true}));
 });
 

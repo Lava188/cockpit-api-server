@@ -7,7 +7,8 @@ export class SseObserver {
   complete = false;
   failed = false;
   usage: unknown;
-  readonly frameObservations:{terminal:boolean;failed:boolean;usage:unknown;outcome?:'completed'|'failed'|'incomplete'}[]=[];
+  readonly frameObservations:{terminal:boolean;failed:boolean;usage:unknown;outcome?:'completed'|'failed'|'incomplete';
+    responseMetadata?:{model:unknown; max_output_tokens:unknown; usage:unknown; error:unknown}}[]=[];
   private ended = false;
   private strictTerminalStatus?:'completed'|'failed'|'incomplete';
   finish() {
@@ -17,7 +18,8 @@ export class SseObserver {
     if(this.strict && !clean) {this.complete=false;this.usage=undefined;}
     return clean;
   }
-  constructor(private readonly secret = '', private readonly publicModel?:string, private readonly strict=false) {}
+  constructor(private readonly secret = '', private readonly publicModel?:string, private readonly strict=false,
+    private readonly captureResponseMetadata=false) {}
   push(bytes: Uint8Array) {
     if (this.ended) throw new Error('SSE observation already ended');
     this.frameObservations.length=0;
@@ -104,9 +106,18 @@ export class SseObserver {
     if(classification.kind==='invalid') return this.invalidTerminal();
     let outcome:'completed'|'failed'|'incomplete'|undefined,observedUsage:unknown;
     const terminal=classification.kind==='terminal' || classification.kind==='error';
+    let responseMetadata;
     if(classification.kind==='terminal') {
       outcome=classification.status;observedUsage=classification.usage;
-    } else if(classification.kind==='error') outcome='failed';
+      if (this.captureResponseMetadata) {
+        const response=(value as {response:Record<string,unknown>}).response;
+        responseMetadata={model:response.model,max_output_tokens:response.max_output_tokens,usage:response.usage,error:response.error};
+      }
+    } else if(classification.kind==='error') {
+      outcome='failed';
+      if (this.captureResponseMetadata) responseMetadata={model:undefined,max_output_tokens:undefined,usage:undefined,
+        error:(value as {error?:unknown})?.error};
+    }
     if(terminal) {
       if(this.strictTerminalStatus && this.strictTerminalStatus!==outcome) return this.invalidTerminal();
       this.strictTerminalStatus=outcome;
@@ -121,7 +132,8 @@ export class SseObserver {
     const sanitized=this.secret ? sanitizeJson(value,this.secret) : value;
     const normalized=this.publicModel===undefined ? sanitized : publicModelMetadata(sanitized,this.publicModel);
     const safe=this.secret ? sanitizeJson(normalized,this.secret) : normalized;
-    this.frameObservations.push({terminal,failed:terminal && outcome!=='completed',usage:observedUsage,outcome});
+    this.frameObservations.push({terminal,failed:terminal && outcome!=='completed',usage:observedUsage,outcome,
+      ...(responseMetadata && {responseMetadata})});
     return prefix+'data: '+JSON.stringify(safe)+'\n\n';
   }
   private invalidTerminal():never {

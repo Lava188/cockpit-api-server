@@ -95,8 +95,8 @@ async function externalPreflight(approval, run, configuration, now) {
 }
 
 // Mark each attempt at provider handoff, before the request may have left the process.
-function createBudget(limits, clock = performance.now.bind(performance)) {
-  checkLimits(limits);
+function createBudget(limits, clock = performance.now.bind(performance), maximum = MAX_LIMITS) {
+  checkLimits(limits, maximum);
   const start = clock(), deadline = start + limits.maxDurationMs;
   const requestLimit = limits.requestCount, outputLimit = limits.maxOutputTokens;
   let attempted = 0, stopped = false;

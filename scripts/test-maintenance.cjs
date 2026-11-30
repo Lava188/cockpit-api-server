@@ -13,13 +13,14 @@ const legacy=[
 // The original 007-to-008 test compares SELECT * before and after; 011 adds
 // an Entitlement discriminator. Keep that assertion in the 1.5.1 snapshot.
 const priorMaintenance=['billing-migration'];
-const transition=['legacy-fulfillment-deactivation','legacy-fulfillment-upgrade','maintenance','subscription-catalog','subscription-migration','subscription-authorization','gateway-transport','protocol-usage','transport-security','source-identity','source-identity-review-safety','commerce','shop-tns-e2e','agent-contract','upstream-harness','upstream-direct','upstream-execution'];
-transition.push('upstream-gateway','source-operations','upstream-local-real');
+const remote=['upstream-harness','upstream-direct','upstream-execution','upstream-gateway','upstream-cockpit','upstream-black-box'];
+const transition=['legacy-fulfillment-deactivation','legacy-fulfillment-upgrade','maintenance','subscription-catalog','subscription-migration','subscription-authorization','gateway-transport','protocol-usage','transport-security','source-identity','source-identity-review-safety','commerce','shop-tns-e2e','agent-contract',...remote,'source-operations','upstream-local-real'];
 const paths=names=>names.map(name=>'test/'+name+'.test.cjs');
 const known=paths([...keep,...legacy,...priorMaintenance,...transition]).sort();
 const files=readdirSync('test').filter(name=>name.endsWith('.test.cjs')).map(name=>'test/'+name).sort();
 if (files.join('\n')!==known.join('\n')) throw new Error('Classify each test file in scripts/test-maintenance.cjs');
-const selected=process.argv.includes('--integration') ? transition : [...keep,...transition];
+const selected=process.argv.includes('--remote') ? remote :
+  process.argv.includes('--integration') ? transition : [...keep,...transition];
 console.log('Active subscription and maintenance contract: '+selected.length+' files. '+legacy.length+' legacy or mixed files run in the Task 1.4 snapshot.');
 console.log(priorMaintenance.length+' earlier migration file runs in the Task 1.5.1 snapshot.');
 const result=spawnSync(process.execPath,['--test','--test-concurrency=1',...paths(selected)],{stdio:'inherit',windowsHide:true});

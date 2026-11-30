@@ -2,6 +2,7 @@ const assert=require('node:assert/strict');
 const {randomBytes,randomUUID,createHash}=require('node:crypto');
 const {createServer}=require('node:http');
 const {readFile}=require('node:fs/promises');
+const {join}=require('node:path');
 const {setTimeout:delay}=require('node:timers/promises');
 const {Pool}=require('pg');
 const {database}=require('./helpers.cjs');
@@ -74,26 +75,38 @@ function localProvider(handleResponse) {
   }};
 }
 
-async function setup(t, { handleResponse } = {}) {
-  const mock=localProvider(handleResponse);
-  await new Promise(resolve=>mock.server.listen(0,'127.0.0.1',resolve));
-  const endpoint='http://127.0.0.1:'+mock.server.address().port+'/v1';
+async function setup(t, { handleResponse, cockpit } = {}) {
+  const mock=cockpit ? null : localProvider(handleResponse);
+  if (mock) await new Promise(resolve=>mock.server.listen(0,'127.0.0.1',resolve));
+  const endpoint=cockpit?.endpoint ?? 'http://127.0.0.1:'+mock.server.address().port+'/v1';
+  const mappedModel=cockpit?.model ?? upstreamModel;
+  const scopeType=cockpit?.scopeType ?? 'ORGANIZATION';
+  const adapter=cockpit ? 'cockpit-responses' : 'loopback';
   const apps=[],pools=[];
   let db;
+  const closeApps=async()=>{while(apps.length) await apps.pop().close();};
+  const closePools=async()=>{await Promise.all(pools.splice(0).map(pool=>pool.end()));};
   t.after(async()=>{
-    try {for(const app of apps.reverse()) await app.close();}
+    try {await closeApps();}
     finally {
-      try {await Promise.all(pools.map(pool=>pool.end()));await db?.close();}
+      try {await closePools();await db?.close();}
       finally {
-        mock.server.closeAllConnections();
-        await new Promise(resolve=>mock.server.close(resolve));
+        if (mock) {
+          mock.server.closeAllConnections();
+          await new Promise(resolve=>mock.server.close(resolve));
+        }
       }
     }
   });
   Object.assign(process.env,{NODE_ENV:'test',UPSTREAM_BASE_URL:endpoint,UPSTREAM_API_KEY:'synthetic-shop-mock',
-    API_KEY_HASH_SECRET:'synthetic-shop-key-test-secret-for-local-use',ALLOWED_MODELS:upstreamModel,
+    API_KEY_HASH_SECRET:cockpit ? randomBytes(32).toString('hex') : 'synthetic-shop-key-test-secret-for-local-use',ALLOWED_MODELS:mappedModel,
     RATE_LIMIT_RPM:'10000',ADMIN_LOGIN_LIMIT:'100'});
-  db=await database({provisionRuntime:false});
+  db=await database({provisionRuntime:false,smoke:Boolean(cockpit)});
+  if (cockpit) Object.assign(process.env,{
+    DATABASE_DIRECT_URL:db.url, SOURCE_PUBLIC_BASE_URLS:JSON.stringify([endpoint]), SOURCE_INTERNAL_ENDPOINTS:'[]',
+    SOURCE_ENCRYPTION_KEYS:JSON.stringify({cockpit:randomBytes(32).toString('hex')}),
+    SOURCE_ENCRYPTION_VERSION:'cockpit', SOURCE_FINGERPRINT_KEY:randomBytes(32).toString('hex'),
+  });
   const owner=db.pool;
   const password=randomBytes(24).toString('hex');
   const connectUrl=(role)=>{
@@ -104,11 +117,11 @@ async function setup(t, { handleResponse } = {}) {
   for(const role of ['gateway_runtime','source_admin','commerce_fixture'])
     await owner.query("CREATE ROLE "+role+" LOGIN NOINHERIT PASSWORD '"+password+"'");
   for(const file of ['least-privilege.sql','source-admin-privileges.sql']){
-    const sql=await readFile('deploy/'+file,'utf8');
+    const sql=await readFile(join(__dirname,'../deploy',file),'utf8');
     await owner.query(sql);
     await owner.query(sql);
   }
-  await owner.query(`GRANT USAGE ON SCHEMA public TO commerce_fixture;
+  if (!cockpit?.technical) await owner.query(`GRANT USAGE ON SCHEMA public TO commerce_fixture;
     GRANT EXECUTE ON FUNCTION
     public.commerce_fixture_stock(uuid,text[]),public.commerce_checkout_fixture(uuid,uuid,text,text[]),
     public.commerce_expire_fixture(integer),public.commerce_cancel_fixture(uuid,uuid,uuid),
@@ -127,19 +140,25 @@ async function setup(t, { handleResponse } = {}) {
   const fixture=new Pool({connectionString:connectUrl('commerce_fixture'),statement_timeout:10000});
   pools.push(fixture);
   Object.assign(process.env,{ADMIN_DATABASE_URL:connectUrl('source_admin'),DATABASE_URL:connectUrl('gateway_runtime')});
-  await owner.query("INSERT INTO source_provider_policies VALUES ('shop','fixture','ORGANIZATION',3600,0,true,true)");
-  await owner.query("INSERT INTO source_adapter_policies VALUES ('shop','fixture','loopback',1,$1,true)",[endpoint]);
+  if (!cockpit?.technical) {
+    await owner.query("INSERT INTO source_provider_policies VALUES ('shop','fixture',$1,3600,0,true,true)",[scopeType]);
+    await owner.query("INSERT INTO source_adapter_policies VALUES ('shop','fixture',$2,1,$1,true)",[endpoint,adapter]);
+  }
   const {bootstrapAdmin}=await import('../dist/admin/auth.js');
   await bootstrapAdmin(owner,'shop-acceptance@example.test','Synthetic-shop-acceptance-password');
   const {createApp}=await import('../dist/application.js');
   const ordinary=await createApp();
   apps.push(ordinary);
   await ordinary.listen(0,'127.0.0.1');
-  const {createFixtureGateway}=await import('../dist/gateway/fixture-application.js');
-  const isolated=await createFixtureGateway(fixture,{timeoutMs:3000,pollMs:60000});
-  apps.push(isolated);
-  await isolated.listen(0,'127.0.0.1');
-  const ordinaryUrl=await ordinary.getUrl(),gatewayUrl=await isolated.getUrl();
+  let isolated,gatewayUrl;
+  if (!cockpit) {
+    const {createFixtureGateway}=await import('../dist/gateway/fixture-application.js');
+    isolated=await createFixtureGateway(fixture,{timeoutMs:3000,pollMs:60000});
+    apps.push(isolated);
+    await isolated.listen(0,'127.0.0.1');
+    gatewayUrl=await isolated.getUrl();
+  }
+  const ordinaryUrl=await ordinary.getUrl();
   function request(origin,method,path,key,body) {
     return fetch(origin+path,{method,headers:{...(key?{Authorization:'Bearer '+key}:{}),
       ...(body===undefined?{}:{'Content-Type':'application/json'})},
@@ -181,16 +200,16 @@ async function setup(t, { handleResponse } = {}) {
   const publish=(plan,tier,duration,model,price='9007199254740993')=>admin('POST','/plans/'+plan+'/versions',
     {serviceTierId:tier,priceAmount:price,currency:'XTR',durationSeconds:duration,modelRights:[{productModelId:model}]});
   async function source(offer,resource) {
-    const raw='synthetic-shop-'+randomUUID();
+    const raw=cockpit?.credential ?? 'synthetic-shop-'+randomUUID();
     const imported=await admin('POST','/sources',{name:'Synthetic Source',provider:'fixture',baseUrl:endpoint,
-      apiKey:raw,models:[upstreamModel],sourceType:'MANUAL',expiresAt:iso(5000)});
-    mock.register(raw,imported.id);
+      apiKey:raw,models:[mappedModel],sourceType:'MANUAL',expiresAt:iso(5000)});
+    mock?.register(raw,imported.id);
     const identity=await admin('POST','/sources/'+imported.id+'/identity',{provider:'shop',realm:'fixture',
-      scopeType:'ORGANIZATION',accountExternalId:'Synthetic-Shop',resourceExternalId:resource,adapter:'loopback',
+      scopeType,accountExternalId:cockpit?.account ?? 'Synthetic-Shop',resourceExternalId:resource,adapter,
       adapterVersion:1},200);
     const profile=await admin('POST','/sources/'+imported.id+'/profiles',{productId:offer.product,
       planVersionIds:offer.plans.map(p=>p.version),capabilities:offer.capabilities,validUntil:iso(4500),
-      mappings:[{productModelId:offer.model,upstreamModelId:upstreamModel,protocol:'OPENAI_RESPONSES'}]});
+      mappings:[{productModelId:offer.model,upstreamModelId:mappedModel,protocol:'OPENAI_RESPONSES'}]});
     for(const kind of evidenceKinds) await admin('POST','/sources/'+imported.id+'/profiles/'+profile.id+'/evidence',
       {kind,method:'SYNTHETIC_FIXTURE',digest:digest(resource+kind),observedAt:iso(-4),validUntil:iso(1800)});
     await admin('POST','/sources/'+imported.id+'/profiles/'+profile.id+'/review',{verdict:'APPROVED',reason:'REVIEWED'},200);
@@ -222,7 +241,7 @@ async function setup(t, { handleResponse } = {}) {
   async function buy(code,customer,duration=300) {
     customer??=await createCustomer('Customer '+code);
     const offer=await offering(code,[duration]);
-    await source(offer,code);
+    await source(offer,cockpit?.allowance ?? code);
     const order=await checkout(customer,offer.plans[0],code);
     assert.equal(order.outcome,'RESERVED');
     return fulfill(order,offer);
@@ -254,7 +273,8 @@ async function setup(t, { handleResponse } = {}) {
   }
 
   return {db,owner,ordinary,ordinaryUrl,isolated,fixture,connectUrl,endpoint,mock,admin,json,request,sql,protect,payments,
-    createCustomer,offering,publish,source,stock,checkout,cancel,authorize,fulfill,buy,discover,customerUsage,outcome,invoke};
+    createCustomer,offering,publish,source,stock,checkout,cancel,authorize,fulfill,buy,discover,customerUsage,outcome,invoke,
+    closeSetup: async()=>{await closeApps(); await closePools();}};
 }
 
 module.exports={setup,waitFor,upstreamModel,digest,iso};

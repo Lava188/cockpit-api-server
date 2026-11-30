@@ -1,5 +1,11 @@
 # AI API Gateway MVP
 
+## Shop TNS · Current development workflow
+
+Shop TNS is a Subscription shop for external AI access. The ordinary Gateway returns authenticated 503 on model discovery and inference. The Admin API supports Source intake and historical reads. Checkout, payment, dedicated allocation and Gateway execution have isolated fixture coverage. [Ordinary Admin contract](docs/admin-api-contract.md) · [Release gates](docs/mvp-release-gates.md)
+
+On Windows, run `npm run test:remote` for the local B.1–B.3, Cockpit and supplier black-box suites. They use synthetic evidence, mock upstreams and temporary PostgreSQL. For a supplier credential, start with the offline preview. Each real discovery or inference plan requires specific test authorization and interactive approval. LOCAL_REAL is an optional, separate Ollama workflow. [Windows supplier runbook](docs/task-1.5.8-cockpit-windows-runbook.md) · [Optional LOCAL_REAL runbook](docs/task-1.5.5b4-ubuntu-runbook.md)
+
 Standalone NestJS 12.5 / TypeScript service for Node.js 24. The existing `D:\cockpit-api-poc` is untouched. The provider adapter uses pinned native HTTP(S) connections and exact allowlisted base URLs; no provider-specific credentials belong in business modules.
 
 ## Task 1.5.4G — Nghiệm thu end-to-end Shop TNS
@@ -121,7 +127,7 @@ docker compose up -d postgres
 npm run migrate
 ```
 
-As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration **022**, apply both current grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
+As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration **024**, apply both current grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
 
 ```powershell
 Get-Content -Raw deploy/least-privilege.sql | docker compose exec -T postgres psql -U gateway -d gateway -v ON_ERROR_STOP=1
@@ -138,7 +144,7 @@ Bootstrap prints `{clientId, apiKeyId, apiKey}` once after committing. Deliver i
 
 ## Neon Cloud PostgreSQL (Task 0.2)
 
-> Historical milestone record. See the current local setup above for migration and ACL requirements.
+> Historical milestone record. The `test:neon` command below belongs to that checkpoint. Use the current local setup above for migration and ACL requirements.
 
 Keep the existing `pg` driver and repositories. Runtime uses a restricted SQL-created `gateway_runtime` role on the pooled endpoint. Put its `DATABASE_URL` in `.env`; put the owner's unpooled `DATABASE_DIRECT_URL` in the separately protected `.env.admin` (see `.env.admin.example`). Both must target the same branch/database. URL encode passwords. For example:
 
@@ -221,7 +227,7 @@ npm run test:integration
 
 Tests use mock upstreams and isolated real PostgreSQL clusters in `.test-data`. The `embedded-postgres` dev dependency supplies binaries; Windows uses `pg_ctl` to drop an administrator token, and Linux should run as a regular user. The helper automatically hydrates required binary links. No global service or OS user is installed. Test passwords are random and clusters are removed after success. Interrupted tests can leave directories; stop the corresponding test cluster before removal. Allow sufficient disk space.
 
-`npm test` runs the active Subscription catalog, retained maintenance and compatible historical regression tests. `npm run test:integration` selects the three active integration files for Subscription, populated migration and maintenance. Run `npm test` in the isolated Task 1.5.1 snapshot at `3ee0f5cdf46cd53e1fb662c6aa4543188b9e3eb6` for its original contract. `scripts/test-maintenance.cjs` identifies the remaining Task 1.4 historical and mixed files, preserved at `2ffea73ff30c070d3c71f3d4241983a9ea150fca`.
+`npm test` runs the active contract plus compatible upgrade and unit regressions. `npm run test:integration` runs the active integration group, including LOCAL_REAL. `npm run test:remote` selects six local remote-integration suites and excludes the optional LOCAL_REAL workflow. All groups run sequentially. `scripts/test-maintenance.cjs` records the active groups and the historical suites pinned to earlier snapshots.
 
 ### Real end-to-end verification (Task 0.2)
 

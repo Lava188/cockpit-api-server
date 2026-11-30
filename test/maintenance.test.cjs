@@ -212,6 +212,7 @@ test('Task 1.5.1 maintenance preserves security and historical financial state',
     const {ModulesContainer}=await import('@nestjs/core');
     const {BillingService}=await import('../dist/billing/billing.js');
     const {PackageSelectionService}=await import('../dist/catalog/selection.js');
+    const {ProviderService}=await import('../dist/provider/provider.module.js');
     const {GatewayTransport}=await import('../dist/gateway/transport.js');
     const {SubscriptionAuthorization}=await import('../dist/catalog/subscription-authorization.js');
     for(const module of app.get(ModulesContainer).values()) {
@@ -219,6 +220,7 @@ test('Task 1.5.1 maintenance preserves security and historical financial state',
       assert.equal(module.providers.has(GatewayTransport),false);
       assert.equal(module.providers.has(SubscriptionAuthorization),false);
       assert.equal(module.providers.has(PackageSelectionService),false);
+      assert.equal(module.providers.has(ProviderService),false);
     }
     const expiry=await sql('SELECT execution_deadline<clock_timestamp() AS expired FROM request_billing WHERE request_id=$1',[expired.request_id]);
     assert.equal(expiry.rows[0].expired,true);

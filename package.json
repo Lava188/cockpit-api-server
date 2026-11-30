@@ -10,6 +10,7 @@
     "mock:staging": "node deploy/mock-upstream.cjs",
     "test": "npm run build && node scripts/test-maintenance.cjs",
     "test:integration": "npm run build && node scripts/test-maintenance.cjs --integration",
+    "test:remote": "npm run build && node scripts/test-maintenance.cjs --remote",
     "migrate": "npm run build && node --env-file-if-exists=.env.admin dist/cli.js migrate",
     "bootstrap": "npm run build && node --env-file-if-exists=.env.admin dist/cli.js bootstrap",
     "revoke": "npm run build && node --env-file-if-exists=.env.admin dist/cli.js revoke",

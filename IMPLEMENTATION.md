@@ -3856,3 +3856,15 @@ Có một focused ban đầu 50/51 do test dùng timer 50ms có thể abort trư
 Validation dùng source snapshots không `.env`/`.env.admin`, existing dependencies, mock HTTP và disposable PostgreSQL loopback; mỗi suite vẫn test-concurrency=1, full/integration chạy ở hai source directories riêng. Build cũng PASS tại working repository. Documentation hoàn tất sau tests; execution/test bytes và toàn bộ 191 implementation-manifest entries kể cả compiled dist khớp snapshot focused cuối. Không có real Ollama inference hoặc provider Usage evidence mới.
 
 Compact review package: `../Shop_TNS_Task_1.5.5B4_Local_Approval_Simplification_Review.zip`. Gồm năm changed files, complete diff, accepted/baseline/final manifests, 24 migration checksums, implementation fingerprint/manifest, baseline inventory preservation, validation logs và updated runbook. Không duplicate unchanged source. Archive đã duyệt + complete diff phải tái dựng đúng toàn bộ 230 final B.4 source files; 225 source files còn lại và 54 Archify files giữ nguyên. SHA-256 package được trả trong báo cáo bàn giao bên ngoài ZIP để tránh self-reference.
+
+# Task 1.5.7 — Backend Local Acceptance & Frontend Readiness
+
+Ngày 30/11/2026 (Asia/Saigon). HEAD `d911003feef1d35d65a60688adef390a053d459f` (`Simplify Local Real Execution Approval`), parent `dcd548e3ba2678e713bbd9cdc6e599be7a76e74d` (`Archify`), nhánh `main`, tree/index sạch khi bắt đầu. Bảo toàn 54 tệp Archify. Đối chiếu manifest Task 1.5.6 khớp 223/223 tệp tại checkpoint 1.5.6 và 217/223 tại HEAD với sáu khác biệt có nguồn gốc trong Git. Khớp SHA-256 cả 24 migrations. Hai grants script giữ nguyên. Archive Local Approval không có ở các vị trí review đã kiểm, nên dùng SHA-256 được Owner cung cấp làm tham chiếu bàn giao.
+
+Chốt backend trong phạm vi local. Dùng lại bằng chứng được duyệt 386 full, 315 integration và 51 LOCAL_REAL focused. Admin Dashboard Phase 2 có thể bắt đầu với session và Customers. Commerce, fulfillment, dedicated allocation và execution có bằng chứng end-to-end cô lập. Admin đọc metadata tương ứng. Ordinary Gateway giữ authenticated 503. B.2/B.3 real JSON/SSE, native Agent, phần real D/E, provider Usage/quota, real payment và delivery/reissue, cùng các điều kiện triển khai vẫn là release gates.
+
+Validation Windows với Node 24.22.0/npm 11.19.1: `npm run build`, `npm run check:secrets` và `git diff --check` PASS. Đối chiếu 79 routes Admin và đủ 69 ID R/Q/P/TG. Phạm vi thay đổi gồm bốn tài liệu.
+
+- [Nghiệm thu local và phạm vi Phase 2](docs/task-1.5.7-backend-local-acceptance.md)
+- [Admin API contract](docs/admin-api-contract.md)
+- [MVP release gates](docs/mvp-release-gates.md)

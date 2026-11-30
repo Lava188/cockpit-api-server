@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "d13890a8-3b9a-4d85-8735-db1631e413a9",
+  "status": "current",
+  "command": "deliver",
+  "type": "workflow",
+  "input": "/home/vietdh/RD_Code/cockpit-api-server/.archify/workflow-dat-hang-20261130-141321/tra-ket-qua.json",
+  "output": "/home/vietdh/RD_Code/cockpit-api-server/.archify/workflow-dat-hang-20261130-141321/tra-ket-qua.html",
+  "specification": {
+    "sha256": "6ac4b1335fee13830f3ead4e49f4e25c8d4b81acb786fb9412cd4f10c82910b0",
+    "bytes": 13057
+  },
+  "artifact": {
+    "sha256": "81ab8ad8f3e9f3913fa73eb5c62ae91ee4b2c416a0f87a5554b27ee1421c1624",
+    "bytes": 957396
+  }
+}

@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "workflow",
+  "quality": "showcase",
+  "specification": {
+    "path": "/home/vietdh/RD_Code/cockpit-api-server/.archify/workflow-dat-hang-20261130-141321/tra-ket-qua.json",
+    "sha256": "b2a89fe9754623ce43ba420c1a7d979592100163d0f4f3613bbc7868102cfbb1",
+    "bytes": 13027
+  },
+  "artifact": {
+    "path": "/home/vietdh/RD_Code/cockpit-api-server/.archify/workflow-dat-hang-20261130-141321/tra-ket-qua.html",
+    "sha256": "15fb23571b0bb942e8d73c786ac8aed925656aaac343028c10e62cc2e400345c",
+    "bytes": 957494
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [
+    {
+      "code": "i18n/locale-fallback",
+      "severity": "warning",
+      "message": "meta.locale \"vi\" has no bundled catalog and no usable meta.translations; the Viewer chrome and <html lang> fall back to English.",
+      "subject": {
+        "diagramType": "workflow",
+        "path": "/meta/locale"
+      },
+      "evidence": {
+        "locale": "vi",
+        "bundledLocales": [
+          "en",
+          "zh-CN",
+          "zh-TW",
+          "es",
+          "ko",
+          "ar",
+          "ru"
+        ]
+      },
+      "supportedFixes": [
+        "Supply meta.translations for this locale.",
+        "Use a bundled locale: en, zh-CN, zh-TW, es, ko, ar, ru."
+      ]
+    }
+  ],
+  "diagnosticSummary": {
+    "total": 1,
+    "shown": 1,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/home/vietdh/RD_Code/cockpit-api-server/.archify/workflow-dat-hang-20261130-141321/tra-ket-qua.finalize.json",
+    "summaryReceipt": "/home/vietdh/RD_Code/cockpit-api-server/.archify/workflow-dat-hang-20261130-141321/tra-ket-qua.finalize-summary.json",
+    "browserCheckReceipt": "/home/vietdh/RD_Code/cockpit-api-server/.archify/workflow-dat-hang-20261130-141321/tra-ket-qua.browser-check.json"
+  },
+  "repositoryReferences": {
+    "status": "verified",
+    "revision": "77c1feaf303e1d72e8c55b80f79b94c9d6348e47",
+    "count": 26
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.2",
+    "availableVersion": "3.3.2",
+    "releaseNotes": null,
+    "checkedAt": "2026-11-30T07:15:06.392Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 3852,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

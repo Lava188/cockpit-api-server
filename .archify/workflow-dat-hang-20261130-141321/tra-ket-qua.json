@@ -1,0 +1,402 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Gọi AI → JSON / SSE → Usage · Luồng thử nghiệm cô lập",
+    "locale": "vi",
+    "quality_profile": "showcase",
+    "output": ".archify/workflow-dat-hang-20261130-141321/tra-ket-qua.html",
+    "repository": {
+      "url": "https://github.com/Lava188/cockpit-api-server.git",
+      "revision": "77c1feaf303e1d72e8c55b80f79b94c9d6348e47"
+    },
+    "legend": {
+      "mode": "hidden"
+    },
+    "parentHref": "tong-quan.html"
+  },
+  "lanes": [
+    {
+      "id": "main",
+      "label": "Luồng chính từ trên xuống · nhánh lỗi bên phải"
+    }
+  ],
+  "mainPath": [
+    "request",
+    "admit",
+    "dispatch",
+    "provider",
+    "output",
+    "usage"
+  ],
+  "nodes": [
+    {
+      "id": "request",
+      "lane": "main",
+      "col": 0,
+      "type": "external",
+      "label": "Gửi POST /v1/responses",
+      "sublabel": "Bearer key + model + stream",
+      "sources": [
+        {
+          "path": "src/gateway/fixture-application.ts",
+          "line": 21,
+          "end_line": 47
+        },
+        {
+          "path": "src/api-keys/api-keys.module.ts",
+          "line": 30,
+          "end_line": 38
+        }
+      ],
+      "yOffset": -362.5
+    },
+    {
+      "id": "admit",
+      "lane": "main",
+      "col": 0,
+      "type": "backend",
+      "label": "Kiểm quyền và ghi admission",
+      "sublabel": "Khóa identity + chọn quyền phù hợp",
+      "sources": [
+        {
+          "path": "src/gateway/fixture-execution.ts",
+          "line": 42,
+          "end_line": 67
+        },
+        {
+          "path": "migrations/022_execution_admission_safety.sql",
+          "line": 24,
+          "end_line": 65
+        }
+      ],
+      "explanation": "Kiểm body/model/stream; đánh giá key policy, entitlement còn hạn, model thuộc gói, allocation/source assignment/profile/credential/evidence hiện hành và endpoint fixture loopback. UNIVERSAL auto_switch có thể chọn entitlement phù hợp ở bước admission; chưa có provider retry.",
+      "yOffset": -217.5
+    },
+    {
+      "id": "dispatch",
+      "lane": "main",
+      "col": 0,
+      "type": "backend",
+      "label": "Kiểm lại và claim một lần",
+      "sublabel": "Đúng owner + digest + deadline",
+      "sources": [
+        {
+          "path": "migrations/021_subscription_execution_admission.sql",
+          "line": 179,
+          "end_line": 201
+        },
+        {
+          "path": "src/gateway/fixture-execution.ts",
+          "line": 70,
+          "end_line": 98
+        }
+      ],
+      "explanation": "Admission phải đã commit. DB kiểm lại quyền, model mapping và thời hạn; ghi dispatch_id duy nhất. Sau claim mới đọc credential và gửi provider POST. Dispatch không rõ COMMIT không được suy đoán là có quyền gửi lại.",
+      "yOffset": -72.5
+    },
+    {
+      "id": "provider",
+      "lane": "main",
+      "col": 0,
+      "type": "cloud",
+      "label": "Gửi upstream một POST",
+      "sublabel": "Giải mã key, ánh xạ model",
+      "sources": [
+        {
+          "path": "src/gateway/transport.ts",
+          "line": 37,
+          "end_line": 61
+        },
+        {
+          "path": "src/provider/provider.module.ts",
+          "line": 7,
+          "end_line": 12
+        }
+      ],
+      "explanation": "Không retry provider, không fallback hoặc đổi source khi có lỗi. ProviderService đi qua UpstreamPolicy; request mang upstreamModel, phản hồi công khai dùng publicModel.",
+      "yOffset": 72.5
+    },
+    {
+      "id": "output",
+      "lane": "main",
+      "col": 0,
+      "type": "frontend",
+      "label": "Trả kết quả cho khách",
+      "sublabel": "JSON hoặc SSE tăng dần",
+      "sources": [
+        {
+          "path": "src/gateway/transport.ts",
+          "line": 69,
+          "end_line": 104
+        }
+      ],
+      "explanation": "stream=false: đọc/kiểm JSON terminal rồi trả dữ liệu đã lọc credential và đổi metadata model công khai. stream=true: chuyển từng frame hợp lệ có backpressure; theo dõi terminal, tail/EOF và xung đột terminal. Có X-Request-Id để đối chiếu.",
+      "yOffset": 217.5
+    },
+    {
+      "id": "usage",
+      "lane": "main",
+      "col": 0,
+      "type": "database",
+      "label": "Ghi outcome và Usage",
+      "sublabel": "Sau phản hồi: record → finalize",
+      "sources": [
+        {
+          "path": "src/gateway/transport.ts",
+          "line": 118,
+          "end_line": 125
+        },
+        {
+          "path": "src/usage/subscription-monitoring.ts",
+          "line": 8,
+          "end_line": 25
+        },
+        {
+          "path": "src/usage/usage.module.ts",
+          "line": 9,
+          "end_line": 29
+        }
+      ],
+      "explanation": "Persist metadata, trạng thái, reason, duration và Usage theo request/execution. Khách dùng GET /api/usage để đọc dữ liệu riêng. Response đến khách trước bước ghi Usage; nhận câu trả lời không chứng minh metadata đã lưu thành công.",
+      "yOffset": 362.5
+    },
+    {
+      "id": "httperr",
+      "lane": "main",
+      "col": 1,
+      "type": "security",
+      "label": "401 / 429 / 400 / 413",
+      "sublabel": "Key / tần suất / body lỗi",
+      "sources": [
+        {
+          "path": "src/api-keys/api-keys.module.ts",
+          "line": 22,
+          "end_line": 38
+        },
+        {
+          "path": "src/security/error.filter.ts",
+          "line": 5,
+          "end_line": 12
+        },
+        {
+          "path": "src/gateway/fixture-application.ts",
+          "line": 35,
+          "end_line": 46
+        }
+      ],
+      "explanation": "401 khi key sai, hết hạn hoặc bị revoke; 429 khi quá ngân sách khách hàng. Body/parser lỗi trả 400/413; model hoặc stream sai kiểu trả 400 trong fixture. Những lỗi này kết thúc trước khi gọi upstream.",
+      "yOffset": -362.5
+    },
+    {
+      "id": "denied",
+      "lane": "main",
+      "col": 1,
+      "type": "security",
+      "label": "Không có quyền: 403",
+      "sublabel": "Không có allocation đủ điều kiện",
+      "sources": [
+        {
+          "path": "src/gateway/fixture-application.ts",
+          "line": 42,
+          "end_line": 47
+        },
+        {
+          "path": "migrations/021_subscription_execution_admission.sql",
+          "line": 88,
+          "end_line": 120
+        }
+      ],
+      "explanation": "Key qua guard vẫn có thể không có quyền dùng model: entitlement hết hạn/revoke, source/assignment/profile/evidence không còn hợp lệ hoặc model không thuộc quyền. Admission trả null → Forbidden.",
+      "yOffset": -217.5
+    },
+    {
+      "id": "dispatcherr",
+      "lane": "main",
+      "col": 1,
+      "type": "security",
+      "label": "Dừng trước provider POST",
+      "sublabel": "DISPATCH_DENIED / COMMIT chưa rõ",
+      "sources": [
+        {
+          "path": "src/gateway/fixture-execution.ts",
+          "line": 80,
+          "end_line": 98
+        },
+        {
+          "path": "src/security/error.filter.ts",
+          "line": 9,
+          "end_line": 12
+        }
+      ],
+      "explanation": "Không claim được: ghi failed/DISPATCH_DENIED khi có thể; hủy trước dispatch: cancelled/CANCELLED_BEFORE_DISPATCH. Exception chưa có HTTP riêng đi qua SafeErrorFilter thành 503; COMMIT chưa rõ chờ recovery thay vì gửi provider lại.",
+      "yOffset": -72.5
+    },
+    {
+      "id": "uperr",
+      "lane": "main",
+      "col": 1,
+      "type": "security",
+      "label": "Upstream / mạng lỗi",
+      "sublabel": "429 · 4xx · 502 · 504",
+      "sources": [
+        {
+          "path": "src/gateway/transport.ts",
+          "line": 63,
+          "end_line": 68
+        },
+        {
+          "path": "src/gateway/transport.ts",
+          "line": 105,
+          "end_line": 112
+        }
+      ],
+      "explanation": "Upstream 429 giữ 429; các 4xx khác giữ status trừ 401/403 chuyển 502; 5xx chuyển 502. Lỗi mạng, credential hoặc protocol trước headers trả 502; timeout trước headers trả 504. Hủy bởi client ghi cancelled (499 nội bộ khi chưa headers), không thể gửi câu trả lời cho kết nối đã mất.",
+      "yOffset": 72.5
+    },
+    {
+      "id": "streamerr",
+      "lane": "main",
+      "col": 1,
+      "type": "security",
+      "label": "Stream dở dang / terminal lỗi",
+      "sublabel": "incomplete / failed / cancelled",
+      "sources": [
+        {
+          "path": "src/gateway/transport.ts",
+          "line": 73,
+          "end_line": 95
+        },
+        {
+          "path": "src/gateway/transport.ts",
+          "line": 105,
+          "end_line": 112
+        }
+      ],
+      "explanation": "Thiếu terminal, terminal mâu thuẫn hoặc tail lỗi: incomplete. Upstream terminal failed/incomplete giữ outcome tương ứng; HTTP 200 không chứng minh completed. Nếu exception sau headers: đóng/hủy stream, không đổi mã HTTP đã gửi; timeout/cancel vẫn ghi outcome tương ứng.",
+      "yOffset": 217.5
+    },
+    {
+      "id": "persistfail",
+      "lane": "main",
+      "col": 1,
+      "type": "security",
+      "label": "Usage thiếu / lưu chưa rõ",
+      "sublabel": "Giữ null; phục hồi metadata",
+      "sources": [
+        {
+          "path": "src/protocol/usage.ts",
+          "line": 12,
+          "end_line": 23
+        },
+        {
+          "path": "src/usage/subscription-recovery.ts",
+          "line": 27,
+          "end_line": 48
+        },
+        {
+          "path": "src/gateway/transport.ts",
+          "line": 120,
+          "end_line": 125
+        }
+      ],
+      "explanation": "Usage được phân loại valid/missing/invalid/conflicting/incomplete; chỉ valid có số token, còn lại null. Record/finalize retry idempotent; nếu chưa xác nhận, monitoringDelivered=false và recovery xử lý metadata. Không gửi lại provider và không bịa token=0.",
+      "yOffset": 362.5
+    }
+  ],
+  "edges": [
+    {
+      "from": "request",
+      "to": "admit",
+      "label": "Qua guards"
+    },
+    {
+      "from": "admit",
+      "to": "dispatch",
+      "label": "Admission đã commit"
+    },
+    {
+      "from": "dispatch",
+      "to": "provider",
+      "label": "Claim đã commit"
+    },
+    {
+      "from": "provider",
+      "to": "output",
+      "label": "Upstream hợp lệ"
+    },
+    {
+      "from": "output",
+      "to": "usage",
+      "label": "Ghi nhận outcome"
+    },
+    {
+      "from": "request",
+      "to": "httperr",
+      "label": "Yêu cầu lỗi",
+      "role": "error",
+      "variant": "security"
+    },
+    {
+      "from": "admit",
+      "to": "denied",
+      "label": "Không đủ quyền",
+      "role": "error",
+      "variant": "security"
+    },
+    {
+      "from": "dispatch",
+      "to": "dispatcherr",
+      "label": "Claim thất bại",
+      "role": "error",
+      "variant": "security"
+    },
+    {
+      "from": "provider",
+      "to": "uperr",
+      "label": "Lỗi upstream",
+      "role": "error",
+      "variant": "security"
+    },
+    {
+      "from": "output",
+      "to": "streamerr",
+      "label": "Không hoàn tất",
+      "role": "error",
+      "variant": "security"
+    },
+    {
+      "from": "usage",
+      "to": "persistfail",
+      "label": "Thiếu / chưa lưu",
+      "role": "error",
+      "variant": "security"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Hiện trạng ứng dụng chính",
+      "items": [
+        "Đây là FixtureGateway/FixtureExecution được harness dựng bằng pool quyền riêng, không phải GatewayModule đang phục vụ trong createApp. Gateway thông thường hiện trả 503 sau guards.",
+        "Các runner smoke/local-real là đường kiểm chứng riêng có điều kiện cấp quyền; không phải nhánh fallback tự động cho khách hàng."
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Kết quả và số liệu là hai kênh",
+      "items": [
+        "Nội dung AI được trả trong HTTP JSON hoặc SSE. GET /api/usage chỉ trả metadata/Usage, có giới hạn phân trang và lọc theo clientId.",
+        "Thành công HTTP, terminal completed, Usage hợp lệ và persistence đã xác nhận là bốn điều cần đọc riêng. Thuê bao được ghi SUBSCRIPTION_NOT_APPLICABLE ở billing; không suy ra luồng trừ ví credit."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Ràng buộc chống thực thi trùng",
+      "items": [
+        "Có thể retry ghi metadata với cùng định danh. Không retry provider POST khi timeout, mất kết nối, mất xác nhận DB hoặc lỗi lưu Usage.",
+        "SSE có backpressure; không chờ đủ toàn bộ câu trả lời mới gửi frame. Kiểm terminal/EOF quyết định outcome cuối, không chỉ HTTP 200."
+      ]
+    }
+  ]
+}

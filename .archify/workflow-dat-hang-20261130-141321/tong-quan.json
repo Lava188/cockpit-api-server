@@ -1,0 +1,262 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "cockpit-api-server · Người dùng đặt hàng và nhận kết quả",
+    "locale": "vi",
+    "quality_profile": "showcase",
+    "output": ".archify/workflow-dat-hang-20261130-141321/tong-quan.html",
+    "repository": {
+      "url": "https://github.com/Lava188/cockpit-api-server.git",
+      "revision": "77c1feaf303e1d72e8c55b80f79b94c9d6348e47"
+    },
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "lanes": [
+    {
+      "id": "main",
+      "label": "Luồng chính"
+    },
+    {
+      "id": "error",
+      "label": "Điều kiện từ chối và trường hợp lỗi",
+      "variant": "exception"
+    }
+  ],
+  "mainPath": [
+    "customer",
+    "auth",
+    "rate",
+    "gateway",
+    "unavailable"
+  ],
+  "nodes": [
+    {
+      "id": "customer",
+      "lane": "main",
+      "col": 0,
+      "type": "external",
+      "label": "Khách hàng / ứng dụng",
+      "sublabel": "Gửi yêu cầu qua HTTP",
+      "sources": [
+        {
+          "path": "src/gateway/gateway.module.ts",
+          "line": 6,
+          "end_line": 13
+        }
+      ]
+    },
+    {
+      "id": "auth",
+      "lane": "main",
+      "col": 1,
+      "type": "security",
+      "label": "Xác thực API key",
+      "sublabel": "Bearer + khách hàng đang hoạt động",
+      "sources": [
+        {
+          "path": "src/api-keys/api-keys.module.ts",
+          "line": 22,
+          "end_line": 38
+        }
+      ]
+    },
+    {
+      "id": "rate",
+      "lane": "main",
+      "col": 2,
+      "type": "security",
+      "label": "Kiểm tra tần suất",
+      "sublabel": "Ngân sách chung theo khách hàng",
+      "sources": [
+        {
+          "path": "src/security/security.module.ts",
+          "line": 5,
+          "end_line": 12
+        }
+      ]
+    },
+    {
+      "id": "gateway",
+      "lane": "main",
+      "col": 3,
+      "type": "backend",
+      "label": "Gateway đang bảo trì",
+      "sublabel": "GET /v1/models · POST /v1/responses",
+      "sources": [
+        {
+          "path": "src/gateway/gateway.module.ts",
+          "line": 6,
+          "end_line": 13
+        }
+      ]
+    },
+    {
+      "id": "unavailable",
+      "lane": "main",
+      "col": 4,
+      "type": "frontend",
+      "label": "HTTP 503",
+      "sublabel": "Service unavailable",
+      "sources": [
+        {
+          "path": "src/security/error.filter.ts",
+          "line": 5,
+          "end_line": 12
+        }
+      ]
+    },
+    {
+      "id": "autherr",
+      "lane": "error",
+      "col": 1,
+      "type": "security",
+      "label": "HTTP 401",
+      "sublabel": "Key sai / hết hạn / bị thu hồi",
+      "sources": [
+        {
+          "path": "src/api-keys/api-keys.module.ts",
+          "line": 22,
+          "end_line": 38
+        }
+      ]
+    },
+    {
+      "id": "raterr",
+      "lane": "error",
+      "col": 2,
+      "type": "security",
+      "label": "HTTP 429",
+      "sublabel": "Vượt giới hạn yêu cầu",
+      "sources": [
+        {
+          "path": "src/security/error.filter.ts",
+          "line": 9,
+          "end_line": 12
+        }
+      ]
+    },
+    {
+      "id": "commerce",
+      "lane": "error",
+      "col": 0,
+      "type": "backend",
+      "label": "Mua hàng chưa mở",
+      "sublabel": "purchaseEnabled = false",
+      "sources": [
+        {
+          "path": "migrations/019_dedicated_allocation_fulfillment.sql",
+          "line": 653,
+          "end_line": 658
+        }
+      ],
+      "href": "dat-hang.html"
+    },
+    {
+      "id": "fixture",
+      "lane": "error",
+      "col": 3,
+      "type": "backend",
+      "label": "Luồng thử nghiệm cô lập",
+      "sublabel": "Đặt hàng → thanh toán → API key",
+      "sources": [
+        {
+          "path": "src/commerce/fixture-fulfillment.ts",
+          "line": 69,
+          "end_line": 95
+        },
+        {
+          "path": "migrations/017_dynamic_inventory_reservations.sql",
+          "line": 420,
+          "end_line": 465
+        }
+      ],
+      "href": "dat-hang.html"
+    },
+    {
+      "id": "results",
+      "lane": "error",
+      "col": 4,
+      "type": "backend",
+      "label": "Thử nghiệm trả kết quả",
+      "sublabel": "JSON / SSE → Usage",
+      "sources": [
+        {
+          "path": "src/gateway/fixture-application.ts",
+          "line": 35,
+          "end_line": 50
+        },
+        {
+          "path": "src/gateway/transport.ts",
+          "line": 59,
+          "end_line": 104
+        }
+      ],
+      "href": "tra-ket-qua.html"
+    }
+  ],
+  "edges": [
+    {
+      "from": "customer",
+      "to": "auth"
+    },
+    {
+      "from": "auth",
+      "to": "rate",
+      "label": "Key hợp lệ"
+    },
+    {
+      "from": "rate",
+      "to": "gateway",
+      "label": "Trong hạn mức"
+    },
+    {
+      "from": "gateway",
+      "to": "unavailable"
+    },
+    {
+      "from": "auth",
+      "to": "autherr",
+      "label": "Không hợp lệ",
+      "role": "error",
+      "variant": "security"
+    },
+    {
+      "from": "rate",
+      "to": "raterr",
+      "label": "Vượt mức",
+      "role": "error",
+      "variant": "security"
+    },
+    {
+      "from": "commerce",
+      "to": "fixture",
+      "label": "Chỉ trong harness"
+    },
+    {
+      "from": "fixture",
+      "to": "results",
+      "label": "Dùng key được cấp"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Đọc sơ đồ theo đúng hiện trạng",
+      "items": [
+        "Ứng dụng chính AppModule đăng ký GatewayModule; hai endpoint AI trả 503 sau guards. GET /api/usage vẫn có route đọc dữ liệu của chính khách hàng.",
+        "Chưa có API checkout công khai hoặc webhook thanh toán thật trong graph ứng dụng. Các thao tác commerce mang hậu tố _fixture chỉ được cấp quyền trong môi trường thử nghiệm."
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Mở hai sơ đồ chi tiết",
+      "items": [
+        "Bấm “Mua hàng chưa mở” hoặc “Luồng thử nghiệm cô lập” để xem đặt hàng và các lỗi. Bấm “Thử nghiệm trả kết quả” để xem JSON/SSE, lỗi upstream và ghi Usage.",
+        "Nội dung dựa trên mã tại HEAD 77c1fea; đây là đọc mã tĩnh, không phải kết quả chạy production. Giao diện công cụ Archify cố định dùng tiếng Anh; nội dung sơ đồ bằng tiếng Việt."
+      ]
+    }
+  ]
+}

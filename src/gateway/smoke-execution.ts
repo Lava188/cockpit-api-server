@@ -7,6 +7,7 @@ import { SourceCredentials } from '../sources/credentials.js';
 import { UpstreamPolicy } from '../sources/upstream-policy.js';
 import { GatewayTransport } from './transport.js';
 import type { ExecutionOutcome, ObservationAuthority } from './execution.js';
+import { createLocalRealAdapter, localRealBody, localRealModels, localRealAdapter, type LocalRealProfile } from './local-real.js';
 
 export const smokeModels = Object.freeze({ public: 'shop-tns-smoke', upstream: 'mock-responses-v1' });
 export const smokeAdapter = Object.freeze({ id: 'loopback-responses', version: '1' });
@@ -22,6 +23,7 @@ export interface SmokeBinding {
   revisionId: string;
   baseUrl: string;
   planDigest: string;
+  localReal?: LocalRealProfile;
 }
 export type SmokePool = Pick<Pool, 'connect' | 'query'>;
 type ProviderAdapter = Pick<ProviderService, 'request' | 'credential'>;
@@ -50,9 +52,14 @@ class DispatchDenied extends Error {}
 export class SmokeExecution {
   private readonly processId = randomUUID();
   private readonly provider: ProviderAdapter;
+  private readonly modelsBinding;
+  private readonly adapterBinding;
   constructor(private readonly pool: SmokePool, private readonly binding: Readonly<SmokeBinding>,
     credentials: SourceCredentials) {
-    this.provider = createLoopbackAdapter(binding.baseUrl, credentials);
+    this.modelsBinding = binding.localReal ? localRealModels : smokeModels;
+    this.adapterBinding = binding.localReal ? localRealAdapter : smokeAdapter;
+    this.provider = binding.localReal ? createLocalRealAdapter(binding.baseUrl, credentials, binding.localReal)
+      : createLoopbackAdapter(binding.baseUrl, credentials);
   }
 
   async models({ clientId, apiKeyId }: Identity) {
@@ -72,9 +79,13 @@ export class SmokeExecution {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return 'invalid';
     const values = input as Record<string, unknown>;
     if (typeof values.stream !== 'boolean') return 'invalid';
-    const body = smokeBody(values.stream);
-    if (Object.keys(values).length !== Object.keys(body).length ||
-      !Object.entries(body).every(([key, value]) => Object.hasOwn(values, key) && values[key] === value)) return 'invalid';
+    const body = this.binding.localReal ? localRealBody(values.stream) : smokeBody(values.stream);
+    const canonical = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(canonical);
+      if (!value || typeof value !== 'object') return value;
+      return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, canonical(v)]));
+    };
+    if (JSON.stringify(canonical(values)) !== JSON.stringify(canonical(body))) return 'invalid';
     const digest = smokeDigest(body);
     const requestId = randomUUID(), executionId = randomUUID();
     const { runId, planDigest } = this.binding;
@@ -104,9 +115,9 @@ export class SmokeExecution {
         [...owned, digest, planDigest]);
       if (!row) throw new DispatchDenied();
       if (row.id !== this.binding.sourceId || row.credential_revision_id !== this.binding.revisionId ||
-        row.base_url !== this.binding.baseUrl || row.public_model !== smokeModels.public ||
-        row.upstream_model !== smokeModels.upstream || row.adapter_id !== smokeAdapter.id ||
-        row.adapter_version !== smokeAdapter.version) throw new Error('Smoke binding mismatch');
+        row.base_url !== this.binding.baseUrl || row.public_model !== this.modelsBinding.public ||
+        row.upstream_model !== this.modelsBinding.upstream || row.adapter_id !== this.adapterBinding.id ||
+        row.adapter_version !== this.adapterBinding.version) throw new Error('Smoke binding mismatch');
       return { ...reference, deadline: row.deadline.getTime(), source: row,
         observation: { processId: this.processId, dispatchId: row.dispatch_id },
         publicModel: row.public_model, upstreamModel: row.upstream_model };
@@ -129,6 +140,11 @@ export class SmokeExecution {
     try {
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
       await client.query("SET LOCAL statement_timeout='2s'");
+      if (this.binding.localReal) {
+        const { rows: [binding] } = await client.query('SELECT gateway_smoke.local_real_binding($1,$2) AS valid',
+          [this.binding.runId, this.binding.planDigest]);
+        if (!binding?.valid) throw new Error('Invalid LOCAL_REAL authority');
+      }
       const { rows } = await client.query<Row>(sql, parameters);
       committing = true;
       await client.query('COMMIT');

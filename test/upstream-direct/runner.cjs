@@ -10,6 +10,7 @@ const { createJoinKey, cleanupJoinKey, compareSynthetic, validReport } = require
 const baseApproval = require('../fixtures/upstream-direct/approval.example.json');
 const basePlan = require('../fixtures/upstream-direct/run.example.json');
 const baseReview = require('../fixtures/upstream-direct/review.example.json');
+const { deliveryObservation } = require('./delivery.cjs');
 
 const DIRECTORY = resolve(__dirname, '../../.test-data/upstream-direct');
 const CREDENTIAL = 'synthetic-b2-only-credential';
@@ -44,30 +45,31 @@ function acknowledgement(response) {
     content[0]?.type === 'output_text' && content[0]?.text === ACK;
 }
 
-async function readStream(response, observer, observeEvent, signal) {
+async function readStream(response, observer, observeEvent, signal, delivery) {
   if (!response.body || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
     throw new Error('INVALID_STREAM');
   }
   for await (const chunk of response.body) {
+    const receive = delivery?.receive();
     signal.throwIfAborted();
     const frames = observer.push(chunk);
     for (let index = 0; index < frames.length; index++) {
       const line = frames[index].split('\n').find(value => value.startsWith('data: '));
       const event = line && line !== 'data: [DONE]' ? JSON.parse(line.slice(6)) : null;
-      observeEvent(event, observer.frameObservations[index]);
+      observeEvent(event, observer.frameObservations[index], receive);
     }
   }
   signal.throwIfAborted();
   return observer.finish();
 }
 
-async function attemptDirect({ policy, base, plan, model, workload, key, budget, parentSignal, runSignal, runDeadline, releaseTerminal, credential, providerScope }) {
+async function attemptDirect({ policy, base, plan, model, workload, key, budget, parentSignal, runSignal, runDeadline, releaseTerminal, credential, providerScope, approvedBody, deliveryEvidence = false }) {
   const { readJson } = await import('../../dist/provider/sanitize.js');
   const { authoritativeJson } = await import('../../dist/protocol/responses.js');
   const { UsageObservation } = await import('../../dist/protocol/usage.js');
   const { SseObserver } = await import('../../dist/gateway/sse.js');
   const stream = workload === 'B204';
-  const request = bodyFor(model, stream, plan.limits);
+  const request = approvedBody ?? bodyFor(model, stream, plan.limits);
   if (Buffer.byteLength(request.input) > plan.maxInputBytes) throw new Error('INPUT_LIMIT');
   const collector = createCorrelationCollector(providerScope ? 'openai' : 'synthetic', key, credential);
   const timer = AbortSignal.timeout(Math.min(plan.requestTimeoutMs, budget.remainingMs()));
@@ -79,6 +81,7 @@ async function attemptDirect({ policy, base, plan, model, workload, key, budget,
   const dispatchedAt = new Date().toISOString();
   const start = performance.now();
   const elapsed = () => Math.round(performance.now() - start);
+  const delivery = deliveryEvidence && stream ? deliveryObservation(start) : null;
   const usage = new UsageObservation();
   const streamEvents = { data: 0, text: 0, terminal: 0 };
   let httpStatus = null, outcome = 'failed', firstEvent = null, firstText = null;
@@ -108,7 +111,7 @@ async function attemptDirect({ policy, base, plan, model, workload, key, budget,
     } else {
       let status, deltaText = '', sequence = -1;
       const observer = new SseObserver(credential, undefined, true);
-      const clean = await readStream(response, observer, (event, frameResult) => {
+      const clean = await readStream(response, observer, (event, frameResult, receive) => {
         if (event) {
           streamEvents.data++;
           firstEvent ??= elapsed();
@@ -121,16 +124,18 @@ async function attemptDirect({ policy, base, plan, model, workload, key, budget,
           if (status) throw new Error('DELTA_AFTER_TERMINAL');
           streamEvents.text++;
           firstText ??= elapsed();
+          delivery?.text(receive);
           releaseTerminal();
           deltaText = (deltaText + event.delta.slice(0, ACK.length + 1)).slice(0, ACK.length + 1);
         }
         if (frameResult.terminal) {
           streamEvents.terminal++;
+          delivery?.terminal(receive);
           status = frameResult.outcome;
           usage.observe(frameResult.usage);
           if (status === 'completed') observeResponse(event?.response);
         }
-      }, signal);
+      }, signal, delivery);
       lifecycleComplete = clean && status !== undefined;
       outcome = lifecycleComplete ? status : 'incomplete';
       semanticMatch &&= deltaText === ACK;
@@ -145,6 +150,8 @@ async function attemptDirect({ policy, base, plan, model, workload, key, budget,
   return { workload, httpStatus, outcome, modelMatched, semanticMatch,
     ...(providerScope && { dispatchedAt, completedAt: new Date().toISOString(), streamEvents: stream ? streamEvents : null }),
     latencyMs: { firstEvent, firstText, total: elapsed() }, usage: usage.summary(lifecycleComplete),
+    ...(delivery && { delivery: delivery.summary(lifecycleComplete && outcome === 'completed' &&
+      modelMatched && semanticMatch && usage.summary(lifecycleComplete).state === 'valid') }),
     correlation: collector.summary() };
 }
 
@@ -252,6 +259,7 @@ function syntheticRecords(report) {
 }
 
 async function main([command, ...args], env) {
+  if (command?.startsWith('local-real-')) return require('./local-real.cjs').main(command, args, env, 'B2');
   const external = require('./external.cjs');
   if (command === 'execute') {
     const cancellation = new AbortController();
@@ -317,4 +325,4 @@ if (require.main === module) main(process.argv.slice(2), process.env).then(code 
     message : 'DIRECT_HARNESS_FAILED');
   process.exitCode = 1;
 });
-module.exports = { runLocal, syntheticPlan, syntheticRecords, runDirect };
+module.exports = { runLocal, syntheticPlan, syntheticRecords, runDirect, attemptDirect };

@@ -3745,3 +3745,78 @@ Validation chạy tuần tự trên snapshot cô lập không chứa `.env` hay 
 Đối chiếu theo tên, loại và cấp lồng nhau với log B.3 cho thấy full giữ đủ 323 mục và integration giữ đủ 252 mục. Hai suite đều thêm đúng 12 mục Source Operations. Log còn giữ bootstrap build exit 2 do lỗi thu hẹp kiểu TypeScript, hai focused run exit 1 do kỳ vọng sai ở fixture về HTTP status, giá trị token và trường allocation, cùng lượt full bị dừng để chốt isolation level trước validation cuối.
 
 Gói review `Shop_TNS_Task_1.5.6_Source_Health_Operations_Review.zip` nằm ngoài repo, chứa 223 tệp nguồn, checkpoint, manifest tệp và test entry, checksum migration, complete diff, log validation và acceptance evidence đã lọc. Kiểm CRC, SHA-256 và kích thước từng mục. Apply diff xuôi và ngược trên hai cây cô lập rồi đối chiếu từng byte với manifest đích. Gói loại credentials, dữ liệu riêng, DB dumps, dependencies, `.git` và build artifacts.
+
+# Task 1.5.5B.4 — Local Real Adapter Integration
+
+## Checkpoint và phạm vi
+
+Ngày 30/11/2026, Ubuntu 24.04.1 x86_64, Node 24.22.0/npm 11.19.1. HEAD `58bcf28b9c618aaabafd213631e7a3f4039b43d8`, parent `23cc79539998fb48733a9458cf1e212c68c32af3`, subject `Source Health & Operations`. Tree/index sạch lúc bắt đầu; snapshot Git và manifest đủ 223 tệp. Windows review ZIP không có và không phải blocker. Baseline Ubuntu độc lập đạt 335/335, 315 lá và 20 cha.
+
+**IMPLEMENTED FOR REVIEW · NEW LOCAL AUTHORIZATION CONTRACT · NEW ADAPTER INFERENCE NOT_EXECUTED · PROVIDER USAGE NOT_VERIFIED.** Không commit/push/deploy hoặc bắt đầu C/D/E/1.5.7. Ordinary Gateway vẫn authenticated maintenance 503.
+
+## Triển khai và boundaries
+
+- Extend hai runner B.2/B.3 hiện hữu với `local-real-plan`, `local-real-preflight`, `local-real-execute`; giữ remote execute và MOCK riêng. Không thêm harness executable mới. Profile pin endpoint `127.0.0.1:11434/v1`, Ollama 0.24.0, Qwen3 tag/digest đã duyệt, public alias `shop-tns-local-qwen3`, source/revision, workload và payload digest.
+- Contract mới exact fields, purpose/stage/expiry/resources và source/compiled implementation SHA-256; hai Ed25519 signatures từ keys độc lập được enroll ngoài runner, explicit operator flag và existing durable one-time ledger. Linux private root `~/.shop-tns-b4`, directory/file 0700/0600, kiểm owner/links và fsync ledger trước setup/POST. Không có operator/reviewer enrollment hoặc chữ ký real nào được tạo.
+- Reuse actual NestJS graph B.3, guards, GatewayTransport, ProviderService, SourceCredentials, UpstreamPolicy, Usage normalization/persistence. SQL overlay chỉ áp trong embedded disposable `gateway_smoke_local`; không production migration/grant delta. Production graph, Source Health, commerce, synthetic commerce fixtures và remote approval workflow giữ nguyên.
+- Giữ fixed `reasoning.effort:none`, cap 32, context 2048; không tắt reasoning toàn cục. GET-only runtime/model probes trước handoff, headroom 2 GiB, PSI full avg10 <=1, resource cancellation. Hai POST tối đa mỗi stage, JSON đạt answer và valid Usage mới tiếp tục SSE; request/run inference deadline 30s, không retry/fallback. Record metadata idempotent không phải inference retry.
+- LOCAL_REAL JSON/SSE kiểm actual answer, model và terminal; completed với answer rỗng không mở slot SSE. B.3 chờ durable Usage, revoke rồi restart Gateway/PostgreSQL và đọc lại bằng TNS key. Outcome/Usage thiếu hoặc sai không được biến thành số 0. Failure report giữ metadata pending/finalized khi đọc được, không replay intent.
+
+[Thiết kế, coverage và giới hạn](docs/task-1.5.5b4-local-real-adapter.md) · [Ubuntu runbook và lệnh sau review](docs/task-1.5.5b4-ubuntu-runbook.md)
+
+Standalone trước task giữ riêng: JSON `think:false` FAIL, Usage 19/32/51, ~2392 ms, answer rỗng; corrected JSON/SSE `reasoning.effort:none` PASS với Usage 25/6/31, latency 460.03/366.36 ms. Không chạy lại standalone. Các số đó không được gán cho Gateway hoặc validation mock. Task này gửi **0 inference POST vào Ollama thật**; real local adapter acceptance chờ independent review và phê duyệt từng run B2/B3. Commercial provider Usage, native Agent và production execution authority chưa được xác minh.
+
+## Validation thực chạy
+
+Tất cả validation dùng snapshot source không chứa `.env`/`.env.admin`, installed dependencies hiện hữu, HTTP mocks và PostgreSQL disposable. Tests chạy tuần tự; original test files/assertions giữ nguyên. Số mục tính cả parent entries.
+
+| Lệnh | Exit | Đạt/Tổng | Lá | Cha |
+| --- | ---: | ---: | ---: | ---: |
+| `npm test` — Git baseline | 0 | 335/335 | 315 | 20 |
+| `npm run build` | 0 | — | — | — |
+| `node --test --test-concurrency=1 test/upstream-local-real.test.cjs` | 0 | 26/26 | 25 | 1 |
+| `node --test --test-concurrency=1 test/upstream-direct.test.cjs test/upstream-execution.test.cjs` | 0 | 14/14 | 12 | 2 |
+| `npm test` — trước vá deadline B.2 | 0 | 360/360 | 339 | 21 |
+| `npm test` — final sau vá deadline | 0 | 361/361 | 340 | 21 |
+| `npm run test:integration` — final sau vá | 0 | 290/290 | 271 | 19 |
+| `npm run check:secrets` | 0 | 229 candidate files | — | — |
+| `git diff --check` và sáu untracked whitespace checks | 0 / no diagnostics | — | — | — |
+
+Các lượt PASS trong bảng không có fail/cancel/skip/todo. Secret scan snapshot trước vá có exit 1 do Git liệt kê symlink dependency `node_modules` như file; đã thêm exclusion chỉ trong `.git/info/exclude` của snapshot, không sửa scanner hoặc bỏ source khỏi scan. Diagnostic và log lỗi được giữ. Focused đầu exit 1, 23/24 PASS: fixture private storage nằm dưới snapshot ancestor group-writable nên security check từ chối đúng thiết kế. Đã đổi fixture sang thư mục tạm riêng 0700, giữ strict permissions; private root vận hành rút gọn trực tiếp dưới home. Thêm ca gated SSE để chứng minh adapter không đợi terminal mới chuyển text. Focused trước vá deadline đạt 25/25 PASS. Rà soát sau đó phát hiện response B.2 cần AbortSignal riêng cho min(expiry,budget), thay vì chỉ chặn POST bắt đầu sau hạn. Đã vá và thêm test expiry khi đang đọc response; validation cuối chạy lại trên source đã vá. Log thất bại đầu và các lượt trước/sau vá đều được giữ. Focused sau vá đạt 26/26; ca expiry hủy đọc response sau khoảng 0,5 giây, không chờ timeout 30 giây và không gửi SSE/retry.
+
+Đối chiếu original 335 entries theo tên, nesting và leaf/parent, không chỉ tổng số; integration giữ đủ 264 entries gốc (246 lá/18 cha) và thêm đúng 26 B.4. Full cuối 361 gồm 340 lá/21 cha, integration cuối 290 gồm 271 lá/19 cha. Lượt trước vá deadline đã PASS full 360/integration 289 và được lưu riêng, không dùng thay validation cuối. 218 protected baseline files và migrations 001–024 giữ nguyên byte. New LOCAL_REAL tests thay probes/transport bằng mock; không phải evidence inference real qua adapter. CLI remote và synthetic fixture restrictions vẫn được regression kiểm.
+
+## Tệp và review archive
+
+Sửa: `IMPLEMENTATION.md`, `scripts/test-maintenance.cjs`, `src/gateway/smoke-execution.ts`, `test/upstream-direct/runner.cjs`, `test/upstream-gateway/runner.cjs`.
+
+Thêm: `src/gateway/local-real.ts`, `test/upstream-direct/local-real.cjs`, `test/upstream-gateway/authority-local-real-v1.sql`, `test/upstream-local-real.test.cjs`, `docs/task-1.5.5b4-local-real-adapter.md`, `docs/task-1.5.5b4-ubuntu-runbook.md`.
+
+Archive `Shop_TNS_Task_1.5.5B4_Local_Real_Adapter_Review.zip` ngoài repository dùng Git HEAD làm baseline. Bao gồm source snapshot, complete diff, baseline/final manifests, migration và compiled JS checksums, inventories, sanitized evidence/logs và verifier forward/reverse. Verifier kiểm CRC/member SHA-256, protected preservation và diff tái dựng hai chiều; kết quả chi tiết trong `review/verification.json`. SHA-256 ZIP bàn giao riêng để tránh self-reference. Không chứa credentials, private ledger, weights, dumps, `.git`, dependencies hay build output. Chữ ký review và explicit run approval vẫn là blocker trước inference thật.
+
+
+### Task 1.5.5B.4 — Final Patch (B4-F01 / B4-F02)
+
+Prepatch verification: HEAD `58bcf28b9c618aaabafd213631e7a3f4039b43d8`; all 229 working source files match reviewed archive `Shop_TNS_Task_1.5.5B4_Local_Real_Adapter_Review.zip`, SHA-256 `82636b79d2c8f18eea6bdcf582eafaa9632b34e8b5a5e07475549ec53b98dd4a`, CRC PASS. Its 223-file baseline also matches Git HEAD. Existing uncommitted B.4 implementation preserved.
+
+- **F01 corrected:** deterministic path/SHA-256 execution manifest binds controls/budget, evidence/reporting, authorization, both runners/SQL authority, helpers, production migrations used by disposable DB, least-privilege provisioning, source/compiled JS, fixtures and package/lock/build config. Required inputs and TS→JS products cannot be missing; symlink directories/files, hardlinked/nonregular files fail closed. Regression mutates eight dependency classes after preparing/signing, verifies rejection, and restores exact bytes in finally; separate copied fixture covers missing files and unsafe links. Dependency lock, installed packages, Node/OS and daemon trust limits are documented. Approval architecture unchanged.
+- **F02 corrected:** both LOCAL_REAL runners record monotonic first-text/terminal receive timestamps, 1-based HTTP body read ordinals and `textInEarlierReceive`. Reports distinguish `INCREMENTAL_DELIVERY_OBSERVED`, `ORDERED_SSE_INCREMENTAL_NOT_ESTABLISHED`, and `INVALID_OR_INCOMPLETE`. One body read containing text+terminal cannot establish incremental delivery. This is HTTP-reader observation, not TCP packet capture. Semantic/model/terminal/Usage/EOF checks retained, failed stream evidence is metadata only, and the existing gated-terminal regression remains. Deterministic separate/buffered/truncated cases exercise both runner parsers.
+
+Actual sequential validation (no skipped/cancelled entries):
+
+| Check | Pass / entries | Leaf / parent | Exit |
+| --- | --- | --- | --- |
+| Focused F01/F02 | 19/19 | 15 / 4 | 0 |
+| Focused LOCAL_REAL | 45/45 | 40 / 5 | 0 |
+| Full regression | 380/380 | 355 / 25 | 0 |
+| Integration | 309/309 | 286 / 23 | 0 |
+
+Build, secret scan and diff check: exit 0. Tests run in a credential-free source snapshot using existing installed dependencies; dependency-mutation fixtures do not edit the live working tree. Secret scans use that snapshot and all package members without reading real .env credentials. An initial build was needed to populate the clean snapshot before focused tests; npm full/integration scripts also perform their existing builds. No unchanged standalone remote suite rerun: its coverage runs within full/integration, and reviewed 14/14 standalone evidence is retained separately. Exact test-entry multiset comparisons preserve all 361 reviewed full and 290 integration entries, adding 19 entries (15 leaf, 4 parent); no existing assertions removed. No failed Final Patch test run; historical failed-run logs from the reviewed archive remain separately labeled. Final documentation append is followed by secret/diff rechecks; raw new-file diff exit 1 means content difference, with empty whitespace diagnostics required.
+
+Final source: 230 files, eight Final Patch paths (seven modified plus one shared delivery-metadata helper; no new harness). All 24 migrations, production grant files, Source Health/commercial code and 218 originally protected files unchanged; 222 reviewed B.4 files protected byte-for-byte. IMPLEMENTATION history is append-only.
+
+**Reviewer workflow recommendation, not enrollment/approval:** one genuinely independent human reviewer, one-time public-key fingerprint verification, offline signatures on the same exact canonical B2/B3 plan, followed by separate explicit run approval. No signing service or new authorization mechanism needed. Owner-only local authorization would lose the second-person control and needs separate approval before implementation. Until an independent reviewer is established and current signatures/gates pass, LOCAL_REAL execute remains BLOCKED. Remote approval/execution restrictions unchanged. Details and trust/resource risks are in the updated B.4 design/runbook.
+
+Review artifact: `Shop_TNS_Task_1.5.5B4_Final_Patch_Review.zip`, containing final source, prepatch/HEAD/final manifests and source baselines, complete and patch-only diffs, test inventories/logs (including historical failures), execution-dependency/compiled-JS hashes and migration checksums. Packaging verification requires CRC, every member SHA/size, protected preservation, secret scan and complete/patch-only forward/reverse reconstruction against extracted ZIP. Archive SHA-256/size are reported outside the archive to avoid a self-hash dependency.
+
+Actual Ollama inference POSTs **0**; external provider/paid API requests **0**. Provider Usage remains **NOT_VERIFIED**; mock workload/protocol success is not real-adapter acceptance. No service/config changes, ordinary Gateway activation, commit, push, deployment or later task started.

@@ -1,9 +1,10 @@
 // All LOCAL_REAL execution tests replace the Ollama transport with a disposable HTTP mock.
-// Fixture signer keys below are test-only; no operator/reviewer identity is enrolled.
+// Terminal streams below are fixtures; they do not establish human or Owner identity.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
-const { generateKeyPairSync, sign, randomUUID } = require('node:crypto');
+const { randomUUID } = require('node:crypto');
+const { PassThrough } = require('node:stream');
 const { mkdtemp, rm, chmod, symlink, link, readFile, writeFile, cp, mkdir, rename } = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -61,16 +62,26 @@ async function mockOllama(t, { quality = 'valid', answer = ACK, runtime = {}, ga
   return { p, requests };
 }
 
-async function signedFixture(stage = 'B2') {
-  const plan = await local.createPlan(stage);
-  const owner = generateKeyPairSync('ed25519'), reviewer = generateKeyPairSync('ed25519');
-  const bundle = { plan, review: { status: 'APPROVED', reviewerRef: 'unit-test-only', planSha256: local.hash(plan) } };
-  const bytes = Buffer.from(JSON.stringify(canonical(local.executionPayload(bundle))));
-  bundle.ownerSignature = sign(null, bytes, owner.privateKey).toString('base64');
-  bundle.reviewerSignature = sign(null, bytes, reviewer.privateKey).toString('base64');
-  const trust = Object.fromEntries([['owner', owner], ['reviewer', reviewer]].map(([name, pair]) =>
-    [name, pair.publicKey.export({ type: 'spki', format: 'pem' })]));
-  return { bundle, trust };
+async function planFixture(stage = 'B2') {
+  return { bundle: { plan: await local.createPlan(stage) } };
+}
+
+// Exercise the actual readline path with test terminal streams; no real Ollama.
+async function confirmation(plan, { response, signal = new AbortController().signal, tty = true,
+  outputTTY = true, eof = false, cancel = false } = {}) {
+  const input = new PassThrough(), output = new PassThrough();
+  input.isTTY = tty; output.isTTY = outputTTY;
+  let displayed = '';
+  output.on('data', bytes => {
+    displayed += bytes.toString();
+    if (displayed.endsWith('> ')) setImmediate(() => {
+      if (cancel) input.write('\x03');
+      else if (eof) input.end();
+      else input.write((response ?? 'APPROVE ' + local.hash(plan)) + '\n');
+    });
+  });
+  try { return { receipt: await local.confirmPlan(plan, plan.stage, signal, input, output), displayed }; }
+  finally { input.destroy(); output.destroy(); }
 }
 
 function interceptCommits(target, callback) {
@@ -90,16 +101,23 @@ async function gateway(t, options = {}) {
   const h = await setup({ localPlan: plan, ...options }); t.after(h.close); await h.start(); return h;
 }
 
-test('B.4 new local authorization requires two independent signatures and cannot authorize another stage', async () => {
-  const { bundle, trust } = await signedFixture();
-  assert.equal(await local.verifyBundle(bundle, trust, 'B2'), local.hash(bundle.plan));
-  for (const change of [
-    b => { b.review.status = 'PENDING'; }, b => { b.ownerSignature = b.reviewerSignature; },
-    b => { b.review.planSha256 = '0'.repeat(64); }, b => { b.plan.operatorApprovalRef = randomUUID(); },
-  ]) { const b = structuredClone(bundle); change(b); await assert.rejects(local.verifyBundle(b, trust, 'B2')); }
-  await assert.rejects(local.verifyBundle(bundle, { owner: trust.owner, reviewer: trust.owner }, 'B2'), /INDEPENDENT_KEYS/);
-  await assert.rejects(local.verifyBundle(bundle, trust, 'B3'), /PLAN_BINDING/);
-  await assert.rejects(local.verifyBundle(bundle, trust, 'B2', Date.parse(bundle.plan.validUntil)), /EXPIRED/);
+test('B.4 local authorization requires exact interactive confirmation and cannot authorize another stage', async t => {
+  const { bundle } = await planFixture();
+  assert.equal(await local.verifyBundle(bundle, 'B2'), local.hash(bundle.plan));
+  const { receipt, displayed } = await confirmation(bundle.plan);
+  assert.ok(displayed.includes(JSON.stringify(canonical(bundle.plan), null, 2)));
+  assert.ok(displayed.includes(local.hash(bundle.plan)));
+  assert.ok(displayed.includes(bundle.plan.implementationSha256));
+  const root = await mkdtemp(join(require('node:os').tmpdir(), 'b4-confirm-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const signal = new AbortController().signal;
+  await local.consumeConfirmed(root, bundle.plan, 'B2', receipt, signal);
+  await assert.rejects(local.consumeConfirmed(root, bundle.plan, 'B2', receipt, signal), /CONFIRMATION_REQUIRED/);
+  const again = await confirmation(bundle.plan);
+  await assert.rejects(local.consumeConfirmed(root, bundle.plan, 'B2', again.receipt, signal), /CONSUMED/);
+  await assert.rejects(local.verifyBundle({ ...bundle, ownerSignature: 'not-an-approval' }, 'B2'), /PLAN_DOCUMENT/);
+  await assert.rejects(local.verifyBundle(bundle, 'B3'), /PLAN_BINDING/);
+  await assert.rejects(local.verifyBundle(bundle, 'B2', Date.parse(bundle.plan.validUntil)), /EXPIRED/);
 });
 
 test('B.4 plan binds mode, endpoint, runtime, model/digest, alias, payload, expiry and resources', async () => {
@@ -136,7 +154,7 @@ test('B.4 Linux private files and existing single-use ledger reject replay, link
 
 test('B.4 existing launchers fail closed without operator approval; remote execute remains disabled', () => {
   for (const runner of ['upstream-direct', 'upstream-gateway']) {
-    for (const [command, expected] of [['local-real-execute', /LOCAL_REAL_OPERATOR_APPROVAL_REQUIRED/],
+    for (const [command, expected] of [['local-real-execute', /LOCAL_REAL_INTERACTIVE_TERMINAL_REQUIRED/],
       ['execute', /EXTERNAL_EXECUTION_DISABLED/]]) {
       const result = spawnSync(process.execPath, [join(__dirname, runner, 'runner.cjs'), command],
         { env: {}, encoding: 'utf8', timeout: 5000 });
@@ -354,8 +372,8 @@ test('B.4 B.2 response reading is aborted at approval expiry, not only at the pe
 });
 
 
-test('B4-F01 execution dependency changes invalidate prepared and signed plans; fixtures restore exactly', async t => {
-  const { bundle, trust } = await signedFixture();
+test('B4-F01 execution dependency changes invalidate prepared and confirmed plans; fixtures restore exactly', async t => {
+  const { bundle } = await planFixture();
   const originalDigest = await local.implementationDigest();
   for (const path of ['test/upstream-harness/controls.cjs', 'test/upstream-harness/evidence.cjs',
     'test/upstream-direct/report.cjs', 'test/upstream-gateway/authority-v1.sql',
@@ -363,13 +381,16 @@ test('B4-F01 execution dependency changes invalidate prepared and signed plans; 
     'dist/gateway/smoke-execution.js', 'test/fixtures/upstream-direct/report.schema.json']) {
     await t.test(path, async () => {
       const bytes = await readFile(path);
+      const { receipt } = await confirmation(bundle.plan);
       try {
         await writeFile(path, Buffer.concat([bytes, Buffer.from('\n ')]));
         await assert.rejects(local.validatePlan(bundle.plan, 'B2'), /PLAN_BINDING/);
-        await assert.rejects(local.verifyBundle(bundle, trust, 'B2'), /PLAN_BINDING/);
+        await assert.rejects(local.verifyBundle(bundle, 'B2'), /PLAN_BINDING/);
+        await assert.rejects(local.consumeConfirmed('/unused-test-root', bundle.plan, 'B2', receipt,
+          new AbortController().signal), /PLAN_BINDING/);
       } finally { await writeFile(path, bytes); }
       assert.deepEqual(await readFile(path), bytes);
-      assert.equal(await local.verifyBundle(bundle, trust, 'B2'), local.hash(bundle.plan));
+      assert.equal(await local.verifyBundle(bundle, 'B2'), local.hash(bundle.plan));
     });
   }
   assert.equal(await local.implementationDigest(), originalDigest);
@@ -458,3 +479,94 @@ for (const boundary of ['separate', 'buffered', 'truncated']) {
     });
   });
 }
+
+test('B.4 interactive approval denies empty, invalid, EOF, cancellation and noninteractive streams', async t => {
+  const plan = await local.createPlan('B2');
+  for (const [options, error] of [
+    [{ response: '' }, /CONFIRMATION_DENIED/],
+    [{ response: 'yes' }, /CONFIRMATION_DENIED/],
+    [{ response: 'APPROVE ' + '0'.repeat(64) }, /CONFIRMATION_DENIED/],
+    [{ eof: true }, /CONFIRMATION_EOF/],
+    [{ cancel: true }, /CONFIRMATION_CANCELLED/],
+    [{ tty: false }, /INTERACTIVE_TERMINAL_REQUIRED/],
+    [{ outputTTY: false }, /INTERACTIVE_TERMINAL_REQUIRED/],
+  ]) await assert.rejects(confirmation(plan, options), error);
+  const controller = new AbortController(); controller.abort();
+  await assert.rejects(confirmation(plan, { signal: controller.signal }), /Abort/);
+  const input = new PassThrough(), output = new PassThrough();
+  input.isTTY = output.isTTY = true;
+  const interrupted = new AbortController();
+  output.on('data', bytes => {
+    if (bytes.toString().endsWith('> ')) setImmediate(() => interrupted.abort());
+  });
+  const waiting = local.confirmPlan(plan, 'B2', interrupted.signal, input, output);
+  await assert.rejects(waiting, /CONFIRMATION_CANCELLED/);
+  input.destroy(); output.destroy();
+});
+
+test('B.4 confirmation expires after 60 seconds including time spent waiting at the prompt', async t => {
+  const plan = await local.createPlan('B2');
+  const { receipt } = await confirmation(plan);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 60001);
+  await assert.rejects(local.consumeConfirmed('/unused-test-root', plan, 'B2', receipt,
+    new AbortController().signal), /CONFIRMATION_EXPIRED/);
+});
+
+test('B.4 unanswered terminal prompt times out with default deny', async t => {
+  const plan = await local.createPlan('B2');
+  const input = new PassThrough(), output = new PassThrough();
+  input.isTTY = output.isTTY = true;
+  const shown = Promise.withResolvers();
+  output.on('data', bytes => { if (bytes.toString().endsWith('> ')) shown.resolve(); });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const waiting = local.confirmPlan(plan, 'B2', new AbortController().signal, input, output);
+  const rejected = assert.rejects(waiting, /CONFIRMATION_EXPIRED/);
+  await shown.promise;
+  // Timer creation follows the synchronous write that resolved shown.
+  t.mock.timers.tick(60001);
+  await rejected;
+  input.destroy(); output.destroy();
+});
+
+test('B.4 confirmation rejects changed plan, stage, forged receipt, expiry and aborted execution before ledger', async t => {
+  const plan = await local.createPlan('B2'), signal = new AbortController().signal;
+  for (const mutate of [p => { p.operatorApprovalRef = randomUUID(); }, p => { p.runId = randomUUID(); },
+    p => { p.workloads[0].input = 'different'; }, p => { p.endpoint = 'https://api.openai.com/v1'; }]) {
+    const { receipt } = await confirmation(plan), changed = structuredClone(plan); mutate(changed);
+    await assert.rejects(local.consumeConfirmed('/unused-test-root', changed, 'B2', receipt, signal), /CONFIRMATION_REQUIRED/);
+  }
+  const { receipt } = await confirmation(plan);
+  await assert.rejects(local.consumeConfirmed('/unused-test-root', plan, 'B3', receipt, signal), /CONFIRMATION_REQUIRED/);
+  await assert.rejects(local.consumeConfirmed('/unused-test-root', plan, 'B2', {}, signal), /CONFIRMATION_REQUIRED/);
+  const cancelled = await confirmation(plan), controller = new AbortController(); controller.abort();
+  await assert.rejects(local.consumeConfirmed('/unused-test-root', plan, 'B2', cancelled.receipt, controller.signal), /Abort/);
+  const expired = await confirmation(plan), now = Date.now();
+  t.mock.method(Date, 'now', () => Date.parse(plan.validUntil));
+  await assert.rejects(local.consumeConfirmed('/unused-test-root', plan, 'B2', expired.receipt, signal), /EXPIRED/);
+  t.mock.restoreAll();
+  assert.ok(Date.now() >= now);
+});
+
+test('B.4 LOCAL_REAL terminal approval cannot validate remote scope or remote provider authorization', async () => {
+  const { verifyExecution } = require('./upstream-direct/external.cjs');
+  const plan = await local.createPlan('B2');
+  for (const change of [{ endpoint: 'https://api.openai.com/v1' }, { mode: 'REMOTE' },
+    { purpose: 'shop-tns-b2-direct-execute-v1' }, { endpoint: 'http://127.0.0.1:9999/v1' }]) {
+    await assert.rejects(confirmation({ ...plan, ...change }), /PLAN_BINDING/);
+  }
+  const { receipt } = await confirmation(plan);
+  await assert.rejects(verifyExecution({ plan, receipt }, {}, {}), /EXTERNAL_EXECUTION_DISABLED/);
+  await assert.rejects(verifyExecution({ plan, receipt }, {}, { TEST_UPSTREAM_EXECUTION: 'OPERATOR_APPROVED' }));
+});
+
+test('B.4 CLI rejects environment approval, redirected input and --yes without opening local authority', () => {
+  for (const runner of ['upstream-direct', 'upstream-gateway']) {
+    for (const args of [[], ['--yes']]) {
+      const result = spawnSync(process.execPath, [join(__dirname, runner, 'runner.cjs'), 'local-real-execute', ...args],
+        { env: { SHOP_TNS_LOCAL_REAL: 'OPERATOR_APPROVED', CI: 'true' }, input: 'yes\n', encoding: 'utf8', timeout: 5000 });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, args.length ? /LOCAL_REAL_NO_ARGUMENTS/ : /LOCAL_REAL_INTERACTIVE_TERMINAL_REQUIRED/);
+    }
+  }
+});

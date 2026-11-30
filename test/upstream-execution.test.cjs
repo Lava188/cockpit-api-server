@@ -48,6 +48,8 @@ test('execution blocks default, forged approvals, changed scope, unsupported end
     [bundle, trusted, { ...env, TEST_UPSTREAM_BASE_URL: 'https://elsewhere.example.test/v1' }, clock, /CONFIGURATION_NOT_APPROVED/],
     [bundle, trusted, env, clock + 120000, /APPROVAL_OUTSIDE_VALIDITY/],
     [{ ...bundle, ownerSignature: bundle.reviewerSignature }, trusted, env, clock, /AUTHORIZATION_SIGNATURE_REQUIRED/],
+    [{ ...bundle, ownerSignature: null }, trusted, env, clock, /AUTHORIZATION_SIGNATURE_REQUIRED/],
+    [{ ...bundle, reviewerSignature: null }, trusted, env, clock, /AUTHORIZATION_SIGNATURE_REQUIRED/],
     [{ ...bundle, project: 'proj_another' }, trusted, env, clock, /AUTHORIZATION_SIGNATURE_REQUIRED/],
     [{ ...bundle, costUpperBound: '0.050001' }, trusted, env, clock, /VERIFIED_BOUND_REQUIRED/],
     [bundle, { owner: trusted.owner, reviewer: trusted.owner }, env, clock, /INDEPENDENT_REVIEW_REQUIRED/],

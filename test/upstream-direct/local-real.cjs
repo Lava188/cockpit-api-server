@@ -1,5 +1,6 @@
 // B.4 contract shared by the existing B.2/B.3 launchers; no remote authority is granted here.
-const { createHash, createPublicKey, verify, randomBytes, randomUUID } = require('node:crypto');
+const { createHash, randomBytes, randomUUID } = require('node:crypto');
+const { createInterface } = require('node:readline');
 const { constants } = require('node:fs');
 const { open, lstat, mkdir, readFile, readdir } = require('node:fs/promises');
 const { join, dirname } = require('node:path');
@@ -128,21 +129,67 @@ async function validatePlan(plan, stage, now = Date.now()) {
     hash(Object.fromEntries(Object.entries(sample).filter(([k]) => !variable.includes(k)))), 'LOCAL_REAL_PLAN_BINDING');
   return hash(plan);
 }
-function executionPayload(bundle) { return { purpose: PURPOSE, plan: bundle.plan, review: bundle.review }; }
-async function verifyBundle(bundle, trust, stage, now = Date.now()) {
-  requireValue(exact(bundle, ['plan', 'review', 'ownerSignature', 'reviewerSignature']) &&
-    exact(trust, ['owner', 'reviewer']), 'LOCAL_REAL_REVIEW_REQUIRED');
-  const digest = await validatePlan(bundle.plan, stage, now);
-  requireValue(exact(bundle.review, ['status', 'reviewerRef', 'planSha256']) && bundle.review.status === 'APPROVED' &&
-    /^[a-z0-9][a-z0-9_-]{0,63}$/.test(bundle.review.reviewerRef) && bundle.review.planSha256 === digest,
-  'LOCAL_REAL_REVIEW_REQUIRED');
-  const keys = [trust.owner, trust.reviewer].map(pem => createPublicKey(pem));
-  requireValue(keys.every(k => k.asymmetricKeyType === 'ed25519') && !keys[0].equals(keys[1]), 'LOCAL_REAL_INDEPENDENT_KEYS');
-  const bytes = Buffer.from(JSON.stringify(canonical(executionPayload(bundle))));
-  requireValue([bundle.ownerSignature, bundle.reviewerSignature].every((sig, index) =>
-    typeof sig === 'string' && /^[A-Za-z0-9+/]{86}==$/.test(sig) && verify(null, bytes, keys[index], Buffer.from(sig, 'base64'))),
-  'LOCAL_REAL_SIGNATURE_REQUIRED');
-  return digest;
+async function verifyBundle(bundle, stage, now = Date.now()) {
+  requireValue(exact(bundle, ['plan']), 'LOCAL_REAL_PLAN_DOCUMENT');
+  return validatePlan(bundle.plan, stage, now);
+}
+// Receipts exist only in this process, are single use, and cannot be loaded from
+// an approval file or environment. A trusted OS operator/runtime is still required.
+const confirmations = new WeakMap();
+function requireTerminal(input = process.stdin, output = process.stdout) {
+  requireValue(input.isTTY === true && output.isTTY === true, 'LOCAL_REAL_INTERACTIVE_TERMINAL_REQUIRED');
+}
+async function confirmPlan(plan, stage, signal, input = process.stdin, output = process.stdout) {
+  requireTerminal(input, output);
+  const snapshot = JSON.parse(JSON.stringify(canonical(plan)));
+  const digest = await validatePlan(snapshot, stage);
+  const expiresAt = Math.min(Date.now() + 60000, Date.parse(snapshot.validUntil) - snapshot.limits.maxDurationMs);
+  signal.throwIfAborted();
+  requireValue(expiresAt > Date.now(), 'LOCAL_REAL_CONFIRMATION_EXPIRED');
+  const challenge = 'APPROVE ' + digest;
+  // The entire canonical snapshot includes workload bodies, deadlines, limits,
+  // model digest and complete implementation fingerprint. Default is always deny.
+  output.write('\nLOCAL_REAL execution plan (local operator intent; no cryptographic identity):\n' +
+    JSON.stringify(snapshot, null, 2) + '\nPlan SHA-256: ' + digest +
+    '\nConfirmation valid until: ' + new Date(expiresAt).toISOString() +
+    '\nType exactly ' + challenge + '\nAnything else, EOF or cancellation denies execution.\n> ');
+  await new Promise((resolve, reject) => {
+    const rl = createInterface({ input, output, terminal: true, historySize: 0 });
+    let settled = false;
+    const finish = error => {
+      if (settled) return; settled = true;
+      clearTimeout(timer); signal.removeEventListener('abort', cancel);
+      input.removeListener('error', failed); output.removeListener('error', failed);
+      rl.close(); error ? reject(error) : resolve();
+    };
+    const cancel = () => finish(new Error('LOCAL_REAL_CONFIRMATION_CANCELLED'));
+    const failed = () => finish(new Error('LOCAL_REAL_CONFIRMATION_IO'));
+    const timer = setTimeout(() => finish(new Error('LOCAL_REAL_CONFIRMATION_EXPIRED')), Math.max(0, expiresAt - Date.now()));
+    rl.once('line', line => finish(line === challenge ? undefined : new Error('LOCAL_REAL_CONFIRMATION_DENIED')));
+    rl.once('close', () => finish(new Error('LOCAL_REAL_CONFIRMATION_EOF')));
+    rl.once('SIGINT', cancel);
+    input.once('error', failed); output.once('error', failed);
+    signal.addEventListener('abort', cancel, { once: true });
+    if (signal.aborted) cancel();
+  });
+  signal.throwIfAborted();
+  requireValue(Date.now() < expiresAt, 'LOCAL_REAL_CONFIRMATION_EXPIRED');
+  const receipt = Object.freeze({});
+  confirmations.set(receipt, { digest, stage, expiresAt });
+  return receipt;
+}
+async function consumeConfirmed(root, plan, stage, receipt, signal) {
+  const confirmation = confirmations.get(receipt);
+  confirmations.delete(receipt); // An uncertain or failed handoff also burns the receipt.
+  requireValue(confirmation && confirmation.stage === stage && confirmation.digest === hash(plan),
+    'LOCAL_REAL_CONFIRMATION_REQUIRED');
+  requireValue(Date.now() < confirmation.expiresAt, 'LOCAL_REAL_CONFIRMATION_EXPIRED');
+  await validatePlan(plan, stage); // Rehash implementation and the exact current plan.
+  signal.throwIfAborted();
+  requireValue(Date.now() < confirmation.expiresAt, 'LOCAL_REAL_CONFIRMATION_EXPIRED');
+  await consume(root, plan);
+  signal.throwIfAborted();
+  requireValue(Date.now() < confirmation.expiresAt, 'LOCAL_REAL_CONFIRMATION_EXPIRED');
 }
 function privateRoot() {
   requireValue(process.platform === 'linux', 'LOCAL_REAL_LINUX_REQUIRED');
@@ -241,14 +288,13 @@ async function main(command, args, env, stage) {
   if (command === 'local-real-plan') {
     await secureDirectory(root, true);
     const plan = await createPlan(stage);
-    await privateWrite(root, name, { plan, review: { status: 'PENDING', reviewerRef: '', planSha256: hash(plan) },
-      ownerSignature: null, reviewerSignature: null });
-    console.log(JSON.stringify({ status: 'REVIEW_REQUIRED', file: join(root, name), planSha256: hash(plan) })); return 0;
+    await privateWrite(root, name, { plan });
+    console.log(JSON.stringify({ status: 'INTERACTIVE_CONFIRMATION_REQUIRED', file: join(root, name), planSha256: hash(plan) })); return 0;
   }
   requireValue(['local-real-preflight', 'local-real-execute'].includes(command), 'LOCAL_REAL_COMMAND');
-  if (command === 'local-real-execute') requireValue(env.SHOP_TNS_LOCAL_REAL === 'OPERATOR_APPROVED', 'LOCAL_REAL_OPERATOR_APPROVAL_REQUIRED');
-  const bundle = await privateDocument(root, name), trust = await privateDocument(root, 'trust.json');
-  const digest = await verifyBundle(bundle, trust, stage);
+  if (command === 'local-real-execute') requireTerminal();
+  const bundle = await privateDocument(root, name);
+  const digest = await verifyBundle(bundle, stage);
   const controller = new AbortController();
   const stop = () => controller.abort(); process.once('SIGINT', stop); process.once('SIGTERM', stop);
   let cleanup = () => {};
@@ -257,7 +303,14 @@ async function main(command, args, env, stage) {
     if (command === 'local-real-preflight') {
       console.log(JSON.stringify({ status: 'READY_PENDING_OPERATOR_EXECUTION', mode: 'LOCAL_REAL', planSha256: digest })); return 0;
     }
-    await consume(root, bundle.plan);
+    const receipt = await confirmPlan(bundle.plan, stage, controller.signal);
+    // Detect on-disk changes during the prompt, then repeat service/runtime and
+    // resource checks. Never let confirmation authorize a different snapshot.
+    const current = await privateDocument(root, name);
+    requireValue(await verifyBundle(current, stage) === digest, 'LOCAL_REAL_PLAN_CHANGED');
+    await runtimePreflight(controller.signal);
+    await consumeConfirmed(root, current.plan, stage, receipt, controller.signal);
+    controller.signal.throwIfAborted();
     cleanup = resourceGuard(controller);
     const report = stage === 'B2' ? await runDirectLocal(bundle.plan, controller.signal) :
       await require('../upstream-gateway/runner.cjs').runLocalReal(bundle.plan, controller.signal);
@@ -265,5 +318,5 @@ async function main(command, args, env, stage) {
     console.log(JSON.stringify(report)); return report.verdict === 'PASS' ? 0 : 1;
   } finally { cleanup(); process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop); }
 }
-module.exports = { createPlan, validatePlan, verifyBundle, executionPayload, implementationDigest, implementationManifest, hash,
+module.exports = { createPlan, validatePlan, verifyBundle, confirmPlan, consumeConfirmed, implementationDigest, implementationManifest, hash,
   secureDirectory, privateDocument, privateWrite, consume, runtimePreflight, runDirectLocal, main };

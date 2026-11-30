@@ -3820,3 +3820,39 @@ Final source: 230 files, eight Final Patch paths (seven modified plus one shared
 Review artifact: `Shop_TNS_Task_1.5.5B4_Final_Patch_Review.zip`, containing final source, prepatch/HEAD/final manifests and source baselines, complete and patch-only diffs, test inventories/logs (including historical failures), execution-dependency/compiled-JS hashes and migration checksums. Packaging verification requires CRC, every member SHA/size, protected preservation, secret scan and complete/patch-only forward/reverse reconstruction against extracted ZIP. Archive SHA-256/size are reported outside the archive to avoid a self-hash dependency.
 
 Actual Ollama inference POSTs **0**; external provider/paid API requests **0**. Provider Usage remains **NOT_VERIFIED**; mock workload/protocol success is not real-adapter acceptance. No service/config changes, ordinary Gateway activation, commit, push, deployment or later task started.
+
+# Task 1.5.5B.4 — Local Approval Simplification
+
+Ngày 30/11/2026. Owner chấp thuận rõ thay dual-signature của isolated LOCAL_REAL bằng interactive operator confirmation. Bản ghi này và Ubuntu runbook thay chính sách chữ ký LOCAL_REAL ở các phần lịch sử phía trên; không thay remote-provider approval hoặc future commercial execution authority.
+
+Checkpoint đã xác minh: HEAD sạch `dcd548e3ba2678e713bbd9cdc6e599be7a76e74d` (`Archify`), commit ngay trước `77c1feaf303e1d72e8c55b80f79b94c9d6348e47` đúng subject `Isolated Local Real AI Adapter and Execution Readiness`, parent đúng `58bcf28b9c618aaabafd213631e7a3f4039b43d8`. Owner cho phép giữ HEAD Archify. Archive `Shop_TNS_Task_1.5.5B4_Final_Patch_Review.zip` đúng SHA-256 `f609f0c408265374adbd8bf765172e664eaf109a90ee8879cf61639f15ca461b`, CRC PASS và đủ 230 tệp source khớp từng byte. Commit Archify chỉ thêm 54 tệp `.archify/`, giữ nguyên toàn bộ.
+
+Phạm vi năm tệp: shared `test/upstream-direct/local-real.cjs` bỏ local signature/key enrollment và env approval gate; LOCAL_REAL tests thay assertions của chính sách chữ ký cũ bằng terminal intent và thêm negative cases; remote execution test bổ sung thiếu từng chữ ký; Ubuntu runbook cập nhật lệnh; IMPLEMENTATION append-only. Không thêm harness. Đã đọc actual authorization B.2/B.3, external remote path, pinned adapter và hai SQL authority. SQL chỉ chứa generic approval_ref/plan bindings, không có verified-signature fields nên không cần sửa SQL.
+
+Workflow: `local-real-plan` tạo exclusive private `{plan}`; `local-real-preflight` GET-only; `local-real-execute` yêu cầu stdin/stdout TTY và in toàn bộ canonical exact plan/digest, implementation fingerprint, model/digest/endpoint, workloads và deadlines/resource limits. Operator nhập chính xác `APPROVE <plan SHA-256>`. Empty/invalid input, EOF, Ctrl-C, SIGINT/SIGTERM, noninteractive input/output và timeout mặc định deny. Không `--yes`, CI hoặc environment bypass. Receipt chỉ trong process, gắn exact digest/stage, tối đa 60s từ lúc hiển thị kể cả thời gian chờ nhập, chừa đủ 30s plan validity, dùng một lần. Sau xác nhận: reread private file/digest, repeat service/runtime/resources, rehash complete B4-F01 implementation và validate exact plan, kiểm cancellation/expiry, fsync consume ledger trước handoff. Lỗi/timeout sau consume vẫn giữ marker, không replay.
+
+Terminal xác lập local operator intent, **không chứng minh cryptographic Owner identity hoặc người thật thay vì local automation**. Trusted OS operator/terminal, dependencies và runtime vẫn thuộc trust boundary. Fingerprint không attest installed dependencies/OS/daemon; GET probes không khóa service giữa run. Hai chữ ký remote vẫn bắt buộc và có regression cho từng chữ ký bị thiếu; local receipt không cấp remote/provider scope.
+
+Giữ pin Ollama 0.24.0, exact `http://127.0.0.1:11434/v1`, `qwen3:1.7b-q4_K_M`, model digest `8f68893c685c3ddff2aa3fffce2aa60a30bb2da65ca488b61fff134a4d1730e7`, fixed JSON/SSE, maximum hai POST/run, cap 32, inference deadline 30s và existing resources/context/concurrency/cloud controls. B4-F01 complete fingerprint, B4-F02 receive-boundary evidence, durable admission/claim/dispatch/record, lost-ACK safety, no inference retry, alias/Usage integrity, synthetic restrictions, disposable PostgreSQL và ordinary Gateway authenticated maintenance 503 giữ nguyên. Không global HTTP/SSRF exception, production switch, migration hoặc grant delta.
+
+Lệnh Owner dùng sau review: [Ubuntu runbook](docs/task-1.5.5b4-ubuntu-runbook.md). B2 trước, chỉ sau B2 PASS/review evidence mới tạo plan B3 và xác nhận riêng. Không actual Ollama inference, external provider/paid API, real credentials, Neon/staging/production connection, commit/push/deploy, ordinary Gateway activation hoặc Task C/D/E/1.5.7 trong task này.
+
+## Validation cuối và hồ sơ review
+
+| Validation | Exit | Entries PASS | Leaf | Parent |
+| --- | ---: | ---: | ---: | ---: |
+| `npm run build` | 0 | — | — | — |
+| LOCAL_REAL focused, existing test file | 0 | 51/51 | 46 | 5 |
+| `npm test` | 0 | 386/386 | 361 | 25 |
+| `npm run test:integration` | 0 | 315/315 | 292 | 23 |
+| `npm run check:secrets` trong credential-free snapshot | 0 | 230 candidate files | — | — |
+| Existing scanner trên toàn bộ tracked source/Archify | 0 | 284 files | — | — |
+| `git diff --check` | 0 | no diagnostics | — | — |
+
+Final suites không fail/cancel/skip/todo. Baseline inventory multiset đối chiếu cả tên/nesting/leaf-parent: giữ đủ 380 full và 309 integration entries, thêm sáu leaf tests. Hai tên test LOCAL_REAL được ánh xạ rõ từ signatures/signed sang confirmation/confirmed; obsolete local-signature assertions được thay bằng exact terminal approval, replay và tamper assertions theo policy mới. Remote assertions cũ giữ nguyên và bổ sung thiếu từng chữ ký. B4-F01 vẫn kiểm tám mutation paths cùng manifest/link/missing-file constraints, thêm receipt rejection sau mutation; toàn bộ B4-F02 separate/buffered/truncated assertions giữ nguyên. Không chạy historical suites riêng lẻ.
+
+Có một focused ban đầu 50/51 do test dùng timer 50ms có thể abort trước prompt, trả AbortError ở preparation thay vì cancellation tại prompt. Đã sửa test để abort sau khi prompt hiển thị; focused cuối 51/51. Full/integration ban đầu dùng NODE_OPTIONS reporter bị trùng với reporter mà existing child-process tests tự truyền; đã dừng hai lượt đó và chạy lại lệnh npm chuẩn không NODE_OPTIONS. Logs ban đầu được giữ riêng, không tính làm final validation. Không sửa existing test để né reporter. Snapshot dependency symlink được exclude trong `.git/info/exclude` để existing secret scanner không đọc symlink như regular file; repo ignore/config không thay đổi.
+
+Validation dùng source snapshots không `.env`/`.env.admin`, existing dependencies, mock HTTP và disposable PostgreSQL loopback; mỗi suite vẫn test-concurrency=1, full/integration chạy ở hai source directories riêng. Build cũng PASS tại working repository. Documentation hoàn tất sau tests; execution/test bytes và toàn bộ 191 implementation-manifest entries kể cả compiled dist khớp snapshot focused cuối. Không có real Ollama inference hoặc provider Usage evidence mới.
+
+Compact review package: `../Shop_TNS_Task_1.5.5B4_Local_Approval_Simplification_Review.zip`. Gồm năm changed files, complete diff, accepted/baseline/final manifests, 24 migration checksums, implementation fingerprint/manifest, baseline inventory preservation, validation logs và updated runbook. Không duplicate unchanged source. Archive đã duyệt + complete diff phải tái dựng đúng toàn bộ 230 final B.4 source files; 225 source files còn lại và 54 Archify files giữ nguyên. SHA-256 package được trả trong báo cáo bàn giao bên ngoài ZIP để tránh self-reference.

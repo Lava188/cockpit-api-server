@@ -144,7 +144,7 @@ function advance(approval, plan, phase, nextPhase) {
   return run;
 }
 
-async function installGateway(h, after, technical = false) {
+async function installGateway(h, after, technical = false, nativeAgent = false) {
   const { authoritySha256 } = require('./runner.cjs');
   const { startSmokeGateway } = await import('../../dist/gateway/smoke-application.js');
   const { SourceCredentials } = await import('../../dist/sources/credentials.js');
@@ -152,6 +152,7 @@ async function installGateway(h, after, technical = false) {
   requireValue(sha256(baseline) === authoritySha256, 'COCKPIT_AUTHORITY_CHECKSUM');
   await h.owner.query(baseline.toString('utf8'));
   await h.owner.query(await readFile(join(__dirname, technical ? 'authority-black-box-v1.sql' : 'authority-cockpit-v1.sql'), 'utf8'));
+  if (nativeAgent) await h.owner.query(await readFile(join(__dirname, 'authority-native-agent-v1.sql'), 'utf8'));
   const acl = (await h.owner.query(`SELECT
     NOT has_schema_privilege('gateway_runtime','gateway_smoke','USAGE')
     AND NOT has_schema_privilege('commerce_fixture','gateway_smoke','USAGE')
@@ -205,6 +206,7 @@ async function installGateway(h, after, technical = false) {
         app = await startSmokeGateway({ authUrl: h.connectUrl('gateway_runtime'), authSecret,
           pool: runtime, binding, credentials, readOnly });
         baseUrl = await app.getUrl();
+          return baseUrl;
       },
       request(path, { body, signal: requestSignal, rawKey = key } = {}) {
         const cancellation = [AbortSignal.timeout(technical && body ? blackBoxLimits.requestTimeoutMs : 15000)];

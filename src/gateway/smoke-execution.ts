@@ -5,6 +5,7 @@ import type { Identity } from '../api-keys/api-keys.module.js';
 import { ProviderService, type TransportSource } from '../provider/provider.module.js';
 import { SourceCredentials } from '../sources/credentials.js';
 import { UpstreamPolicy } from '../sources/upstream-policy.js';
+import { NativeAgentCompatibilityError, NativeAgentLimitError, nativeAgentBody, nativeAgentLimits } from '../protocol/native-agent.js';
 import { GatewayTransport } from './transport.js';
 import type { ExecutionOutcome, ObservationAuthority } from './execution.js';
 import { createLocalRealAdapter, localRealBody, localRealModels, localRealAdapter, type LocalRealProfile } from './local-real.js';
@@ -24,6 +25,7 @@ export interface SmokeBinding {
   baseUrl: string;
   planDigest: string;
   localReal?: LocalRealProfile;
+  nativeAgent?: Readonly<{ publicModel: string; upstreamModel: string }>;
   cockpit?: Readonly<{
     publicModel: string;
     upstreamModel: string;
@@ -63,13 +65,14 @@ export class SmokeExecution {
   private readonly adapterBinding;
   constructor(private readonly pool: SmokePool, private readonly binding: Readonly<SmokeBinding>,
     credentials: SourceCredentials) {
-    if (binding.cockpit) {
-      if (binding.localReal) throw new Error('Conflicting smoke profiles');
+    const supplier = binding.nativeAgent ?? binding.cockpit;
+    if (supplier) {
+      if (binding.localReal || (binding.nativeAgent && binding.cockpit)) throw new Error('Conflicting smoke profiles');
       const policy = new UpstreamPolicy({ SOURCE_PUBLIC_BASE_URLS: JSON.stringify([binding.baseUrl]) });
       if (policy.approve(binding.baseUrl) !== binding.baseUrl) throw new Error('Cockpit endpoint mismatch');
       this.provider = new ProviderService(credentials, policy);
-      this.modelsBinding = { public: binding.cockpit.publicModel, upstream: binding.cockpit.upstreamModel };
-      this.adapterBinding = { id: binding.cockpit.technical ? 'supplier-responses' : 'cockpit-responses', version: '1' };
+      this.modelsBinding = { public: supplier.publicModel, upstream: supplier.upstreamModel };
+      this.adapterBinding = { id: binding.nativeAgent || binding.cockpit?.technical ? 'supplier-responses' : 'cockpit-responses', version: '1' };
     } else {
       this.modelsBinding = binding.localReal ? localRealModels : smokeModels;
       this.adapterBinding = binding.localReal ? localRealAdapter : smokeAdapter;
@@ -77,6 +80,8 @@ export class SmokeExecution {
         : createLoopbackAdapter(binding.baseUrl, credentials);
     }
   }
+
+  get nativeAgent() { return !!this.binding.nativeAgent; }
 
   async models({ clientId, apiKeyId }: Identity) {
     const { rows } = await this.pool.query<{ model: string | null }>(
@@ -92,33 +97,53 @@ export class SmokeExecution {
   }
 
   async respond(identity: Identity, input: unknown, res: Response, signal: AbortSignal) {
-    if (!input || typeof input !== 'object' || Array.isArray(input)) return 'invalid';
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      if (this.binding.nativeAgent) throw new NativeAgentCompatibilityError('Expected a Native Agent request object');
+      return 'invalid';
+    }
     const values = input as Record<string, unknown>;
-    if (typeof values.stream !== 'boolean') return 'invalid';
-    const body = this.binding.cockpit ? this.binding.cockpit.workloads[Number(values.stream)]
-      : this.binding.localReal ? localRealBody(values.stream) : smokeBody(values.stream);
+    if (!this.binding.nativeAgent && typeof values.stream !== 'boolean') return 'invalid';
+    const body = this.binding.nativeAgent ? nativeAgentBody(values, this.modelsBinding.public)
+      : this.binding.cockpit ? this.binding.cockpit.workloads[Number(values.stream)]
+      : this.binding.localReal ? localRealBody(values.stream === true) : smokeBody(values.stream === true);
     if (!body) return 'invalid';
-    const technical = this.binding.cockpit?.technical;
-    if (technical && (Buffer.byteLength(JSON.stringify(values)) > technical.requestBytes ||
-      body.max_output_tokens !== technical.outputCap || values.max_output_tokens !== technical.outputCap)) return 'invalid';
+    const technical = this.binding.nativeAgent
+      ? { ...nativeAgentLimits, outputCap: body.max_output_tokens, persistBeforeTerminal: true }
+      : this.binding.cockpit?.technical;
+    const requestBytes = Buffer.byteLength(JSON.stringify({ ...body, model: this.modelsBinding.upstream }));
+    if (this.binding.nativeAgent && requestBytes > nativeAgentLimits.requestBytes) {
+      throw new NativeAgentLimitError(413, 'Serialized Native Agent request exceeds 256 KiB');
+    }
+    if (this.binding.cockpit?.technical && (Buffer.byteLength(JSON.stringify(values)) > this.binding.cockpit.technical.requestBytes ||
+      body.max_output_tokens !== this.binding.cockpit.technical.outputCap ||
+      values.max_output_tokens !== this.binding.cockpit.technical.outputCap)) return 'invalid';
     const canonical = (value: unknown): unknown => {
       if (Array.isArray(value)) return value.map(canonical);
       if (!value || typeof value !== 'object') return value;
       return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, canonical(v)]));
     };
-    if (JSON.stringify(canonical(values)) !== JSON.stringify(canonical(body))) return 'invalid';
-    const digest = smokeDigest(body);
+    if (!this.binding.nativeAgent && JSON.stringify(canonical(values)) !== JSON.stringify(canonical(body))) return 'invalid';
+    const digest = smokeDigest(this.binding.nativeAgent ? canonical(body) as object : body);
     const requestId = randomUUID(), executionId = randomUUID();
     const { runId, planDigest } = this.binding;
     const reference = { requestId, executionId };
     const owned = [runId, requestId, executionId, this.processId];
     await this.binding.cockpit?.verify();
     if (signal.aborted) return 'denied';
-    const [admission] = await this.committed<{ admitted: boolean }>(
-      'SELECT gateway_smoke.admit($1,$2,$3,$4,$5,$6,$7,$8,$9) AS admitted',
-      [runId, identity.clientId, identity.apiKeyId, requestId, executionId, this.processId,
-        body.stream ? 2 : 1, digest, planDigest]);
-    if (!admission?.admitted) return 'denied';
+    const admissionIdentity = [runId, identity.clientId, identity.apiKeyId, requestId, executionId, this.processId];
+    if (this.binding.nativeAgent) {
+      const [admission] = await this.committed<{ decision: string }>(
+        'SELECT gateway_smoke.native_admit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) AS decision',
+        [...admissionIdentity, digest, planDigest, requestBytes, body.max_output_tokens]);
+      if (admission?.decision === 'SESSION_LIMIT') throw new NativeAgentLimitError(403, 'Native Agent POST limit reached');
+      if (admission?.decision === 'CONCURRENCY_LIMIT') throw new NativeAgentLimitError(403, 'Native Agent inference already in progress');
+      if (admission?.decision !== 'ADMITTED') return 'denied';
+    } else {
+      const [admission] = await this.committed<{ admitted: boolean }>(
+        'SELECT gateway_smoke.admit($1,$2,$3,$4,$5,$6,$7,$8,$9) AS admitted',
+        [...admissionIdentity, body.stream ? 2 : 1, digest, planDigest]);
+      if (!admission?.admitted) return 'denied';
+    }
 
     const record = async (outcome: Readonly<ExecutionOutcome>, authority?: Readonly<ObservationAuthority>) => {
       if (!authority || outcome.requestId !== requestId || outcome.executionId !== executionId ||

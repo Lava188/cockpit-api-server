@@ -50,6 +50,16 @@ export function outputBoundIssue(value:unknown, cap:number):string|null {
   }
   return null;
 }
+export function safeResponsesError(value: unknown) {
+  const error = record(value) ? value : {};
+  if (error.code === 'insufficient_quota') return {code: 'insufficient_quota', type: 'insufficient_quota', message: 'Supplier quota exhausted'};
+  if (error.code === 'rate_limit_exceeded') return {code: 'rate_limit_exceeded', type: 'rate_limit_error', message: 'Supplier rate limit reached'};
+  if (typeof error.param === 'string' && ['max_output_tokens', 'instructions', 'tools', 'tool_choice',
+    'parallel_tool_calls', 'reasoning', 'text', 'include', 'store', 'prompt_cache_key', 'client_metadata'].includes(error.param)) {
+    return {code: 'unsupported_parameter', type: 'invalid_request_error', message: 'Supplier rejected ' + error.param};
+  }
+  return {message: 'Upstream request failed', type: 'upstream_error'};
+}
 /** Strict Responses SSE authority. Optional envelope metadata may be absent, never contradictory.
  * Generic errors are operational failure signals, not authoritative response Usage.
  */

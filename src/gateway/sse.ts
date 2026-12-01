@@ -1,4 +1,4 @@
-import { classifySseTerminal, publicModelMetadata } from '../protocol/responses.js';
+import { classifySseTerminal, publicModelMetadata, safeResponsesError } from '../protocol/responses.js';
 import { sanitizeJson } from '../provider/sanitize.js';
 // Buffer at most one bounded SSE event, never the full response.
 export class SseObserver {
@@ -19,7 +19,7 @@ export class SseObserver {
     return clean;
   }
   constructor(private readonly secret = '', private readonly publicModel?:string, private readonly strict=false,
-    private readonly captureResponseMetadata=false) {}
+    private readonly captureResponseMetadata=false, private readonly nativeAgent=false) {}
   push(bytes: Uint8Array) {
     if (this.ended) throw new Error('SSE observation already ended');
     this.frameObservations.length=0;
@@ -124,14 +124,21 @@ export class SseObserver {
       this.failed ||= outcome!=='completed';
       this.complete=outcome==='completed' && !this.failed;
       this.usage=observedUsage;
-      if(outcome!=='completed') value={type:classification.kind==='error' ? 'error' : 'response.'+outcome,
+      if(outcome!=='completed' && !this.nativeAgent) value={type:classification.kind==='error' ? 'error' : 'response.'+outcome,
         error:{message:'Upstream response did not complete',type:'upstream_error'}};
     }
     // Always serialize the sanitized parsed value. Parsing can discard duplicate properties
     // containing encoded secrets even when the surviving object needs no transformation.
     const sanitized=this.secret ? sanitizeJson(value,this.secret) : value;
     const normalized=this.publicModel===undefined ? sanitized : publicModelMetadata(sanitized,this.publicModel);
-    const safe=this.secret ? sanitizeJson(normalized,this.secret) : normalized;
+    let safe=this.secret ? sanitizeJson(normalized,this.secret) : normalized;
+    if(this.nativeAgent && terminal && outcome!=='completed') {
+      if(classification.kind==='terminal') {
+        const response=(safe as {response:Record<string,unknown>}).response;
+        const original=(value as {response:Record<string,unknown>}).response;
+        safe={type:'response.'+outcome,response:{...response,error:safeResponsesError(original.error)}};
+      } else safe={...safeResponsesError((value as {error?:unknown}).error ?? value),type:'error'};
+    }
     this.frameObservations.push({terminal,failed:terminal && outcome!=='completed',usage:observedUsage,outcome,
       ...(responseMetadata && {responseMetadata})});
     return prefix+'data: '+JSON.stringify(safe)+'\n\n';

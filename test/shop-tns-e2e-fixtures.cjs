@@ -181,13 +181,13 @@ async function setup(t, { handleResponse, cockpit } = {}) {
   const payments=()=>new FixtureFulfillment(fixture,issuer,()=>[endpoint]);
 
   const createCustomer=async(name)=>(await admin('POST','/customers',{name})).id;
-  async function offering(code,durations=[300],capabilities=[]) {
+  async function offering(code,durations=[300],capabilities=[],publicModelId=code.toLowerCase()+'-model') {
     const category=await admin('POST','/categories',{code,name:'Synthetic '+code});
     const product=await admin('POST','/products',{code,categoryId:category.id,name:'Synthetic '+code});
     const tier=await admin('POST','/products/'+product.id+'/service-tiers',
       {code,name:'Synthetic tier',requirements:{requiredCapabilities:capabilities}});
     const model=await admin('POST','/products/'+product.id+'/models',
-      {publicModelId:code.toLowerCase()+'-model',protocol:'OPENAI_RESPONSES'});
+      {publicModelId,protocol:'OPENAI_RESPONSES'});
     const plans=[];
     for(const duration of durations){
       const plan=await admin('POST','/products/'+product.id+'/plans',

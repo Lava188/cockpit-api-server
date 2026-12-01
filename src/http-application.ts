@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { json } from 'express';
 import { SafeErrorFilter } from './security/error.filter.js';
 
-export function configureHttpApp(app: INestApplication) {
+export function configureHttpApp(app: INestApplication, { shutdownHooks = true } = {}) {
   app.use((_req: unknown, res: import('express').Response, next: () => void) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store');
@@ -15,7 +15,7 @@ export function configureHttpApp(app: INestApplication) {
   app.use(json({ limit: app.get(ConfigService).getOrThrow<number>('BODY_LIMIT_BYTES') }));
   app.getHttpAdapter().getInstance().disable('x-powered-by');
   app.useGlobalFilters(new SafeErrorFilter());
-  app.enableShutdownHooks();
+  if (shutdownHooks) app.enableShutdownHooks();
   const server = app.getHttpServer();
   server.requestTimeout = 60000;
   server.headersTimeout = 15000;

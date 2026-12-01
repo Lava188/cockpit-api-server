@@ -208,7 +208,7 @@ async function discover(root, token) {
   return receipt;
 }
 
-async function prepareAllocation(config, credential, after) {
+async function prepareAllocation(config, credential, after, { nativeAgent = false } = {}) {
   const h = await setup({ after }, { cockpit: { endpoint: config.endpoint, model: config.model, technical: true } });
   const { SourceCredentials } = await import('../../dist/sources/credentials.js');
   const { ApiKeysRepository } = await import('../../dist/api-keys/api-keys.module.js');
@@ -216,7 +216,7 @@ async function prepareAllocation(config, credential, after) {
   const credentials = new SourceCredentials();
   const issuer = new ApiKeysRepository({ pool: h.owner }, new ConfigService(process.env));
   const customerId = await h.createCustomer('Isolated black-box test customer');
-  const offer = await h.offering('BLACK_BOX', [1200]);
+  const offer = await h.offering('BLACK_BOX', [1200], [], nativeAgent ? config.model : undefined);
   const { id: sourceId } = await h.admin('POST', '/sources', {
     name: 'Isolated supplier test credential', baseUrl: config.endpoint, apiKey: credential, models: [config.model],
   });
@@ -245,9 +245,34 @@ async function prepareAllocation(config, credential, after) {
   ensure(revisionId, 'BLACK_BOX_SOURCE_REVISION_CHANGED');
   const verify = async () => ensure(await revision() === revisionId, 'BLACK_BOX_SOURCE_REVISION_CHANGED');
   const facts = { allocationId, customerId, entitlementId, keyId: key.id, sourceId, revisionId, publicModel: offer.modelName, planVersionId };
-  const bindHttp = await installGateway(h, after, true);
+  const bindHttp = await installGateway(h, after, true, nativeAgent);
   return { facts, verify, owner: h.owner, ordinaryRequest: (path, body) =>
     h.request(h.ordinaryUrl, body ? 'POST' : 'GET', path, key.raw, body),
+  closeSetup: h.closeSetup,
+  ...(nativeAgent && { async armNative(plan, digest, deadline, signal) {
+    const { nativeAgentLimits } = await import('../../dist/protocol/native-agent.js');
+    signal.throwIfAborted();
+    await verify();
+    await h.owner.query(`UPDATE public.api_keys SET expires_at=$2 WHERE id=$1`, [key.id, iso(deadline)]);
+    const result = await h.owner.query(`INSERT INTO gateway_smoke.runs(run_id,approval_ref,plan_sha256,mode,client_id,api_key_id,
+      source_id,credential_revision_id,adapter_id,adapter_version,scope_alias,base_url,public_model,upstream_model,
+      credential,nonce,auth_tag,key_version,output_cap,max_attempt_ms,valid_from,valid_until,allocation_id,entitlement_id)
+      SELECT $1,$2,$3,'NATIVE_AGENT',$4,$5,s.id,$6,'supplier-responses','1','native-agent',s.base_url,$7,$8,
+        s.credential,s.nonce,s.auth_tag,s.key_version,$9,$10,$11,$12,$13,$14
+      FROM public.sources s JOIN public.source_readiness sr ON sr.source_id=s.id AND sr.credential_revision_id=$6
+      WHERE s.id=$15 AND s.base_url=$16 AND s.fingerprint=$17`,
+    [plan.runId, plan.authorizationRef, digest, customerId, key.id, revisionId, offer.modelName, config.model,
+      nativeAgentLimits.outputCap, nativeAgentLimits.requestTimeoutMs, iso(deadline - nativeAgentLimits.maxDurationMs),
+      iso(deadline), allocationId, entitlementId, sourceId, config.endpoint, expectedFingerprint]);
+    ensure(result.rowCount === 1, 'NATIVE_AGENT_SOURCE_REVISION_CHANGED');
+    const binding = { runId: plan.runId, sourceId, revisionId, baseUrl: config.endpoint, planDigest: digest,
+      nativeAgent: Object.freeze({ publicModel: offer.modelName, upstreamModel: config.model }) };
+    const gateway = bindHttp({ binding, key: key.raw, signal });
+    return { ...gateway, async revoke() {
+      await gateway.revoke();
+      await h.owner.query('UPDATE public.api_keys SET active=false,revoked_at=clock_timestamp() WHERE id=$1', [key.id]);
+    } };
+  } }),
   async arm(run) {
     ensure(directCompleted.delete(run) && hash(run.plan.technicalAllocation) === hash(facts), 'BLACK_BOX_AUTHORITY_REQUIRED');
     const { plan, digest, deadline, signal } = run;

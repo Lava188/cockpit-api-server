@@ -2,7 +2,7 @@
 import type { Response as Downstream } from 'express';
 import type { ProviderService, TransportSource } from '../provider/provider.module.js';
 import { readJson, sanitizeJson } from '../provider/sanitize.js';
-import { authoritativeJson, outputBoundIssue, publicModelMetadata, safeReportedModel } from '../protocol/responses.js';
+import { authoritativeJson, outputBoundIssue, publicModelMetadata, safeReportedModel, safeResponsesError } from '../protocol/responses.js';
 import { UsageObservation } from '../protocol/usage.js';
 import { SseObserver } from './sse.js';
 import type { ExecutionMonitoring, ExecutionOutcome, ExecutionStatus, OperationalReason } from './execution.js';
@@ -11,7 +11,7 @@ export interface ExecutionReference { requestId:string; executionId:string; }
 export interface ClaimedDispatch extends ExecutionReference {
   observation?: {processId: string; dispatchId: string};
   deadline: number; source: TransportSource; publicModel: string; upstreamModel: string;
-  acceptance?: Readonly<{outputCap: number; responseBytes: number}>;
+  acceptance?: Readonly<{outputCap: number; responseBytes: number; persistBeforeTerminal?: boolean}>;
 }
 /** Task 1.5.4 must implement this using committed admission + a single-use DB claim.
  * A structural type is NOT an authorization capability. There is deliberately no
@@ -47,6 +47,7 @@ export class GatewayTransport {
     let reason:OperationalReason='TRANSPORT_FAILED',lifecycleComplete=false;
     const usage=new UsageObservation();
     const acceptance=dispatch.acceptance;
+    const pendingTerminal: string[]=[];
     let requestFlushed=false;
     let supplierPhase:string|null=null;
     let reportedModel:string|null=null, protocolIssue:string|null=null;
@@ -72,9 +73,11 @@ export class GatewayTransport {
         {...body,model:dispatch.upstreamModel},dispatch.deadline,acceptance ? ()=>{requestFlushed=true;} : undefined);
       upstreamHttpStatus=upstream.status;
       if(!upstream.ok) {
+        let publicError = safeResponsesError(undefined);
         try {
           const raw=await readJson(upstream,abort.signal,acceptance?.responseBytes);
           observeSupplier(raw,credential);
+          if(acceptance?.persistBeforeTerminal) publicError=safeResponsesError((raw as {error?:unknown} | null)?.error);
           const data=authoritativeJson(raw,false);
           if(!acceptance || (raw as {object?:unknown} | null)?.object==='response') usage.observe(data.usage);
           lifecycleComplete=true;
@@ -82,7 +85,7 @@ export class GatewayTransport {
         catch {abort.signal.throwIfAborted();await upstream.body?.cancel().catch(()=>{});}
         status='failed';reason='UPSTREAM_FAILED';
         httpStatus=upstream.status===429 ? 429 : upstream.status>=400 && upstream.status<500 && ![401,403].includes(upstream.status) ? upstream.status : 502;
-        res.status(httpStatus).json({error:{message:'Upstream request failed',type:'upstream_error'}});
+        res.status(httpStatus).json({error:publicError});
       } else if(body.stream===true) {
         if(!upstream.body || (acceptance ? upstream.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='text/event-stream'
           : !upstream.headers.get('content-type')?.includes('text/event-stream'))) {
@@ -91,7 +94,7 @@ export class GatewayTransport {
         supplierPhase='SSE_FRAMING';
         res.status(200).set({'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no'});
         res.flushHeaders();httpStatus=200;
-        const observer=new SseObserver(credential,dispatch.publicModel,true,!!acceptance);
+        const observer=new SseObserver(credential,dispatch.publicModel,true,!!acceptance,acceptance?.persistBeforeTerminal);
         let received=0;
         let terminal: 'completed'|'failed'|'incomplete'|undefined;
         let terminalConflict=false;
@@ -110,7 +113,8 @@ export class GatewayTransport {
               if(terminal && terminal!==observation.outcome) terminalConflict=true;
               terminal=observation.outcome;
             }
-            await writeFrame(res,frames[i],abort.signal);
+            if(acceptance?.persistBeforeTerminal && terminal) pendingTerminal.push(frames[i]);
+            else await writeFrame(res,frames[i],abort.signal);
           }
         }
         abort.signal.throwIfAborted();
@@ -120,7 +124,7 @@ export class GatewayTransport {
         status=!lifecycleComplete ? 'incomplete' : terminal!;
         reason=status==='completed' ? 'TERMINAL_COMPLETED' : status==='failed' ? 'UPSTREAM_FAILED'
           : terminal==='incomplete' ? 'UPSTREAM_INCOMPLETE' : 'STREAM_INCOMPLETE';
-        if(!res.destroyed) res.end();
+        if(!pendingTerminal.length && !res.destroyed) res.end();
       } else {
         if(acceptance && upstream.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json') {
           protocolIssue='JSON_CONTENT_TYPE';throw new Error('Invalid JSON MIME');
@@ -161,6 +165,17 @@ export class GatewayTransport {
     try {
       await this.monitoring.record(outcome,dispatch.observation && {...dispatch.observation,upstreamHttpStatus});
     } catch {monitoringDelivered=false;}
+    if(pendingTerminal.length && !res.destroyed) {
+      const releaseSignal=AbortSignal.any([
+        AbortSignal.timeout(Math.max(0,dispatch.deadline-Date.now())), ...(signal ? [signal] : []),
+      ]);
+      if(monitoringDelivered && lifecycleComplete && Date.now()<dispatch.deadline) {
+        try {
+          for(const frame of pendingTerminal) await writeFrame(res,frame,releaseSignal);
+          res.end();
+        } catch {res.destroy();}
+      } else res.destroy();
+    }
     return {outcome,monitoringDelivered};
   }
 }

@@ -1,4 +1,5 @@
 import { ConflictException, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type { Pool, PoolClient } from 'pg';
 import { AdminDatabase } from '../admin/database.js';
 import { auditedMutation, businessError } from '../admin/mutation.js';
@@ -26,7 +27,7 @@ const summary=`e.id,e.client_id,e.plan_version_id,e.commercial_kind,e.status,e.s
 
 @Injectable()
 export class EntitlementManagement {
-  constructor(private readonly db: AdminDatabase, private readonly policy: UpstreamPolicy) {}
+  constructor(private readonly db: AdminDatabase, private readonly policy: UpstreamPolicy, private readonly config: ConfigService) {}
 
   private detail(db: Pick<Pool,'query'>, client: string, entitlement: string) {
     return one(db,`SELECT ${summary},pv.product_id,pv.plan_id,pv.version,pv.credit_units,pv.tier_snapshot,pv.price_amount,(
@@ -94,8 +95,8 @@ export class EntitlementManagement {
       }
       const row=await one(c,`UPDATE public.api_keys SET policy_type=$3,preferred_entitlement_id=$4,auto_switch=$5
         WHERE client_id=$1 AND id=$2
-        RETURNING id,client_id,policy_type,preferred_entitlement_id,auto_switch,false AS live_gateway_policy_enforced`,args);
-      return {id:key,result:row,metadata:{customerId:client,policyType:type,preferredEntitlementId:preferred,autoSwitch:auto}};
+        RETURNING id,client_id,policy_type,preferred_entitlement_id,auto_switch`,args);
+      return {id:key,result:{...row,live_gateway_policy_enforced:(this.config.get('GATEWAY_EXECUTION_MODE') ?? 'off')!=='off'},metadata:{customerId:client,policyType:type,preferredEntitlementId:preferred,autoSwitch:auto}};
     });
   }
 

@@ -2,7 +2,7 @@
 
 ## Shop TNS · Current development workflow
 
-Shop TNS is a Subscription shop for external AI access. The ordinary Gateway returns authenticated 503 on model discovery and inference. The Admin API supports Source intake and historical reads. Checkout, payment, dedicated allocation and Gateway execution have isolated fixture coverage. [Ordinary Admin contract](docs/admin-api-contract.md) · [Release gates](docs/mvp-release-gates.md)
+Shop TNS is a Subscription shop for external AI access. The ordinary Gateway defaults to execution mode off (authenticated 503 on model discovery and inference). Task 1.7 demonstrated real internal JSON/SSE inference and Native Codex use on Owner staging. This is not commercial production acceptance. [Task 1.7 acceptance](docs/task-1.7-operational-acceptance.md) · [Windows runbook](docs/task-1.7-operational-gateway-windows-runbook.md) · [Ordinary Admin contract](docs/admin-api-contract.md) · [Release gates](docs/mvp-release-gates.md)
 
 On Windows, run `npm run test:remote` for the local B.1–B.3, Cockpit and supplier black-box suites. They use synthetic evidence, mock upstreams and temporary PostgreSQL. For a supplier credential, start with the offline preview. Each real discovery or inference plan requires specific test authorization and interactive approval. LOCAL_REAL is an optional, separate Ollama workflow. [Windows supplier runbook](docs/task-1.5.8-cockpit-windows-runbook.md) · [Optional LOCAL_REAL runbook](docs/task-1.5.5b4-ubuntu-runbook.md)
 

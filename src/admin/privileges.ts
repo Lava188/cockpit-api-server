@@ -4,6 +4,9 @@ import type { Pool } from 'pg';
 
 type TablePolicy=Record<string,Record<string,string[]|'*'>>;
 const protectedTables: TablePolicy = {
+  internal_real_grants: {},
+  source_onboarding_remediations: {},
+  internal_source_discoveries: {},
   checkout_policies: {},
   commerce_orders: {},
   commerce_order_events: {},
@@ -72,6 +75,47 @@ const gatewayPolicy: TablePolicy = {
   request_billing: {'SELECT':['request_id','charged_units']},
 };
 const functions = [
+  ['public.source_internal_real_resource(uuid)',null,false],
+  ['public.source_claim_internal_discovery(uuid,uuid,uuid,text[])','gateway',true],
+  ['public.source_finish_internal_discovery(uuid,uuid,text,integer)','gateway',true],
+  ['public.source_remediate_internal_onboarding(uuid,uuid,uuid)','admin',true],
+  ['public.internal_owner_authorization_valid(jsonb)',null,false],
+  ['public.internal_owner_source(uuid,uuid,uuid,text,uuid,text,text[],timestamptz,timestamptz,jsonb)',null,false],
+  ['public.source_guard_internal_real_binding()',null,false],
+  ['public.internal_real_profile(uuid,uuid,uuid,uuid,text,uuid,text,text[],timestamptz,timestamptz)',null,false],
+  ['public.commerce_grant_internal_scoped(uuid,uuid,uuid,text,uuid,uuid,text,text[],jsonb)',null,false],
+  ['public.commerce_grant_internal_real(uuid,uuid,uuid,text,uuid,uuid,text,text[],jsonb)','admin',true],
+  ['public.subscription_admit_bounded(uuid,uuid,uuid,uuid,uuid,text,text,boolean,integer,text[],boolean,boolean,integer,bigint)','gateway',true],
+  ['public.commerce_reissue_key_operational(uuid,uuid,integer,uuid,uuid,text,text[],boolean)','admin',true],
+  ['public.commerce_checkout_operational(uuid,uuid,text,text[])','admin',true],
+  ['public.commerce_checkout_scoped(uuid,uuid,text,text[],boolean)',null,false],
+  ['public.commerce_expose_operational(uuid,uuid,uuid,uuid,text[])','admin',true],
+  ['public.commerce_expose_scoped(uuid,uuid,uuid,uuid,text[],boolean)',null,false],
+  ['public.commerce_verify_payment_scoped(uuid,uuid,uuid,uuid,text,text,text,text,bigint,text,timestamptz,text,uuid)',null,false],
+  ['public.commerce_verify_payment_operational(uuid,uuid,uuid,uuid,text,text,text,text,bigint,text,timestamptz,text,uuid)','admin',true],
+  ['public.commerce_fulfill_operational(uuid,uuid,text,text[])','admin',true],
+  ['public.commerce_fulfill_scoped(uuid,uuid,text,text[],boolean)',null,false],
+  ['public.commerce_expire_operational(integer)','gateway',true],
+  ['public.commerce_expire_scoped(integer,boolean)',null,false],
+  ['public.commerce_grant_internal(uuid,uuid,uuid,text,uuid,uuid,text,text[])','admin',true],
+  ['public.subscription_execution_candidate_scoped(uuid,uuid,uuid,text,text[],text)',null,false],
+  ['public.subscription_admit_operational(uuid,uuid,uuid,uuid,uuid,text,text,boolean,integer,text[],boolean,boolean)','gateway',true],
+  ['public.subscription_admit_scoped(uuid,uuid,uuid,uuid,uuid,text,text,boolean,integer,text[],boolean,text)',null,false],
+  ['public.subscription_dispatch_operational(uuid,uuid,uuid,text,text[],boolean)','gateway',true],
+  ['public.subscription_dispatch_scoped(uuid,uuid,uuid,text,text[],text)',null,false],
+  ['public.subscription_models_operational(uuid,uuid,text[],boolean)','gateway',true],
+  ['public.subscription_models_scoped(uuid,uuid,text[],text)',null,false],
+  ['public.subscription_record_operational(uuid,uuid,uuid,uuid,text,text,integer,integer,text,bigint,bigint,bigint,bigint,bigint,text,boolean,text)','gateway',true],
+  ['public.subscription_record_scoped(uuid,uuid,uuid,uuid,text,text,integer,integer,text,bigint,bigint,bigint,boolean,bigint,bigint,text,boolean,text)',null,false],
+  ['public.subscription_finalize_operational(uuid,uuid,uuid)','gateway',true],
+  ['public.subscription_finalize_scoped(uuid,uuid,uuid,boolean)',null,false],
+  ['public.subscription_recovery_candidates_operational(integer)','gateway',true],
+  ['public.subscription_recovery_candidates_scoped(integer,boolean)',null,false],
+  ['public.subscription_recover_operational(uuid)','gateway',true],
+  ['public.subscription_recover_scoped(uuid,boolean)',null,false],
+  ['public.subscription_retry_operational(uuid)','gateway',true],
+  ['public.subscription_retry_scoped(uuid,boolean)',null,false],
+  ['public.commerce_issue_restricted(uuid,uuid,uuid,text,text,text[],boolean)','admin',true],
   ['public.commerce_order_guard()',null,false],
   ['public.commerce_lock()',null,false],
   ['public.commerce_check_endpoints(text[])',null,false],
@@ -190,11 +234,11 @@ export async function validateGatewayPrivileges(pool: Queryable) {
 }
 
 async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy) {
-  const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql','019_dedicated_allocation_fulfillment.sql','020_fulfillment_safety.sql','021_subscription_execution_admission.sql','022_execution_admission_safety.sql','023_subscription_monitoring.sql','024_subscription_monitoring_safety.sql'];
+  const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql','019_dedicated_allocation_fulfillment.sql','020_fulfillment_safety.sql','021_subscription_execution_admission.sql','022_execution_admission_safety.sql','023_subscription_monitoring.sql','024_subscription_monitoring_safety.sql','025_operational_gateway.sql','026_internal_real_authorization.sql','027_simplified_source_onboarding.sql'];
   const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) THEN checksum END AS checksum FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
       '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[])`,[sourceMigrations]);
-  if (migrations.rowCount!==14) throw new Error('Application privilege validation requires migrations 011, 012, 013, 014, 015, 016, 017, 018, 019, 020, 021, 022, 023 and 024');
+  if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 027');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
     if (migrations.rows.find(row=>row.version===file)?.checksum!==createHash('sha256').update(bytes).digest('hex'))
@@ -264,6 +308,9 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
     WITH expected(relation,trigger_name,signature) AS (VALUES
       ('public.checkout_policies','checkout_policy_lock','public.source_readiness_lock()'),
       ('public.checkout_policies','checkout_policy_immutable','public.catalog_forbid_history_change()'),
+      ('public.source_identity_bindings','source_guard_internal_real_binding','public.source_guard_internal_real_binding()'),
+      ('public.internal_real_grants','internal_real_grant_immutable','public.catalog_forbid_history_change()'),
+      ('public.source_onboarding_remediations','source_onboarding_remediation_immutable','public.catalog_forbid_history_change()'),
       ('public.commerce_orders','commerce_order_guard','public.commerce_order_guard()'),
       ('public.commerce_order_events','commerce_event_immutable','public.catalog_forbid_history_change()'),
       ('public.commerce_payment_facts','commerce_payment_facts_immutable','public.catalog_forbid_history_change()'),

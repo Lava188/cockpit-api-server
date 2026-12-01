@@ -37,12 +37,13 @@ export function range(q: Input) {
 export function priority(value: unknown) { if (value !== undefined && typeof value !== 'number') return invalid(); return integer(value,100,-2147483648,2147483647); }
 export function source(value: unknown) {
   const b=object(value,['name','provider','baseUrl','apiKey','models','expiresAt','sourceType','inventoryPriority']);
-  const name=text(b.name),provider=b.provider===undefined ? 'UNKNOWN' : text(b.provider,80),baseUrl=text(b.baseUrl,2048);
+  const name=b.name===undefined ? 'Imported Source' : text(b.name),provider=b.provider===undefined ? 'UNKNOWN' : text(b.provider,80),baseUrl=text(b.baseUrl,2048);
   if (/[\u0000-\u001f\u007f]/.test(name) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(provider)) return invalid();
   if (typeof b.apiKey!=='string' || Buffer.byteLength(b.apiKey)>8192) return invalid();
-  if (!Array.isArray(b.models) || b.models.length<1 || b.models.length>200 || new Set(b.models).size!==b.models.length
-    || !b.models.every(m=>typeof m==='string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(m))) return invalid();
-  return {name,provider,baseUrl,models:b.models as string[],apiKey:b.apiKey,
+  const models=b.models===undefined ? [] : b.models;
+  if (!Array.isArray(models) || models.length>200 || new Set(models).size!==models.length
+    || !models.every(m=>typeof m==='string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(m))) return invalid();
+  return {name,provider,baseUrl,models:models as string[],apiKey:b.apiKey,
     expiresAt:b.expiresAt===undefined ? null : date(b.expiresAt),
     sourceType:b.sourceType===undefined ? 'MANUAL' : enumeration(b.sourceType,['MANUAL','EXTERNAL_PURCHASED']),
     inventoryPriority:integer(b.inventoryPriority,100,0,1000000)};

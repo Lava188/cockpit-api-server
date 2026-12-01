@@ -1,8 +1,11 @@
 import { inventoryAvailability, inventoryState } from '../sources/inventory.js';
+import { ConfigService } from '@nestjs/config';
+import { internalGatewayAllowed } from '../config.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable, NotFoundException, ConflictException, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import { auditedMutation } from './mutation.js';
+import { auditedMutation, businessError } from './mutation.js';
+import { DatabaseService } from '../database/database.module.js';
 import { AdminDatabase } from './database.js';
 import { ApiKeysRepository } from '../api-keys/api-keys.module.js';
 import { ClientsRepository } from '../clients/clients.module.js';
@@ -13,7 +16,7 @@ import { UpstreamPolicy } from '../sources/upstream-policy.js';
 import { SourceOperations } from './source-operations.js';
 import * as v from './validation.js';
 const customerColumns='id,name,active,created_at,updated_at';
-const keyColumns='id,client_id,label,active,expires_at,revoked_at,created_at,policy_type,preferred_entitlement_id,auto_switch,false AS live_gateway_policy_enforced';
+const keyColumns='id,client_id,label,active,expires_at,revoked_at,created_at,policy_type,preferred_entitlement_id,auto_switch';
 const sourceColumns=`s.id,s.name,s.provider,s.base_url,s.source_type,s.assignment_mode,s.supported_models,s.status,s.expires_at,s.created_at,s.updated_at,
   a.id AS assignment_id,a.client_id AS customer_id,c.name AS customer_name,
   ${inventoryState('s','clock.as_of')}`;
@@ -28,7 +31,8 @@ class Filters {
 @Injectable()
 export class AdminManagement {
   constructor(private readonly db:AdminDatabase,private readonly keys:ApiKeysRepository,private readonly clients:ClientsRepository,
-    private readonly credentials:SourceCredentials,private readonly policy:UpstreamPolicy,private readonly operations:SourceOperations) {}
+    private readonly credentials:SourceCredentials,private readonly policy:UpstreamPolicy,private readonly operations:SourceOperations,
+    private readonly config:ConfigService,private readonly gatewayDb:DatabaseService) {}
   private sourceAdmin() { return new SourceAdminService(this.db.pool,this.policy); }
   private async customer(c:PoolClient,id:string,active=false) {
     const row=(await c.query(`SELECT ${customerColumns} FROM public.clients WHERE id=$1 FOR NO KEY UPDATE`,[v.uuid(id)])).rows[0];
@@ -73,17 +77,38 @@ export class AdminManagement {
     });
   }
   issueKey(admin:string,id:string,body:unknown) {
-    v.uuid(id);const b=v.object(body,['label','expiresAt']);const label=b.label===undefined?null:v.text(b.label);
+    v.uuid(id);const b=v.object(body,['label','expiresAt','entitlementId']);const label=b.label===undefined?null:v.text(b.label);
+    const mode=this.config.get('GATEWAY_EXECUTION_MODE') ?? 'off';
     const expires=b.expiresAt===undefined?null:new Date(v.date(b.expiresAt,true));
+    if (b.entitlementId!==undefined) {
+      if (expires) return v.invalid();
+      const entitlement=v.uuid(b.entitlementId);
+      const key=this.keys.generate();
+      const allowInternal=mode!=='commercial' &&
+        internalGatewayAllowed({host:this.config.get('HOST'),nodeEnv:this.config.get('NODE_ENV')});
+      const endpoints=this.policy.approvedEndpoints().flatMap(entry=>{
+        if (entry.policy!=='PUBLIC_HTTPS' && !allowInternal) return [];
+        try { return [this.policy.approve(entry.baseUrl)]; } catch { return []; }
+      });
+      return this.mutate(admin,'api_key.issue','api_key',async c=>{
+        const {rows}=await c.query<{expires:Date}>('SELECT public.commerce_issue_restricted($1,$2,$3,$4,$5,$6,$7) AS expires',
+          [id,entitlement,key.id,key.hash,label,endpoints,allowInternal]);
+        return {id:key.id,result:{id:key.id,customerId:id,apiKey:key.raw,label,expiresAt:rows[0].expires,
+          policy_type:'RESTRICTED',preferred_entitlement_id:entitlement,auto_switch:false,
+          live_gateway_policy_enforced:mode!=='off'},metadata:{customerId:id,entitlementId:entitlement}};
+      });
+    }
     return this.mutate(admin,'api_key.issue','api_key',async c=>{
       await this.customer(c,id,true);const key=await this.keys.create(c,id,expires);
       await c.query('UPDATE public.api_keys SET label=$2 WHERE id=$1',[key.id,label]);
-      return {id:key.id,result:{id:key.id,customerId:id,apiKey:key.raw,label,expiresAt:expires,policy_type:'UNIVERSAL',preferred_entitlement_id:null,auto_switch:true,live_gateway_policy_enforced:false},metadata:{customerId:id}};
+      return {id:key.id,result:{id:key.id,customerId:id,apiKey:key.raw,label,expiresAt:expires,policy_type:'UNIVERSAL',preferred_entitlement_id:null,auto_switch:true,live_gateway_policy_enforced:mode!=='off'},metadata:{customerId:id}};
     });
   }
   async listKeys(id:string,query:unknown) {
     await this.getCustomer(id);const q=v.object(query,['limit','offset']);const f=new Filters();f.add('client_id',id);
-    return this.list(`SELECT ${keyColumns} FROM public.api_keys`,f,q);
+    const keys=await this.list(`SELECT ${keyColumns} FROM public.api_keys`,f,q);
+    const enforce=(this.config.get('GATEWAY_EXECUTION_MODE') ?? 'off')!=='off';
+    return {...keys,data:keys.data.map(key=>({...key,live_gateway_policy_enforced:enforce}))};
   }
   revokeKey(admin:string,customerId:string,keyId:string,body:unknown) {
     v.uuid(customerId);v.uuid(keyId);v.object(body ?? {},[]);
@@ -130,6 +155,55 @@ export class AdminManagement {
     return this.operations.detail({sql:`SELECT ${sourceColumns} ${sourceJoin} WHERE s.id=$2`,
       values:[this.policy.approvedBaseUrls(),v.uuid(id)]});
   }
+  remediateSource(admin:string,id:string,body:unknown) {
+    const input=v.object(body,['credentialRevisionId','reason']);
+    const reason=v.enumeration(input.reason,['UNVERIFIED_DECLARATIONS']);
+    const revision=v.uuid(input.credentialRevisionId);
+    return this.mutate(admin,'source.onboarding.remediate','source',async client=>{
+      const {rows}=await client.query('SELECT public.source_remediate_internal_onboarding($1,$2,$3) AS result',[v.uuid(id),revision,admin]);
+      return {id,result:rows[0].result,replayed:!rows[0].result.created,metadata:{reason,credentialRevisionId:revision}};
+    });
+  }
+  async discoverSourceModel(admin:string,id:string,body:unknown) {
+    if (!internalGatewayAllowed({host:this.config.get('HOST'),nodeEnv:this.config.get('NODE_ENV')}) ||
+      this.config.get('GATEWAY_EXECUTION_MODE')!=='internal') throw new ServiceUnavailableException();
+    const allocationId=v.uuid(v.object(body,['allocationId']).allocationId);
+    const sourceId=v.uuid(id);
+    const {rows:[connection]}=await this.gatewayDb.pool.query('SELECT * FROM public.source_claim_internal_discovery($1,$2,$3,$4)',
+      [sourceId,allocationId,admin,this.policy.approvedPublicHttps()]).catch(businessError);
+    if (!connection) throw new ConflictException('Model discovery is not authorized or was already attempted');
+    let outcome='TRANSPORT_UNAVAILABLE',upstreamStatus:number|null=null;
+    const remaining=Number(new Date(connection.deadline))-Date.now();
+    if (remaining>0) {
+      try {
+        const credential=this.credentials.decrypt(connection);
+        const response=await this.policy.discoverModels(connection.base_url,credential,AbortSignal.timeout(Math.min(remaining,5000)),
+          metadata=>{ upstreamStatus=metadata.status; });
+        if (!response.ok || !response.body || !/^application\/json\b/i.test(response.headers.get('content-type') ?? '')) {
+          outcome=response.ok ? 'INVALID_MODEL_LIST' : 'UPSTREAM_REJECTED';
+          await response.body?.cancel();
+        } else {
+          outcome='INVALID_MODEL_LIST';
+          const reader=response.body.getReader(),chunks:Uint8Array[]=[];
+          let bytes=0;
+          try {
+            while (true) {
+              const {done,value}=await reader.read();
+              if (done) break;
+              bytes+=value.byteLength;
+              if (bytes>262144) throw new Error('Model list exceeds the discovery limit');
+              chunks.push(value);
+            }
+            const data:unknown=JSON.parse(Buffer.concat(chunks).toString('utf8')).data;
+            if (Array.isArray(data)) outcome=data.some(entry=>entry?.id===connection.upstream_model) ? 'MODEL_OBSERVED' : 'MODEL_NOT_LISTED';
+          } finally { await reader.cancel().catch(()=>{}); }
+        }
+      } catch { if (outcome==='TRANSPORT_UNAVAILABLE' && upstreamStatus!==null) outcome='UPSTREAM_REJECTED'; }
+    }
+    const {rows}=await this.gatewayDb.pool.query('SELECT public.source_finish_internal_discovery($1,$2,$3,$4) AS result',
+      [allocationId,admin,outcome,upstreamStatus]).catch(businessError);
+    return rows[0].result;
+  }
   disableSource(admin:string,id:string,body:unknown) {
     v.uuid(id);v.object(body ?? {},[]);
     return this.mutate(admin,'source.disable','source',async c=>{
@@ -165,7 +239,9 @@ export class AdminManagement {
     return this.list(`SELECT r.id,r.client_id,c.name AS customer_name,r.api_key_id,k.label AS api_key_label,r.source_id,s.name AS source_name,s.provider AS source_provider,
       b.entitlement_id,b.product_model_id,b.tariff_id,b.estimated_input_tokens,b.output_cap,b.reserved_units,b.actual_charge_units,b.charged_units,b.reason AS reconciliation_reason,r.billing_status,r.source_assignment_id,r.requested_model,r.endpoint,r.status,r.http_status,r.input_tokens,r.output_tokens,r.total_tokens,r.duration_ms,r.created_at,r.completed_at,
       e.execution_id,e.entitlement_id AS subscription_id,e.allocation_id,e.plan_version_id,e.outcome_reason,e.usage_state,
-      e.persistence_state,e.intent_committed,e.late_evidence,e.recovery_failures,e.retry_at,e.observed_outcome
+      e.persistence_state,e.intent_committed,e.late_evidence,e.recovery_failures,e.retry_at,e.observed_outcome,
+      e.internal_real,e.credential_revision_id,e.protocol,e.upstream_model,e.reported_model,e.upstream_http_status,
+      e.cached_input_tokens,e.reasoning_output_tokens,e.dispatched_at,e.request_flushed,e.protocol_issue
       FROM public.api_requests r LEFT JOIN public.request_billing b ON b.request_id=r.id JOIN public.clients c ON c.id=r.client_id JOIN public.api_keys k ON k.id=r.api_key_id LEFT JOIN public.sources s ON s.id=r.source_id
       LEFT JOIN public.subscription_execution_usage e ON e.request_id=r.id`,f,q,'r');
   }

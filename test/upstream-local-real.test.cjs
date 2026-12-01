@@ -14,11 +14,15 @@ const { canonical } = require('./upstream-direct/authorization.cjs');
 const { setup, runLocalReal, waitUsage, readGatewayStream } = require('./upstream-gateway/runner.cjs');
 const ACK = 'SHOP_TNS_TEST_OK';
 const usage = { input_tokens: 25, output_tokens: 6, total_tokens: 31 };
+const linux = process.platform === 'linux';
+const linuxLedger = { skip: !linux && 'Requires Linux ownership, private permissions and no-follow ledger semantics' };
+const linuxRuntime = { skip: !linux && 'LOCAL_REAL transport requires Linux /proc memory and pressure probes' };
+const terminalDenial = linux ? /^LOCAL_REAL_INTERACTIVE_TERMINAL_REQUIRED\s*$/ : /^LOCAL_REAL_LINUX_REQUIRED\s*$/;
 
 async function mockOllama(t, { quality = 'valid', answer = ACK, runtime = {}, gate } = {}) {
   const p = await import('../dist/gateway/local-real.js');
   const { UpstreamPolicy } = await import('../dist/sources/upstream-policy.js');
-  const requests = [];
+  const requests = [], probes = [];
   const frame = value => 'event: ' + value.type + '\ndata: ' + JSON.stringify(value) + '\n\n';
   const server = createServer(async (req, res) => {
     const parts = []; for await (const part of req) parts.push(part);
@@ -51,6 +55,7 @@ async function mockOllama(t, { quality = 'valid', answer = ACK, runtime = {}, ga
     if (String(url).startsWith('http://127.0.0.1:11434/api/')) {
       assert.equal(options.method ?? 'GET', 'GET');
       const route = String(url).split('/').at(-1);
+      probes.push(route);
       const values = { version: { version: p.localRealVersion },
         tags: { models: [{ name: p.localRealModels.upstream, digest: p.localRealDigest, details: { quantization_level: 'Q4_K_M' } }] },
         ps: { models: [] }, ...runtime };
@@ -59,7 +64,7 @@ async function mockOllama(t, { quality = 'valid', answer = ACK, runtime = {}, ga
     assert.equal(new URL(url).hostname, '127.0.0.1');
     return originalFetch(url, options);
   });
-  return { p, requests };
+  return { p, requests, probes };
 }
 
 async function planFixture(stage = 'B2') {
@@ -108,6 +113,15 @@ test('B.4 local authorization requires exact interactive confirmation and cannot
   assert.ok(displayed.includes(JSON.stringify(canonical(bundle.plan), null, 2)));
   assert.ok(displayed.includes(local.hash(bundle.plan)));
   assert.ok(displayed.includes(bundle.plan.implementationSha256));
+  assert.ok(receipt);
+  await assert.rejects(local.verifyBundle({ ...bundle, ownerSignature: 'not-an-approval' }, 'B2'), /PLAN_DOCUMENT/);
+  await assert.rejects(local.verifyBundle(bundle, 'B3'), /PLAN_BINDING/);
+  await assert.rejects(local.verifyBundle(bundle, 'B2', Date.parse(bundle.plan.validUntil)), /EXPIRED/);
+});
+
+test('B.4 confirmed approval is consumed only once by the private ledger', linuxLedger, async t => {
+  const { bundle } = await planFixture();
+  const { receipt } = await confirmation(bundle.plan);
   const root = await mkdtemp(join(require('node:os').tmpdir(), 'b4-confirm-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const signal = new AbortController().signal;
@@ -115,9 +129,6 @@ test('B.4 local authorization requires exact interactive confirmation and cannot
   await assert.rejects(local.consumeConfirmed(root, bundle.plan, 'B2', receipt, signal), /CONFIRMATION_REQUIRED/);
   const again = await confirmation(bundle.plan);
   await assert.rejects(local.consumeConfirmed(root, bundle.plan, 'B2', again.receipt, signal), /CONSUMED/);
-  await assert.rejects(local.verifyBundle({ ...bundle, ownerSignature: 'not-an-approval' }, 'B2'), /PLAN_DOCUMENT/);
-  await assert.rejects(local.verifyBundle(bundle, 'B3'), /PLAN_BINDING/);
-  await assert.rejects(local.verifyBundle(bundle, 'B2', Date.parse(bundle.plan.validUntil)), /EXPIRED/);
 });
 
 test('B.4 plan binds mode, endpoint, runtime, model/digest, alias, payload, expiry and resources', async () => {
@@ -133,7 +144,7 @@ test('B.4 plan binds mode, endpoint, runtime, model/digest, alias, payload, expi
   }
 });
 
-test('B.4 Linux private files and existing single-use ledger reject replay, links and insecure permissions', async t => {
+test('B.4 Linux private files and existing single-use ledger reject replay, links and insecure permissions', linuxLedger, async t => {
   const parent = require('node:os').tmpdir();
   const root = await mkdtemp(join(parent, 'b4-private-')); t.after(() => rm(root, { recursive: true, force: true }));
   const plan = await local.createPlan('B2');
@@ -154,7 +165,7 @@ test('B.4 Linux private files and existing single-use ledger reject replay, link
 
 test('B.4 existing launchers fail closed without operator approval; remote execute remains disabled', () => {
   for (const runner of ['upstream-direct', 'upstream-gateway']) {
-    for (const [command, expected] of [['local-real-execute', /LOCAL_REAL_INTERACTIVE_TERMINAL_REQUIRED/],
+    for (const [command, expected] of [['local-real-execute', terminalDenial],
       ['execute', /EXTERNAL_EXECUTION_DISABLED/]]) {
       const result = spawnSync(process.execPath, [join(__dirname, runner, 'runner.cjs'), command],
         { env: {}, encoding: 'utf8', timeout: 5000 });
@@ -163,7 +174,7 @@ test('B.4 existing launchers fail closed without operator approval; remote execu
   }
 });
 
-test('B.4 B.2 LOCAL_REAL path uses corrected JSON/SSE, two handoffs and normalized response Usage (mock transport)', async t => {
+test('B.4 B.2 LOCAL_REAL path uses corrected JSON/SSE, two handoffs and normalized response Usage (mock transport)', linuxRuntime, async t => {
   const { requests } = await mockOllama(t);
   const report = await local.runDirectLocal(await local.createPlan('B2'), new AbortController().signal);
   assert.equal(report.verdict, 'PASS'); assert.equal(report.mode, 'LOCAL_REAL'); assert.equal(report.synthetic, false);
@@ -176,17 +187,15 @@ test('B.4 B.2 LOCAL_REAL path uses corrected JSON/SSE, two handoffs and normaliz
 });
 
 for (const quality of ['missing', 'invalid', 'redirect']) {
-  test('B.4 B.2 stops after one ' + quality + ' response without retry or SSE', async t => {
+  test('B.4 B.2 stops after one ' + quality + ' response without retry or SSE', linuxRuntime, async t => {
     const { requests } = await mockOllama(t, { quality });
     const report = await local.runDirectLocal(await local.createPlan('B2'), new AbortController().signal);
     assert.equal(report.verdict, 'FAIL'); assert.equal(requests.length, 1); assert.equal(report.attempts.length, 1);
   });
 }
 
-test('B.4 runtime/model probes and adapter payload binding reject drift before POST', async t => {
-  const { p, requests } = await mockOllama(t, { runtime: { version: { version: 'wrong' } } });
-  const report = await local.runDirectLocal(await local.createPlan('B2'), new AbortController().signal);
-  assert.equal(report.verdict, 'FAIL'); assert.equal(requests.length, 0);
+test('B.4 adapter endpoint, profile and payload binding reject drift before POST', async t => {
+  const { p, requests, probes } = await mockOllama(t);
   const { SourceCredentials } = await import('../dist/sources/credentials.js');
   const credentials = new SourceCredentials({ SOURCE_ENCRYPTION_KEYS: JSON.stringify({ b4: '11'.repeat(32) }),
     SOURCE_ENCRYPTION_VERSION: 'b4', SOURCE_FINGERPRINT_KEY: '22'.repeat(32) });
@@ -196,9 +205,16 @@ test('B.4 runtime/model probes and adapter payload binding reject drift before P
   await assert.rejects(adapter.request({ base_url: p.localRealEndpoint }, 'unused', new AbortController().signal,
     { ...p.localRealBody(false, true), max_output_tokens: 33 }, Date.now() + 10000), /PAYLOAD/);
   assert.equal(requests.length, 0);
+  assert.equal(probes.length, 0);
+  if (!linux) {
+    await assert.rejects(adapter.request({ base_url: p.localRealEndpoint }, 'unused', new AbortController().signal,
+      p.localRealBody(false, true), Date.now() + 10000), /^Error: LOCAL_REAL_LINUX_REQUIRED$/);
+    assert.equal(probes.length, 0);
+    assert.equal(requests.length, 0);
+  }
 });
 
-test('B.4 B.3 NestJS JSON/SSE map alias and preserve Usage after Gateway/PostgreSQL restart (mock transport)', async t => {
+test('B.4 B.3 NestJS JSON/SSE map alias and preserve Usage after Gateway/PostgreSQL restart (mock transport)', linuxRuntime, async t => {
   const { requests } = await mockOllama(t);
   const report = await runLocalReal(await local.createPlan('B3'), new AbortController().signal);
   assert.equal(report.verdict, 'PASS'); assert.equal(report.mode, 'LOCAL_REAL'); assert.equal(report.synthetic, false);
@@ -211,7 +227,7 @@ test('B.4 B.3 NestJS JSON/SSE map alias and preserve Usage after Gateway/Postgre
   assert.ok(report.attempts[1].delivery.terminalMs >= report.attempts[1].delivery.firstTextMs);
 });
 
-test('B.4 B.3 identity isolation, payload validation, concurrent single slot and disposable SQL bindings', async t => {
+test('B.4 B.3 identity isolation, payload validation, concurrent single slot and disposable SQL bindings', linuxRuntime, async t => {
   const { requests } = await mockOllama(t); const h = await gateway(t);
   const outsider = await h.addIdentity();
   for (const rawKey of ['', 'invalid']) assert.equal((await h.request('/v1/models', { rawKey })).status, 401);
@@ -248,7 +264,7 @@ test('B.4 B.3 identity isolation, payload validation, concurrent single slot and
 });
 
 for (const quality of ['missing', 'invalid']) {
-  test('B.4 B.3 persists ' + quality + ' Usage as NULL and blocks SSE', async t => {
+  test('B.4 B.3 persists ' + quality + ' Usage as NULL and blocks SSE', linuxRuntime, async t => {
     const { requests } = await mockOllama(t, { quality }); const h = await gateway(t);
     const response = await h.request('/v1/responses', { body: h.workloads[0] }); await response.text();
     const entry = await waitUsage(h, response.headers.get('x-request-id'));
@@ -257,7 +273,7 @@ for (const quality of ['missing', 'invalid']) {
   });
 }
 
-test('B.4 completed with empty answer cannot unlock the SSE slot', async t => {
+test('B.4 completed with empty answer cannot unlock the SSE slot', linuxRuntime, async t => {
   const { requests } = await mockOllama(t, { answer: '' }); const h = await gateway(t);
   const response = await h.request('/v1/responses', { body: h.workloads[0] }); assert.equal(response.status, 502); await response.text();
   assert.equal((await waitUsage(h, response.headers.get('x-request-id'))).status, 'failed');
@@ -269,6 +285,7 @@ for (const target of ['admit', 'claim']) {
     const { requests } = await mockOllama(t); let lost = false;
     const h = await gateway(t, { wrapPool: interceptCommits(target, () => { if (!lost) { lost = true; throw new Error('Lost ACK'); } }) });
     assert.equal((await h.request('/v1/responses', { body: h.workloads[0] })).status, 503);
+    assert.equal(lost, true);
     await h.closeGateway(); await h.db.restart(); await h.start();
     assert.equal((await h.request('/v1/responses', { body: h.workloads[0] })).status, 403);
     const { rows: [row] } = await h.db.pool.query('SELECT dispatch_id,finalized_at FROM gateway_smoke.executions');
@@ -304,14 +321,14 @@ test('B.4 local adapter is unreachable from the ordinary application dependency 
   assert.equal(h.requests.length, 0);
 });
 
-test('B.4 B.2 cancellation after mock handoff sends one POST and cannot start SSE', async t => {
+test('B.4 B.2 cancellation after mock handoff sends one POST and cannot start SSE', linuxRuntime, async t => {
   const { requests } = await mockOllama(t, { quality: 'timeout' });
   const report = await local.runDirectLocal(await local.createPlan('B2'), AbortSignal.timeout(150));
   assert.equal(report.verdict, 'FAIL'); assert.equal(report.attempts.length, 1); assert.equal(requests.length, 1);
   assert.equal(report.attempts[0].usage.state, 'incomplete');
 });
 
-test('B.4 truncated mock SSE keeps incomplete Usage and fails the local run', async t => {
+test('B.4 truncated mock SSE keeps incomplete Usage and fails the local run', linuxRuntime, async t => {
   const { requests } = await mockOllama(t, { quality: 'incomplete' });
   const report = await local.runDirectLocal(await local.createPlan('B2'), new AbortController().signal);
   assert.equal(report.verdict, 'FAIL'); assert.equal(requests.length, 2);
@@ -319,19 +336,21 @@ test('B.4 truncated mock SSE keeps incomplete Usage and fails the local run', as
   assert.equal(report.attempts[1].delivery.classification, 'INVALID_OR_INCOMPLETE');
 });
 
-test('B.4 model digest and loaded context drift are detected by GET probes before handoff', async t => {
+test('B.4 runtime version, model digest and loaded context drift are detected by GET probes before handoff', linuxRuntime, async t => {
   const p = await import('../dist/gateway/local-real.js');
   for (const runtime of [
+    { version: { version: 'wrong' } },
     { tags: { models: [{ name: p.localRealModels.upstream, digest: '0'.repeat(64), details: { quantization_level: 'Q4_K_M' } }] } },
     { ps: { models: [{ name: p.localRealModels.upstream, digest: p.localRealDigest, context_length: 4096, size_vram: 0 }] } },
   ]) await t.test('rejects ' + Object.keys(runtime)[0], async child => {
     const { requests } = await mockOllama(child, { runtime });
+    await assert.rejects(p.inspectLocalRuntime(new AbortController().signal), /LOCAL_REAL_RUNTIME_IDENTITY_MISMATCH/);
     const report = await local.runDirectLocal(await local.createPlan('B2'), new AbortController().signal);
     assert.equal(report.verdict, 'FAIL'); assert.equal(requests.length, 0);
   });
 });
 
-test('B.4 failed Gateway workload returns sanitized durable metadata without SSE or automatic retry', async t => {
+test('B.4 failed Gateway workload returns sanitized durable metadata without SSE or automatic retry', linuxRuntime, async t => {
   const { requests } = await mockOllama(t, { answer: '' });
   const report = await runLocalReal(await local.createPlan('B3'), new AbortController().signal);
   assert.equal(report.verdict, 'FAIL'); assert.equal(requests.length, 1);
@@ -339,7 +358,7 @@ test('B.4 failed Gateway workload returns sanitized durable metadata without SSE
   assert.equal(report.executionSnapshot[0].total_tokens, null); assert.equal(report.readbackAfterRestart, false);
 });
 
-test('B.4 LOCAL_REAL SSE adapter delivers text while mock terminal is still gated', async t => {
+test('B.4 LOCAL_REAL SSE adapter delivers text while mock terminal is still gated', linuxRuntime, async t => {
   const gate = Promise.withResolvers(); const { requests } = await mockOllama(t, { gate }); const h = await gateway(t);
   const json = await h.request('/v1/responses', { body: h.workloads[0] }); await json.text();
   await waitUsage(h, json.headers.get('x-request-id'));
@@ -358,7 +377,7 @@ test('B.4 LOCAL_REAL SSE adapter delivers text while mock terminal is still gate
 });
 
 
-test('B.4 B.2 response reading is aborted at approval expiry, not only at the per-request timeout', { timeout: 5000 }, async t => {
+test('B.4 B.2 response reading is aborted at approval expiry, not only at the per-request timeout', { ...linuxRuntime, timeout: 5000 }, async t => {
   const { requests } = await mockOllama(t, { quality: 'timeout' });
   const plan = await local.createPlan('B2');
   // Simulates a verified plan whose remaining lifetime shortened during preflight.
@@ -566,7 +585,7 @@ test('B.4 CLI rejects environment approval, redirected input and --yes without o
       const result = spawnSync(process.execPath, [join(__dirname, runner, 'runner.cjs'), 'local-real-execute', ...args],
         { env: { SHOP_TNS_LOCAL_REAL: 'OPERATOR_APPROVED', CI: 'true' }, input: 'yes\n', encoding: 'utf8', timeout: 5000 });
       assert.equal(result.status, 1);
-      assert.match(result.stderr, args.length ? /LOCAL_REAL_NO_ARGUMENTS/ : /LOCAL_REAL_INTERACTIVE_TERMINAL_REQUIRED/);
+      assert.match(result.stderr, args.length ? /^LOCAL_REAL_NO_ARGUMENTS\s*$/ : terminalDenial);
     }
   }
 });

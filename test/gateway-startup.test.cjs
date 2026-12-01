@@ -14,6 +14,7 @@ const startup=`
   const app=await createApp();
   try {
     await app.listen(0,'127.0.0.1');
+    console.log('LISTENING');
     const response=await fetch((await app.getUrl())+'/health');
     console.log(response.ok ? 'READY' : 'HEALTH FAILED');
     await app.close();
@@ -41,7 +42,7 @@ test('real NestJS startup enforces Gateway ACLs with or without the Admin pool',
       assert.equal(error.code,1);
       assert.match(error.stderr,message);
       assert.doesNotMatch(error.stderr,/postgresql:\/\/|SQLSTATE|password=/);
-      assert.doesNotMatch(error.stdout,/READY/);
+      assert.doesNotMatch(error.stdout,/LISTENING|READY/);
       return true;
     });
   }
@@ -211,7 +212,7 @@ test('real NestJS startup enforces Gateway ACLs with or without the Admin pool',
     await t.test('016 checkpoint and checksum are required by Nest startup and both grants scripts',async()=>{
       const version='016_legacy_identity_review_safety.sql';
       const checksum=(await db.pool.query('SELECT checksum FROM schema_migrations WHERE version=$1',[version])).rows[0].checksum;
-      const adminEnv={ADMIN_DATABASE_URL:adminUrl.href};
+      const adminEnv={ADMIN_DATABASE_URL:adminUrl.href,GATEWAY_EXECUTION_MODE:'internal',HOST:'127.0.0.1'};
       const scripts=await Promise.all(['least-privilege.sql','source-admin-privileges.sql'].map(name=>readFile('deploy/'+name,'utf8')));
       try {
         await db.pool.query("UPDATE schema_migrations SET version='fixture-016-withheld' WHERE version=$1",[version]);
@@ -220,13 +221,13 @@ test('real NestJS startup enforces Gateway ACLs with or without the Admin pool',
         const restricted=new Pool({connectionString:adminUrl.href});
         try {
           const { validateAdminPrivileges }=await import('../dist/admin/privileges.js');
-          await assert.rejects(validateAdminPrivileges(restricted),/016/);
+          await assert.rejects(validateAdminPrivileges(restricted),{message:'Application privilege validation requires migrations 011 through 027'});
         } finally { await restricted.end(); }
         await db.pool.query("UPDATE schema_migrations SET version=$1,checksum='fixture-stale' WHERE version='fixture-016-withheld'",[version]);
         await denied(adminEnv);
         for (const script of scripts) {
           const client=await db.pool.connect();
-          try {await assert.rejects(client.query(script),/016/);}
+          try {await assert.rejects(client.query(script),{code:'P0001',message:'Matching Legacy Identity Review migration 016 required'});}
           finally {await client.query('ROLLBACK');client.release();}
         }
       } finally {

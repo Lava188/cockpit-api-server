@@ -2,6 +2,8 @@
 
 Checkpoint `d911003feef1d35d65a60688adef390a053d459f` · 30 November 2026, Asia/Saigon. [Local acceptance and Phase 2 scope](task-1.5.7-backend-local-acceptance.md) · [Ordinary Admin API](admin-api-contract.md)
 
+**Task 1.7 update:** Gate 3 now has Owner-observed evidence for the internal Ordinary Gateway and Native Codex workflow on local staging (migrations 001–027). This is scoped to the tested model alias and authorized internal use. The [Task 1.7 acceptance record](task-1.7-operational-acceptance.md) distinguishes live and automated results. Gateway execution remains off by default; real customers and payments (Gate 4) and public production (Gate 5) remain blocked. The table below records the historical Task 1.5.7 decisions.
+
 | Gate | Decision at Task 1.5.7 | Required evidence to pass or retain the gate |
 | --- | --- | --- |
 | 1. Start Phase 2 Admin Dashboard development | **READY** | Build the shell, Admin session and supported screens against the ordinary contract. Use read-only screens for recorded commerce and distinguish fixture records, empty results and maintenance. No real inference dependency. |

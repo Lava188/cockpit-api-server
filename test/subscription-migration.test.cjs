@@ -3,6 +3,7 @@ const {test}=require('node:test');
 const {createHash,randomUUID}=require('node:crypto');
 const {readFile,readdir}=require('node:fs/promises');
 const {database,provision}=require('./helpers.cjs');
+const {migrateThrough,assertCurrentMigrationHistory}=require('./migration-checkpoint.cjs');
 
 test('011 preserves populated 010 commercial and financial history with no automatic conversion',async()=>{
   Object.assign(process.env,{
@@ -86,7 +87,7 @@ test('011 preserves populated 010 commercial and financial history with no autom
   } finally { await db.close(); }
 });
 
-test('012 upgrades populated 011 without changing purchased history or migration records',async()=>{
+test('012 upgrades populated 011 without changing purchased history or migration records',async t=>{
   const db=await database({migrateSchema:false});
   const {pool}=db;
   const sql=(query,args)=>pool.query(query,args);
@@ -124,13 +125,22 @@ test('012 upgrades populated 011 without changing purchased history or migration
     const originalMigrations=(await sql('SELECT * FROM schema_migrations ORDER BY version')).rows;
 
     const {migrate}=await import('../dist/database/migrate.js');
+    await migrateThrough(t,pool,12);
+    const at012=(await sql('SELECT * FROM schema_migrations ORDER BY version')).rows;
+    assert.equal(at012.length,12);
+    assert.deepEqual(at012.slice(0,11),originalMigrations);
+    const latest='012_subscription_commercial_eligibility.sql';
+    assert.equal(at012[11].version,latest);
+    assert.equal(at012[11].checksum,createHash('sha256').update(await readFile('migrations/'+latest)).digest('hex'));
+    await migrateThrough(t,pool,12);
+    assert.deepEqual((await sql('SELECT * FROM schema_migrations ORDER BY version')).rows,at012);
+    assert.equal(await grant('before-012'),purchased);
+    await assert.rejects(grant('after-012-disabled'),{code:'23514'});
+    assert.deepEqual(await snapshot(),history);
+
     await migrate(pool);
     const after=(await sql('SELECT * FROM schema_migrations ORDER BY version')).rows;
-    assert.equal(after.length,24); // Additive migrations preserve the original 012 history assertions.
-    assert.deepEqual(after.slice(0,11),originalMigrations);
-    const latest='012_subscription_commercial_eligibility.sql';
-    assert.equal(after[11].version,latest);
-    assert.equal(after[11].checksum,createHash('sha256').update(await readFile('migrations/'+latest)).digest('hex'));
+    assertCurrentMigrationHistory(after,at012);
     await migrate(pool);
     assert.deepEqual((await sql('SELECT * FROM schema_migrations ORDER BY version')).rows,after);
     assert.equal(await grant('before-012'),purchased);

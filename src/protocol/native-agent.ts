@@ -58,7 +58,7 @@ function validateTool(tool: unknown, path: string, nested = false): void {
   };
   if (!object(tool)) return reject('', 'expected a tool object');
   if (!type || (nested && type !== 'function')) return reject('type', 'unsupported tool type for this session');
-  if (!toolIdentifier(tool.name)) reject('name', 'expected 1–64 letters, digits, underscores or hyphens');
+  if (!toolIdentifier(tool.name)) reject('name', 'expected 1ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“64 letters, digits, underscores or hyphens');
   if (!optionalString(tool.description)) reject('description', 'expected a string');
   if (type === 'namespace') {
     if (!only(tool, ['type', 'name', 'description', 'tools'])) reject('', 'unsupported namespace field');
@@ -72,13 +72,13 @@ function validateTool(tool: unknown, path: string, nested = false): void {
   if (!object(tool.parameters) || (tool.parameters.type !== undefined && tool.parameters.type !== 'object') ||
       !validSchema(tool.parameters)) reject('parameters', 'expected a structurally valid JSON Schema for an object');
 }
-function validInput(item: unknown) {
+function validInput(item: unknown, operational: boolean) {
   if (!object(item) || !optionalString(item.id) || !optionalString(item.status)) return false;
-  switch (item.type) {
+  switch (operational && item.type===undefined ? 'message' : item.type) {
     case 'message':
       return only(item, ['type', 'id', 'status', 'role', 'content', 'phase']) &&
         ['user', 'developer', 'system', 'assistant'].includes(item.role as string) && optionalString(item.phase) &&
-        textParts(item.content, ['input_text', 'output_text']);
+        (operational && typeof item.content==='string' || textParts(item.content, ['input_text', 'output_text']));
     case 'function_call':
       return only(item, ['type', 'id', 'status', 'call_id', 'name', 'namespace', 'arguments', 'encrypted_content']) &&
         callIdentifier(item.call_id) && toolIdentifier(item.name) && optionalToolIdentifier(item.namespace) &&
@@ -104,29 +104,32 @@ export class NativeAgentLimitError extends Error {
   constructor(readonly status: 400 | 403 | 413, message: string, readonly param?: string) { super(message); }
 }
 
-export function nativeAgentBody(value: Record<string, unknown>, model: string) {
-  const limits = nativeAgentLimits;
+function validateResponses(value: Record<string, unknown>, model: string, operational: boolean) {
   if (!boundedJson(value)) throw new NativeAgentCompatibilityError('Native Agent JSON exceeds supported depth or numeric range');
-  if (Object.hasOwn(value, 'previous_response_id') || Object.hasOwn(value, 'conversation') || value.store !== false) {
+  if (Object.hasOwn(value, 'previous_response_id') || Object.hasOwn(value, 'conversation') || (value.store !== false && !(operational && value.store === undefined))) {
     throw new NativeAgentCompatibilityError('Native Agent requires client-managed history and store=false');
   }
   if (!only(value, ['model', 'input', 'instructions', 'tools', 'tool_choice', 'parallel_tool_calls', 'reasoning',
     'text', 'include', 'stream', 'store', 'prompt_cache_key', 'client_metadata', 'max_output_tokens'])) {
     throw new NativeAgentCompatibilityError('Unsupported Native Agent Responses field');
   }
-  const cap = value.max_output_tokens === undefined ? limits.outputCap : value.max_output_tokens;
-  if (!Number.isSafeInteger(cap) || Number(cap) < 1 || Number(cap) > limits.outputCap) {
+  const cap = value.max_output_tokens === undefined && !operational ? nativeAgentLimits.outputCap : value.max_output_tokens;
+  if ((operational && Object.hasOwn(value,'max_output_tokens') || cap !== undefined) &&
+      (!Number.isSafeInteger(cap) || Number(cap) < 1 || (!operational && Number(cap) > nativeAgentLimits.outputCap))) {
+    if (operational) throw new NativeAgentCompatibilityError('max_output_tokens must be a positive integer','max_output_tokens');
     throw new NativeAgentLimitError(400, 'max_output_tokens must be an integer from 1 to 4096', 'max_output_tokens');
   }
-  if (!Array.isArray(value.input) || !value.input.length) {
-    throw new NativeAgentCompatibilityError('Expected nonempty Native Agent history', 'input');
+  if (!(operational && typeof value.input === 'string')) {
+    if (!Array.isArray(value.input) || !value.input.length) {
+      throw new NativeAgentCompatibilityError('Expected nonempty Responses input', 'input');
+    }
+    const invalidItem = value.input.findIndex(item => !validInput(item,operational));
+    if (invalidItem !== -1) {
+      const param = 'input[' + invalidItem + ']';
+      throw new NativeAgentCompatibilityError(param + ': unsupported history item structure', param);
+    }
   }
-  const invalidItem = value.input.findIndex(item => !validInput(item));
-  if (invalidItem !== -1) {
-    const param = 'input[' + invalidItem + ']';
-    throw new NativeAgentCompatibilityError(param + ': unsupported history item structure', param);
-  }
-  if (value.model !== model || value.stream !== true ||
+  if (value.model !== model || (operational ? value.stream !== undefined && typeof value.stream !== 'boolean' : value.stream !== true) ||
     !optionalString(value.instructions) || !optionalString(value.prompt_cache_key) ||
     (value.tool_choice !== undefined && value.tool_choice !== 'auto') ||
     (value.parallel_tool_calls !== undefined && typeof value.parallel_tool_calls !== 'boolean')) {
@@ -142,7 +145,8 @@ export function nativeAgentBody(value: Record<string, unknown>, model: string) {
   }
   const format = (value.text as Record<string, unknown> | undefined)?.format;
   if (format !== undefined && (!object(format) || format.type !== 'text' || !only(format, ['type']))) {
-    throw new NativeAgentCompatibilityError('Native Agent session supports plain text output format', 'text.format');
+    throw new NativeAgentCompatibilityError(operational ? 'Only plain text output is supported' :
+      'Native Agent session supports plain text output format', 'text.format');
   }
   if ((value.reasoning !== undefined && (!object(value.reasoning) || !only(value.reasoning, ['effort', 'summary']) ||
     !optionalString(value.reasoning.effort) || !optionalString(value.reasoning.summary))) ||
@@ -153,6 +157,18 @@ export function nativeAgentBody(value: Record<string, unknown>, model: string) {
       Object.values(value.client_metadata).some(entry => typeof entry !== 'string' || entry.length > 8192)))) {
     throw new NativeAgentCompatibilityError('Unsupported Native Agent reasoning or client metadata');
   }
-  return { ...value, stream: true as const, max_output_tokens: Number(cap) };
+  return cap;
 }
 
+export function nativeAgentBody(value: Record<string, unknown>, model: string) {
+  const cap=validateResponses(value,model,false);
+  return { ...value, stream:true as const, max_output_tokens:Number(cap) };
+}
+
+export function operationalResponsesBody(value: Record<string, unknown>) {
+  if (typeof value.model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(value.model)) {
+    throw new NativeAgentCompatibilityError('Invalid model identifier','model');
+  }
+  validateResponses(value,value.model,true);
+  return {...value,store:false};
+}

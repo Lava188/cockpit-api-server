@@ -8,6 +8,7 @@ const {execFile}=require('node:child_process');
 const {promisify}=require('node:util');
 const {Pool}=require('pg');
 const {database,provision}=require('./helpers.cjs');
+const {migrateThrough,assertCurrentMigrationHistory}=require('./migration-checkpoint.cjs');
 const run=promisify(execFile);
 
 const finance={
@@ -134,12 +135,17 @@ test('populated 013 to 014 to 015 preserves all business rows and stored migrati
   await sql(bytes15.toString());
   await sql('INSERT INTO schema_migrations(version,checksum) VALUES($1,$2)',[migration15,createHash('sha256').update(bytes15).digest('hex')]);
   const {migrate}=await import('../dist/database/migrate.js');
+  await migrateThrough(t,pool,24);
+  const at024=await snapshotAll();
+  for(const table of tables.filter(t=>t!=='schema_migrations'))assert.deepEqual(at024[table],at014[table],table);
+  assert.equal(at024.schema_migrations.length,24);
+  assert.deepEqual(at024.schema_migrations.filter(r=>!/^(01[5-9]|02[0-4])_/.test(r.row.version)),at014.schema_migrations);
+  await migrateThrough(t,pool,24);
+  assert.deepEqual(await snapshotAll(),at024);
   await migrate(pool);
   const after=await snapshotAll();
-  for(const table of tables.filter(t=>t!=='schema_migrations'))assert.deepEqual(after[table],at014[table],table);
-  const migrations=(await sql('SELECT * FROM schema_migrations ORDER BY version')).rows;
-  assert.equal(migrations.length,24);
-  assert.deepEqual(after.schema_migrations.filter(r=>!/^(01[5-9]|02[0-4])_/.test(r.row.version)),at014.schema_migrations);
+  assertCurrentMigrationHistory(after.schema_migrations.map(entry=>entry.row),at024.schema_migrations.map(entry=>entry.row));
+  for(const table of tables.filter(t=>t!=='schema_migrations'))assert.deepEqual(after[table],at024[table],table);
   assert.equal(Number((await sql('SELECT count(*) FROM source_readiness WHERE legacy AND current_profile_id IS NULL')).rows[0].count),before.sources.length);
   for(const table of ['source_upstream_accounts','source_allowance_units','source_identity_bindings','source_capability_profiles',
     'source_profile_evidence','source_profile_reviews','source_provider_policies','source_adapter_policies'])

@@ -1,13 +1,160 @@
-import { Controller, Get, Injectable, Param, Query, UseGuards } from '@nestjs/common';
+import { Body, ConflictException, Controller, Get, Injectable, Param, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { ApiKeysRepository } from '../api-keys/api-keys.module.js';
+import { internalGatewayAllowed } from '../config.js';
 import { UpstreamPolicy } from '../sources/upstream-policy.js';
-import { AdminGuard, AdminTransportGuard } from './auth.js';
+import { AdminGuard, AdminTransportGuard, type AdminRequest } from './auth.js';
 import { AdminDatabase } from './database.js';
-import { businessError } from './mutation.js';
+import { auditedMutation, businessError } from './mutation.js';
 import * as v from './validation.js';
 
 @Injectable()
 export class CommerceReads {
-  constructor(private readonly db: AdminDatabase, private readonly policy: UpstreamPolicy) {}
+  constructor(private readonly db: AdminDatabase, private readonly policy: UpstreamPolicy,
+    private readonly keys: ApiKeysRepository, private readonly config: ConfigService) {}
+
+  private commercialEndpoints() {
+    return this.policy.approvedPublicHttps();
+  }
+
+  private commercialReady() {
+    if (this.config.get('GATEWAY_EXECUTION_MODE')!=='commercial') return false;
+    return this.commercialEndpoints().length>0;
+  }
+
+  private requireCommercialReady() {
+    if (!this.commercialReady()) throw new ServiceUnavailableException();
+  }
+
+  reserve(actor: string, input:unknown) {
+    this.requireCommercialReady();
+    const body=v.object(input,['customerId','planVersionId','operationReference']);
+    const customer=v.uuid(body.customerId);
+    const endpoints=this.commercialEndpoints();
+    return auditedMutation(this.db,actor,'commerce.order.reserve','order',async c=>{
+      const result=(await c.query('SELECT public.commerce_checkout_operational($1,$2,$3,$4) AS result',
+        [customer,v.uuid(body.planVersionId),v.text(body.operationReference,128),endpoints])).rows[0].result;
+      if (!result.orderId) throw new ConflictException(result.outcome);
+      return {id:result.orderId,result,replayed:result.outcome==='REPLAY',metadata:{customerId:customer}};
+    });
+  }
+
+  paymentAttempt(actor: string, order: string, input:unknown) {
+    this.requireCommercialReady();
+    const body=v.object(input,['customerId','claimGeneration','attemptId']);
+    const customer=v.uuid(body.customerId),generation=v.uuid(body.claimGeneration),attempt=v.uuid(body.attemptId);
+    v.uuid(order);
+    return auditedMutation(this.db,actor,'commerce.payment.attempt','order',async c=>{
+      const {rows}=await c.query('SELECT public.commerce_expose_operational($1,$2,$3,$4,$5) AS authorized',
+        [customer,order,generation,attempt,this.commercialEndpoints()]);
+      if (!rows[0].authorized) throw new ConflictException('Payment authorization unavailable');
+      return {id:order,result:{orderId:order,claimGeneration:generation,attemptId:attempt},metadata:{customerId:customer,attemptId:attempt}};
+    });
+  }
+
+  async verifyPayment(actor: string, order: string, input:unknown) {
+    const body=v.object(input,['customerId','claimGeneration','attemptId','provider','merchantRealm','transactionId',
+      'eventId','amount','currency','succeededAt','evidenceDigest']);
+    const amount=v.text(body.amount,19);
+    if (!/^(0|[1-9][0-9]{0,18})$/.test(amount) || BigInt(amount)>9223372036854775807n) return v.invalid();
+    const args=[v.uuid(body.customerId),v.uuid(order),v.uuid(body.claimGeneration),v.uuid(body.attemptId),
+      v.text(body.provider,64),v.text(body.merchantRealm,64),v.text(body.transactionId,128),v.text(body.eventId,128),
+      amount,v.text(body.currency,3),v.date(body.succeededAt),v.text(body.evidenceDigest,64),actor];
+    const payment=await auditedMutation(this.db,actor,'commerce.payment.verify','payment',async c=>{
+      const result=(await c.query('SELECT public.commerce_verify_payment_operational($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) AS result',
+        args)).rows[0].result;
+      return {id:result.paymentId,result,replayed:result.replayed===true,metadata:{orderId:order,exception:result.exception}};
+    });
+    if (!payment.automaticFulfillment) return payment;
+    if (!this.commercialReady()) return {...payment,fulfillment:{outcome:'OUTSTANDING'}};
+    // Payment is already durable, including when fulfillment fails or its
+    // acknowledgement is lost. A subsequent Owner retry uses the same fact.
+    const fulfillment=await this.fulfill(actor,payment.paymentId,{}).catch(()=>(
+      {outcome:'OUTSTANDING',reason:'FULFILLMENT_OUTCOME_UNCONFIRMED'}
+    ));
+    return {...payment,fulfillment};
+  }
+
+  fulfill(actor: string, payment: string, input:unknown) {
+    this.requireCommercialReady();
+    v.object(input ?? {},[]);
+    v.uuid(payment);
+    const key=this.keys.generate();
+    return auditedMutation(this.db,actor,'commerce.payment.fulfill','payment',async c=>{
+      const result=(await c.query('SELECT public.commerce_fulfill_operational($1,$2,$3,$4) AS result',
+        [payment,key.id,key.hash,this.commercialEndpoints()])).rows[0].result;
+      return {id:payment,result:result.created ? {...result,apiKey:key.raw} : result,
+        replayed:result.outcome==='FULFILLED' && !result.created,metadata:{outcome:result.outcome,entitlementId:result.entitlementId}};
+    });
+  }
+
+  grantInternal(actor: string, customer: string, input:unknown) {
+    if (!internalGatewayAllowed({host:this.config.get('HOST'),nodeEnv:this.config.get('NODE_ENV')}) ||
+      this.config.get('GATEWAY_EXECUTION_MODE')==='commercial') throw new ServiceUnavailableException();
+    const body=v.object(input,['planVersionId','sourceId','operationReference','reason','authorization']);
+    const reason=v.text(body.reason,300),source=v.uuid(body.sourceId),planVersion=v.uuid(body.planVersionId);
+    const authorization=body.authorization===undefined ? undefined : this.realAuthorization(body.authorization);
+    const key=this.keys.generate();
+    const endpoints=authorization ? this.commercialEndpoints() : this.policy.approvedMockLoopback();
+    const parameters=[v.uuid(customer),planVersion,source,v.text(body.operationReference,128),actor,key.id,key.hash,endpoints];
+    return auditedMutation(this.db,actor,'commerce.internal.grant','entitlement',async c=>{
+      const {rows}=authorization
+        ? await c.query('SELECT public.commerce_grant_internal_real($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result',[...parameters,authorization])
+        : await c.query('SELECT public.commerce_grant_internal($1,$2,$3,$4,$5,$6,$7,$8) AS result',parameters);
+      const result=rows[0].result;
+      return {id:result.entitlementId,result:result.created ? {...result,apiKey:key.raw} : result,
+        replayed:!result.created,metadata:{customerId:customer,sourceId:source,planVersionId:planVersion,reason,
+          internalScope:authorization ? 'REAL_HTTPS' : 'SYNTHETIC_LOOPBACK'}};
+    });
+  }
+
+  private realAuthorization(raw: unknown) {
+    const input=v.object(raw,['purpose','evidenceDigest','ownerAuthorization','baseUrl','credentialRevisionId','productModelId',
+      'upstreamModelId','expiresAt','maxPosts','requestBytes','maxOutputTokens']);
+    const baseUrl=v.text(input.baseUrl,2048);
+    if ((input.evidenceDigest===undefined)===(input.ownerAuthorization===undefined)) return v.invalid();
+    const evidenceDigest=input.evidenceDigest===undefined ? undefined : v.text(input.evidenceDigest,64);
+    const ownerAuthorization=input.ownerAuthorization===undefined ? undefined : this.ownerAuthorization(input.ownerAuthorization);
+    const upstreamModelId=v.text(input.upstreamModelId,200);
+    if (!this.commercialEndpoints().includes(baseUrl) || (evidenceDigest!==undefined && !/^[a-f0-9]{64}$/.test(evidenceDigest)) ||
+        !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(upstreamModelId)) return v.invalid();
+    return {
+      purpose:v.enumeration(input.purpose,['OWNER_INTEGRATION_ACCEPTANCE']),baseUrl,evidenceDigest,ownerAuthorization,upstreamModelId,
+      credentialRevisionId:v.uuid(input.credentialRevisionId),productModelId:v.uuid(input.productModelId),
+      expiresAt:v.date(input.expiresAt),
+      maxPosts:v.integer(input.maxPosts,0,1,32),requestBytes:v.integer(input.requestBytes,0,1024,1048576),
+      maxOutputTokens:v.integer(input.maxOutputTokens,0,1,8192),
+    };
+  }
+
+  private ownerAuthorization(raw: unknown) {
+    const input=v.object(raw,['basis','reference','permitsInternalGateway','capabilities','permitsModelDiscovery']);
+    const reference=v.text(input.reference,128);
+    const capabilities=input.capabilities;
+    if (input.permitsInternalGateway!==true || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(reference) ||
+        !Array.isArray(capabilities) || capabilities.length>32 || new Set(capabilities).size!==capabilities.length ||
+        !capabilities.includes('responses') || !capabilities.every(capability=>typeof capability==='string' && /^[a-z][a-z0-9_-]{0,63}$/.test(capability))) return v.invalid();
+    return {basis:v.enumeration(input.basis,['SUPPLIER_PERMISSION','APPLICABLE_TERMS','OWNER_CONTROLLED_UPSTREAM']),
+      reference,permitsInternalGateway:true,capabilities:[...capabilities].sort(),
+      permitsModelDiscovery:input.permitsModelDiscovery===undefined ? false : v.boolean(input.permitsModelDiscovery)};
+  }
+
+  reissue(actor: string,customer: string,entitlement: string,input: unknown) {
+    const body=v.object(input,['expectedGeneration','operationId']);
+    const mode=this.config.get('GATEWAY_EXECUTION_MODE');
+    const allowInternal=mode!=='commercial' &&
+      internalGatewayAllowed({host:this.config.get('HOST'),nodeEnv:this.config.get('NODE_ENV')});
+    const endpoints=[...this.commercialEndpoints(),...(allowInternal ? this.policy.approvedMockLoopback() : [])];
+    const key=this.keys.generate();
+    const parameters=[v.uuid(customer),v.uuid(entitlement),v.integer(body.expectedGeneration,0,1,2147483646),
+      v.uuid(body.operationId),key.id,key.hash,endpoints,allowInternal];
+    return auditedMutation(this.db,actor,'commerce.key.reissue','api_key',async c=>{
+      const {rows}=await c.query('SELECT public.commerce_reissue_key_operational($1,$2,$3,$4,$5,$6,$7,$8) AS result',parameters);
+      const result=rows[0].result;
+      return {id:result.keyId,result:result.created ? {...result,apiKey:key.raw} : result,
+        replayed:!result.created,metadata:{entitlementId:entitlement,generation:result.generation}};
+    });
+  }
 
   async inventory(id: string, query: unknown) {
     const plan=v.uuid(id);
@@ -60,6 +207,33 @@ export class CommerceReadController {
 
   @Get('plans/:planId/inventory')
   inventory(@Param('planId') id:string,@Query() query:unknown) { return this.commerce.inventory(id,query); }
+
+  @Post('orders')
+  reserve(@Req() request:AdminRequest,@Body() body:unknown) { return this.commerce.reserve(request.admin.id,body); }
+
+  @Post('orders/:orderId/payment-attempt')
+  authorize(@Req() request:AdminRequest,@Param('orderId') id:string,@Body() body:unknown) {
+    return this.commerce.paymentAttempt(request.admin.id,id,body);
+  }
+
+  @Post('orders/:orderId/verified-payments')
+  verify(@Req() request:AdminRequest,@Param('orderId') id:string,@Body() body:unknown) {
+    return this.commerce.verifyPayment(request.admin.id,id,body);
+  }
+
+  @Post('payments/:paymentId/fulfill')
+  fulfill(@Req() request:AdminRequest,@Param('paymentId') id:string,@Body() body:unknown) {
+    return this.commerce.fulfill(request.admin.id,id,body);
+  }
+
+  @Post('customers/:customerId/internal-subscription-grants')
+  grant(@Req() request:AdminRequest,@Param('customerId') id:string,@Body() body:unknown) {
+    return this.commerce.grantInternal(request.admin.id,id,body);
+  }
+
+  @Post('customers/:customerId/entitlements/:entitlementId/reissue-key')
+  reissue(@Req() request:AdminRequest,@Param('customerId') customer:string,@Param('entitlementId') entitlement:string,
+    @Body() body:unknown) { return this.commerce.reissue(request.admin.id,customer,entitlement,body); }
 
   @Get('orders')
   orders(@Query() query:unknown) { return this.commerce.orders(query); }

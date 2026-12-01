@@ -22,6 +22,8 @@ export interface UpstreamResponseMetadata {
   readonly declaredContentLength?: number | null;
 }
 
+export class UpstreamConnectionTimeout extends Error {}
+
 export class UpstreamPolicy {
   private readonly publicBases: string[];
   private readonly internal: InternalEndpoint[];
@@ -50,6 +52,16 @@ export class UpstreamPolicy {
       try { return [this.approve(baseUrl)]; }
       catch { return []; }
     }))];
+  }
+  approvedPublicHttps(): string[] {
+    return this.publicBases.filter(base=>{
+      if (this.internal.some(endpoint=>endpoint.baseUrl===base)) return false;
+      try { return this.approve(base)===base; } catch { return false; }
+    });
+  }
+  approvedMockLoopback(): string[] {
+    return this.internal.map(endpoint=>endpoint.baseUrl)
+      .filter(base=>/^http:\/\/127[.]0[.]0[.]1:\d{1,5}\/[A-Za-z0-9/_-]+$/.test(base));
   }
   normalize(raw: string): string {
     try {
@@ -85,59 +97,75 @@ export class UpstreamPolicy {
   }
   async request(base: string, credential: string, signal: AbortSignal, body: object, executionDeadline?: number,
     observe?: (metadata: UpstreamResponseMetadata) => void,
-    openaiScope?: Readonly<{project: string; organization: string}>, onFlushed?: () => void): Promise<Response> {
+    openaiScope?: Readonly<{project: string; organization: string}>, onFlushed?: () => void, connectTimeoutMs?: number): Promise<Response> {
     if (openaiScope && (base !== 'https://api.openai.com/v1' ||
         !/^proj_[A-Za-z0-9_-]{1,96}$/.test(openaiScope.project) ||
         !/^org[-_][A-Za-z0-9_-]{1,96}$/.test(openaiScope.organization))) {
       throw new Error('Invalid application API scope');
     }
-    return this.send(base, credential, signal, 'responses', body, executionDeadline, observe, openaiScope, onFlushed);
+    return this.send(base, credential, signal, 'responses', body, executionDeadline, observe, openaiScope, onFlushed, connectTimeoutMs);
   }
   async discoverModels(base: string, credential: string, signal: AbortSignal,
-    observe: (metadata: UpstreamResponseMetadata) => void, onFlushed?: () => void): Promise<Response> {
+    observe: (metadata: UpstreamResponseMetadata) => void, onFlushed?: () => void, connectTimeoutMs?: number): Promise<Response> {
     if (new URL(this.approve(base)).protocol !== 'https:') throw new Error('Model discovery requires HTTPS');
     return this.send(base, credential, signal, 'models', undefined, undefined, observe, undefined, onFlushed);
   }
   private async send(base: string, credential: string, signal: AbortSignal, route: 'models' | 'responses',
     body?: object, executionDeadline?: number, observe?: (metadata: UpstreamResponseMetadata) => void,
-    openaiScope?: Readonly<{project: string; organization: string}>, onFlushed?: () => void): Promise<Response> {
-    const destination = await this.destination(base, signal);
-    signal.throwIfAborted();
-    if(executionDeadline!==undefined && Date.now()>=executionDeadline) throw new Error('Upstream execution deadline expired');
-    const url = new URL(`${base}/${route}`);
-    return new Promise((resolve,reject)=>{
-      const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, {
-        method:route === 'models' ? 'GET' : 'POST', signal, agent:false, rejectUnauthorized:true,
-        family:destination.family, ...{autoSelectFamily:false},
-        lookup: ((_host, options, callback) => {
-          if (options.all) callback(null,[destination]);
-          else callback(null,destination.address,destination.family);
-        }) as LookupFunction,
-        headers:{Authorization:`Bearer ${credential}`,
-          ...(route === 'models' ? {Accept:'application/json'} :
-            {'Content-Type':'application/json',Accept:'application/json, text/event-stream'}),
-          ...(openaiScope && {'OpenAI-Project':openaiScope.project,'OpenAI-Organization':openaiScope.organization})},
-      }, response=>{
-        const status = response.statusCode ?? 502;
-        if (observe) {
-          // Bound this observation to this request's response callback.
-          const ids = response.headersDistinct['x-request-id'];
-          const requestId = ids?.length === 1 && ids[0].length <= 100 &&
-            /^req_[A-Za-z0-9_-]{1,96}$/.test(ids[0]) && !ids[0].includes(credential) ? ids[0] : null;
-          const length = response.headers['content-length'];
-          const declaredContentLength = length && /^\d+$/.test(length) && Number.isSafeInteger(Number(length))
-            ? Number(length) : null;
-          try { observe({ status, requestId, ...(route === 'models' && { declaredContentLength }) }); }
-          catch { response.destroy(); reject(new Error('Upstream metadata observer failed')); return; }
-        }
-        if (status >= 300 && status < 400) { response.destroy(); reject(new Error('Upstream redirect rejected')); return; }
-        const headers = new Headers();
-        if (response.headers['content-type']) headers.set('content-type',response.headers['content-type']);
-        resolve(new Response([204,205,304].includes(status) ? null : Readable.toWeb(response) as ReadableStream<Uint8Array>,{status,headers}));
+    openaiScope?: Readonly<{project: string; organization: string}>, onFlushed?: () => void, connectTimeoutMs?: number): Promise<Response> {
+    const connecting=new AbortController();
+    const connectTimer=connectTimeoutMs===undefined ? undefined
+      : setTimeout(()=>connecting.abort(new UpstreamConnectionTimeout()),connectTimeoutMs);
+    const networkSignal=connectTimer ? AbortSignal.any([signal,connecting.signal]) : signal;
+    try {
+      const destination = await this.destination(base, networkSignal);
+      signal.throwIfAborted();
+      if(executionDeadline!==undefined && Date.now()>=executionDeadline) throw new Error('Upstream execution deadline expired');
+      const url = new URL(`${base}/${route}`);
+      return await new Promise<Response>((resolve,reject)=>{
+        const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, {
+          method:route === 'models' ? 'GET' : 'POST', signal:networkSignal, agent:false, rejectUnauthorized:true,
+          family:destination.family, ...{autoSelectFamily:false},
+          lookup: ((_host, options, callback) => {
+            if (options.all) callback(null,[destination]);
+            else callback(null,destination.address,destination.family);
+          }) as LookupFunction,
+          headers:{Authorization:`Bearer ${credential}`,
+            ...(route === 'models' ? {Accept:'application/json'} :
+              {'Content-Type':'application/json',Accept:'application/json, text/event-stream'}),
+            ...(openaiScope && {'OpenAI-Project':openaiScope.project,'OpenAI-Organization':openaiScope.organization})},
+        }, response=>{
+          const status = response.statusCode ?? 502;
+          if (observe) {
+            // Bound this observation to this request's response callback.
+            const ids = response.headersDistinct['x-request-id'];
+            const requestId = ids?.length === 1 && ids[0].length <= 100 &&
+              /^req_[A-Za-z0-9_-]{1,96}$/.test(ids[0]) && !ids[0].includes(credential) ? ids[0] : null;
+            const length = response.headers['content-length'];
+            const declaredContentLength = length && /^\d+$/.test(length) && Number.isSafeInteger(Number(length))
+              ? Number(length) : null;
+            try { observe({ status, requestId, ...(route === 'models' && { declaredContentLength }) }); }
+            catch { response.destroy(); reject(new Error('Upstream metadata observer failed')); return; }
+          }
+          if (status >= 300 && status < 400) { response.destroy(); reject(new Error('Upstream redirect rejected')); return; }
+          const headers = new Headers();
+          if (response.headers['content-type']) headers.set('content-type',response.headers['content-type']);
+          const retryAfter=response.headers['retry-after'];
+          if (typeof retryAfter==='string' && /^\d{1,8}$/.test(retryAfter)) headers.set('retry-after',retryAfter);
+          resolve(new Response([204,205,304].includes(status) ? null : Readable.toWeb(response) as ReadableStream<Uint8Array>,{status,headers}));
+        });
+        if (connectTimer) request.once('socket',socket=>{
+          socket.once(url.protocol==='https:' ? 'secureConnect' : 'connect',()=>clearTimeout(connectTimer));
+        });
+        request.on('error',reject);
+        if (onFlushed) request.once('finish', onFlushed);
+        request.end(JSON.stringify(body));
       });
-      request.on('error',reject);
-      if (onFlushed) request.once('finish', onFlushed);
-      request.end(JSON.stringify(body));
-    });
+    } catch (error) {
+      if (connecting.signal.aborted) throw connecting.signal.reason;
+      throw error;
+    } finally {
+      clearTimeout(connectTimer);
+    }
   }
 }

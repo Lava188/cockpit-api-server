@@ -1,4 +1,4 @@
--- Apply as the database owner after migration 024, with old applications and workers stopped.
+-- Apply as the database owner after migration 027, with old applications and workers stopped.
 BEGIN;
 
 DO $migration$ BEGIN
@@ -40,6 +40,15 @@ DO $migration$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='024_subscription_monitoring_safety.sql'
       AND checksum='ddebde9dd6828f8c595c6ae19492d505a0074277de22aee77c97efd30a1fde2a')
     THEN RAISE EXCEPTION 'Matching Subscription Monitoring Safety migration 024 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='025_operational_gateway.sql'
+      AND checksum='76904752964c7a6f98f2dd6dc4ec56ed3ad47ccca5520eb3fcf18dc80d7e1f80')
+    THEN RAISE EXCEPTION 'Matching operational migration 025 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='026_internal_real_authorization.sql'
+      AND checksum='4211eb97a2be2f5a70ff6829cf2df0fd2dea1adf4e4d17b72e8e498a47e0086f')
+    THEN RAISE EXCEPTION 'Matching operational migration 026 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='027_simplified_source_onboarding.sql'
+      AND checksum='082370c89a777802a348edb26923e07af27075a67f64c37b2a6a0671e2aa58d3')
+    THEN RAISE EXCEPTION 'Matching Source onboarding migration 027 required'; END IF;
 END $migration$;
 
 DO $$
@@ -56,7 +65,7 @@ BEGIN
   -- Table REVOKE does not clear column ACLs. Reset both, including PUBLIC grants.
   FOR t IN SELECT c.relname,string_agg(quote_ident(a.attname),',' ORDER BY a.attnum) AS columns
     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
-    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions','source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews','checkout_policies','commerce_orders','commerce_order_events','commerce_expiration_retries','commerce_payment_facts','commerce_payment_events','commerce_fulfillments','commerce_delivery_keys','commerce_fulfillment_retries','subscription_executions','subscription_execution_outcomes','subscription_execution_finalizations','subscription_execution_retries','subscription_execution_usage')
+    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions','source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews','checkout_policies','commerce_orders','commerce_order_events','commerce_expiration_retries','commerce_payment_facts','commerce_payment_events','commerce_fulfillments','commerce_delivery_keys','commerce_fulfillment_retries','subscription_executions','subscription_execution_outcomes','subscription_execution_finalizations','subscription_execution_retries','subscription_execution_usage','internal_real_grants','source_onboarding_remediations','internal_source_discoveries')
       AND a.attnum>0 AND NOT a.attisdropped
     GROUP BY c.relname LOOP
     EXECUTE format('REVOKE ALL ON TABLE public.%I FROM gateway_runtime,PUBLIC',t.relname);
@@ -182,6 +191,70 @@ REVOKE ALL ON FUNCTION
   public.subscription_models_available(uuid,uuid)
 FROM gateway_runtime,PUBLIC;
 
+
+REVOKE ALL ON FUNCTION
+  public.commerce_checkout_operational(uuid,uuid,text,text[]),
+  public.commerce_checkout_scoped(uuid,uuid,text,text[],boolean),
+  public.commerce_expose_operational(uuid,uuid,uuid,uuid,text[]),
+  public.commerce_expose_scoped(uuid,uuid,uuid,uuid,text[],boolean),
+  public.commerce_verify_payment_scoped(uuid,uuid,uuid,uuid,text,text,text,text,bigint,text,timestamptz,text,uuid),
+  public.commerce_verify_payment_operational(uuid,uuid,uuid,uuid,text,text,text,text,bigint,text,timestamptz,text,uuid),
+  public.commerce_fulfill_operational(uuid,uuid,text,text[]),
+  public.commerce_fulfill_scoped(uuid,uuid,text,text[],boolean),
+  public.commerce_expire_operational(integer),
+  public.commerce_expire_scoped(integer,boolean),
+  public.commerce_grant_internal(uuid,uuid,uuid,text,uuid,uuid,text,text[]),
+  public.subscription_execution_candidate_scoped(uuid,uuid,uuid,text,text[],text),
+  public.subscription_admit_operational(uuid,uuid,uuid,uuid,uuid,text,text,boolean,integer,text[],boolean,boolean),
+  public.subscription_admit_scoped(uuid,uuid,uuid,uuid,uuid,text,text,boolean,integer,text[],boolean,text),
+  public.subscription_dispatch_operational(uuid,uuid,uuid,text,text[],boolean),
+  public.subscription_dispatch_scoped(uuid,uuid,uuid,text,text[],text),
+  public.subscription_models_operational(uuid,uuid,text[],boolean),
+  public.subscription_models_scoped(uuid,uuid,text[],text),
+  public.subscription_record_operational(uuid,uuid,uuid,uuid,text,text,integer,integer,text,bigint,bigint,bigint,bigint,bigint,text,boolean,text),
+  public.subscription_record_scoped(uuid,uuid,uuid,uuid,text,text,integer,integer,text,bigint,bigint,bigint,boolean,bigint,bigint,text,boolean,text),
+  public.subscription_finalize_operational(uuid,uuid,uuid),
+  public.subscription_finalize_scoped(uuid,uuid,uuid,boolean),
+  public.subscription_recovery_candidates_operational(integer),
+  public.subscription_recovery_candidates_scoped(integer,boolean),
+  public.subscription_recover_operational(uuid),
+  public.subscription_recover_scoped(uuid,boolean),
+  public.subscription_retry_operational(uuid),
+  public.subscription_retry_scoped(uuid,boolean),
+  public.commerce_issue_restricted(uuid,uuid,uuid,text,text,text[],boolean)
+FROM gateway_runtime,PUBLIC;
+REVOKE ALL ON FUNCTION
+  public.source_internal_real_resource(uuid),
+  public.source_claim_internal_discovery(uuid,uuid,uuid,text[]),
+  public.source_finish_internal_discovery(uuid,uuid,text,integer),
+  public.source_remediate_internal_onboarding(uuid,uuid,uuid),
+  public.internal_owner_authorization_valid(jsonb),
+  public.internal_owner_source(uuid,uuid,uuid,text,uuid,text,text[],timestamptz,timestamptz,jsonb),
+  public.source_guard_internal_real_binding(),
+  public.internal_real_profile(uuid,uuid,uuid,uuid,text,uuid,text,text[],timestamptz,timestamptz),
+  public.commerce_grant_internal_scoped(uuid,uuid,uuid,text,uuid,uuid,text,text[],jsonb),
+  public.commerce_grant_internal_real(uuid,uuid,uuid,text,uuid,uuid,text,text[],jsonb),
+  public.subscription_admit_bounded(uuid,uuid,uuid,uuid,uuid,text,text,boolean,integer,text[],boolean,boolean,integer,bigint),
+  public.commerce_reissue_key_operational(uuid,uuid,integer,uuid,uuid,text,text[],boolean)
+FROM gateway_runtime,PUBLIC;
+GRANT EXECUTE ON FUNCTION
+  public.source_claim_internal_discovery(uuid,uuid,uuid,text[]),
+  public.source_finish_internal_discovery(uuid,uuid,text,integer),
+  public.subscription_admit_bounded(uuid,uuid,uuid,uuid,uuid,text,text,boolean,integer,text[],boolean,boolean,integer,bigint)
+TO gateway_runtime;
+
+GRANT EXECUTE ON FUNCTION
+  public.commerce_expire_operational(integer),
+  public.subscription_admit_operational(uuid,uuid,uuid,uuid,uuid,text,text,boolean,integer,text[],boolean,boolean),
+  public.subscription_dispatch_operational(uuid,uuid,uuid,text,text[],boolean),
+  public.subscription_models_operational(uuid,uuid,text[],boolean),
+  public.subscription_record_operational(uuid,uuid,uuid,uuid,text,text,integer,integer,text,bigint,bigint,bigint,bigint,bigint,text,boolean,text),
+  public.subscription_finalize_operational(uuid,uuid,uuid),
+  public.subscription_recovery_candidates_operational(integer),
+  public.subscription_recover_operational(uuid),
+  public.subscription_retry_operational(uuid)
+TO gateway_runtime;
+
 GRANT EXECUTE ON FUNCTION public.subscription_candidates(uuid,uuid,text) TO gateway_runtime;
 
 GRANT SELECT(id,active) ON public.clients TO gateway_runtime;
@@ -212,15 +285,15 @@ BEGIN
     SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
     CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES')) p(operation)
     LEFT JOIN allowed g ON g.relation=c.relname AND g.operation=p.operation
-    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions','source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews','checkout_policies','commerce_orders','commerce_order_events','commerce_expiration_retries','commerce_payment_facts','commerce_payment_events','commerce_fulfillments','commerce_delivery_keys','commerce_fulfillment_retries','subscription_executions','subscription_execution_outcomes','subscription_execution_finalizations','subscription_execution_retries','subscription_execution_usage')
+    WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions','source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews','checkout_policies','commerce_orders','commerce_order_events','commerce_expiration_retries','commerce_payment_facts','commerce_payment_events','commerce_fulfillments','commerce_delivery_keys','commerce_fulfillment_retries','subscription_executions','subscription_execution_outcomes','subscription_execution_finalizations','subscription_execution_retries','subscription_execution_usage','internal_real_grants','source_onboarding_remediations','internal_source_discoveries')
       AND a.attnum>0 AND NOT a.attisdropped
       AND (has_column_privilege('gateway_runtime',c.oid,a.attnum,p.operation)
         IS DISTINCT FROM (g.relation IS NOT NULL AND (g.columns IS NULL OR a.attname=ANY(g.columns)))
         OR has_column_privilege('gateway_runtime',c.oid,a.attnum,p.operation||' WITH GRANT OPTION')
         OR EXISTS (SELECT 1 FROM aclexplode(a.attacl) WHERE grantee=0)))
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions','source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews','checkout_policies','commerce_orders','commerce_order_events','commerce_expiration_retries','commerce_payment_facts','commerce_payment_events','commerce_fulfillments','commerce_delivery_keys','commerce_fulfillment_retries','subscription_executions','subscription_execution_outcomes','subscription_execution_finalizations','subscription_execution_retries','subscription_execution_usage')
-        AND ((c.relname=ANY(ARRAY['source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews','checkout_policies','commerce_orders','commerce_order_events','commerce_expiration_retries','commerce_payment_facts','commerce_payment_events','commerce_fulfillments','commerce_delivery_keys','commerce_fulfillment_retries','subscription_executions','subscription_execution_outcomes','subscription_execution_finalizations','subscription_execution_retries','subscription_execution_usage'])
+      WHERE n.nspname='public' AND c.relname IN ('clients','api_keys','sources','source_assignments','api_requests','schema_migrations','categories','service_tiers','admin_users','admin_sessions','admin_audit_logs','products','product_models','source_model_mappings','plans','plan_versions','model_tariffs','plan_version_models','entitlements','credit_ledger','credit_reservations','catalog_source_coverage','request_billing','billing_evidence','billing_resolutions','source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews','checkout_policies','commerce_orders','commerce_order_events','commerce_expiration_retries','commerce_payment_facts','commerce_payment_events','commerce_fulfillments','commerce_delivery_keys','commerce_fulfillment_retries','subscription_executions','subscription_execution_outcomes','subscription_execution_finalizations','subscription_execution_retries','subscription_execution_usage','internal_real_grants','source_onboarding_remediations','internal_source_discoveries')
+        AND ((c.relname=ANY(ARRAY['source_provider_policies','source_adapter_policies','source_upstream_accounts','source_allowance_units','source_identity_bindings','source_credential_revisions','source_capability_profiles','source_readiness','source_profile_plans','source_profile_models','source_profile_evidence','source_profile_reviews','checkout_policies','commerce_orders','commerce_order_events','commerce_expiration_retries','commerce_payment_facts','commerce_payment_events','commerce_fulfillments','commerce_delivery_keys','commerce_fulfillment_retries','subscription_executions','subscription_execution_outcomes','subscription_execution_finalizations','subscription_execution_retries','subscription_execution_usage','internal_real_grants','source_onboarding_remediations','internal_source_discoveries'])
           AND c.relowner<>(SELECT relowner FROM pg_class WHERE oid='public.schema_migrations'::regclass))
           OR has_table_privilege('gateway_runtime',c.oid,'DELETE,TRUNCATE,TRIGGER')
           OR CASE WHEN current_setting('server_version_num')::integer>=170000
@@ -229,6 +302,18 @@ BEGIN
     OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
       WHERE n.nspname='public' AND CASE WHEN c.relkind='S' THEN has_sequence_privilege('gateway_runtime',c.oid,'SELECT,USAGE,UPDATE') ELSE false END)
     OR EXISTS(WITH expected(signature,allowed,definer) AS (VALUES
+      ('public.source_internal_real_resource(uuid)',false,false),
+      ('public.source_claim_internal_discovery(uuid,uuid,uuid,text[])',true,true),
+      ('public.source_finish_internal_discovery(uuid,uuid,text,integer)',true,true),
+      ('public.source_remediate_internal_onboarding(uuid,uuid,uuid)',false,true),
+      ('public.internal_owner_authorization_valid(jsonb)',false,false),
+      ('public.internal_owner_source(uuid,uuid,uuid,text,uuid,text,text[],timestamptz,timestamptz,jsonb)',false,false),
+      ('public.source_guard_internal_real_binding()',false,false),
+      ('public.internal_real_profile(uuid,uuid,uuid,uuid,text,uuid,text,text[],timestamptz,timestamptz)',false,false),
+      ('public.commerce_grant_internal_scoped(uuid,uuid,uuid,text,uuid,uuid,text,text[],jsonb)',false,false),
+      ('public.commerce_grant_internal_real(uuid,uuid,uuid,text,uuid,uuid,text,text[],jsonb)',false,true),
+      ('public.subscription_admit_bounded(uuid,uuid,uuid,uuid,uuid,text,text,boolean,integer,text[],boolean,boolean,integer,bigint)',true,true),
+      ('public.commerce_reissue_key_operational(uuid,uuid,integer,uuid,uuid,text,text[],boolean)',false,true),
       ('public.commerce_order_guard()',false,false),
       ('public.commerce_lock()',false,false),
       ('public.commerce_check_endpoints(text[])',false,false),

@@ -19,6 +19,29 @@ const reconcileSql='SELECT public.commerce_reconcile_fixture($1,$2,$3) AS result
 const trace=(record)=>{
   if(process.env.TNS_COMMERCE_TEST_TRACE==='1') console.log(JSON.stringify(record));
 };
+function assertRedacted(value, ...secrets) {
+  const serialized=JSON.stringify(value);
+  assert.ok(!/gw_[A-Za-z0-9_-]{43}|synthetic-commerce-|\bBearer\s+\S+|\b[a-f0-9]{64}\b/i.test(serialized),
+    'response contains credential-shaped material');
+  for(const secret of secrets) assert.ok(!serialized.includes(secret),'response contains a known fixture secret');
+  function check(element) {
+    if(!element || typeof element!=='object') return;
+    for(const [field,entry] of Object.entries(element)) {
+      if(field==='credentialRevisionId' || field==='credential_revision_id') {
+        assert.ok(typeof entry==='string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(entry),
+          'credential revision must contain only UUID metadata');
+      } else if(['input_tokens','output_tokens','total_tokens','cached_input_tokens','reasoning_output_tokens'].includes(field)) {
+        assert.ok(entry===null || (typeof entry==='number' && Number.isSafeInteger(entry) && entry>=0) ||
+          (typeof entry==='string' && /^\d{1,16}$/.test(entry)),'Usage token counts must contain only numeric metadata');
+      } else {
+        assert.ok(!/credential|fingerprint|nonce|authtag|ciphertext|encrypted|encryptionkey|apikey|secret|password|token|digest|hash|processid/
+          .test(field.replaceAll('_','').toLowerCase()),'response contains a sensitive field');
+      }
+      check(entry);
+    }
+  }
+  check(value);
+}
 
 test('Task C inventory, reservation and expiration on real restricted PostgreSQL',async t=>{
   let app,db,posts=0;
@@ -303,13 +326,18 @@ test('Task C inventory, reservation and expiration on real restricted PostgreSQL
     const names=columns.map(row=>row.attname);
     const values=names.map(name=>({id:'gen_random_uuid()',operation_key:"'duplicate-claim'",claim_generation:'gen_random_uuid()'}[name]??name));
     await assert.rejects(owner.query('INSERT INTO commerce_orders('+names.join(',')+') SELECT '+values.join(',')+' FROM commerce_orders WHERE id=$1',[winner.orderId]),{constraint:'commerce_blocking_allowance'});
-    values[names.indexOf('synthetic')]='false';
-    await assert.rejects(owner.query('INSERT INTO commerce_orders('+names.join(',')+') SELECT '+values.join(',')+' FROM commerce_orders WHERE id=$1',[winner.orderId]),{code:'23514'});
-    values[names.indexOf('synthetic')]='synthetic';
-    values[names.indexOf('allowance_id')]='gen_random_uuid()';
-    await assert.rejects(owner.query('INSERT INTO commerce_orders('+names.join(',')+') SELECT '+values.join(',')+' FROM commerce_orders WHERE id=$1',[winner.orderId]),{code:'23503'});
     await assert.rejects(cancel(winner,otherCustomer),{code:'P0002'});
     await cancel(winner);
+    assert.equal((await readOrder(winner.orderId)).claimState,'RELEASED');
+    const invalidScope={operation_key:"'cross-scope-claim'",internal_grant:'true',status:"'FULFILLED'",
+      price_amount:'0',reason:"'INTERNAL_GRANT'"};
+    const scopeValues=names.map((name,index)=>invalidScope[name]??values[index]);
+    await assert.rejects(owner.query('INSERT INTO commerce_orders('+names.join(',')+') SELECT '+scopeValues.join(',')+
+      ' FROM commerce_orders WHERE id=$1',[winner.orderId]),{code:'23514',constraint:'commerce_orders_fulfillment_scope_check'});
+    assert.equal((await owner.query("SELECT 1 FROM commerce_orders WHERE allowance_id=$1 AND operation_key='cross-scope-claim'",
+      [first.allowanceId])).rowCount,0);
+    values[names.indexOf('allowance_id')]='gen_random_uuid()';
+    await assert.rejects(owner.query('INSERT INTO commerce_orders('+names.join(',')+') SELECT '+values.join(',')+' FROM commerce_orders WHERE id=$1',[winner.orderId]),{code:'23503'});
   });
 
   await t.test('policy revisions and automatic worker release each safely unpaid generation exactly once',async()=>{
@@ -887,7 +915,9 @@ test('Task C inventory, reservation and expiration on real restricted PostgreSQL
   });
   await t.test('restricted SQL and authenticated Admin reads preserve maintenance and financial boundaries',async()=>{
     const financial=await snapshot(moneyTables);
-    const ledger=await snapshot(['commerce_orders','commerce_order_events']);
+    const protectedTables=['commerce_orders','commerce_order_events','commerce_payment_facts','commerce_payment_events',
+      'commerce_fulfillments','commerce_fulfillment_retries','subscription_executions'];
+    const ledger=await snapshot(protectedTables);
     for(const role of [admin,gateway,publicRole]) {
       for(const [sql,args] of [[checkoutSql,[customer,large.version,'denied',endpoints]],[expireSql,[10]],
         [exposureSql,[null,null,null,null,null]],[cancelSql,[null,null,null]],[reconcileSql,[null,null,null]],
@@ -913,7 +943,7 @@ test('Task C inventory, reservation and expiration on real restricted PostgreSQL
     await http('GET','/admin/orders/'+randomUUID(),undefined,404);
     await http('GET','/admin/plans/'+large.id+'/inventory?synthetic=true',undefined,400);
     await http('GET','/admin/orders?limit=101',undefined,400);
-    await http('POST','/admin/orders',{paid:false,safeToRelease:true},404);
+    await http('POST','/admin/orders',{customerId:customer,planVersionId:large.version,operationReference:'maintenance-denied'},503);
     await http('POST','/v1/responses',{model:'commerce-upstream',input:'fixture'},503,consumer);
     await http('GET','/v1/models',undefined,503,consumer);
     await http('POST','/admin/customers/'+customer+'/entitlements',{planVersionId:large.version},503);
@@ -921,9 +951,9 @@ test('Task C inventory, reservation and expiration on real restricted PostgreSQL
     assert.ok(safe.data.length<=3);
     assert.equal(safe.limit,3);
     assert.equal(safe.offset,1);
-    assert.doesNotMatch(JSON.stringify(safe),/fingerprint|nonce|auth_tag|credential|synthetic-commerce-/);
+    assertRedacted(safe,token,consumer);
     assert.deepEqual(await snapshot(moneyTables),financial);
-    assert.deepEqual(await snapshot(['commerce_orders','commerce_order_events']),ledger);
+    assert.deepEqual(await snapshot(protectedTables),ledger);
     assert.equal(posts,0);
   });
 
@@ -1069,7 +1099,7 @@ test('Task C inventory, reservation and expiration on real restricted PostgreSQL
     const reads=[await http('GET','/admin/payments/'+accepted.payment.paymentId),
       await http('GET','/admin/fulfillment/obligations?limit=100'),await http('GET','/admin/allocations')];
     assert.ok(reads[1].data.some(row=>row.paymentId===additional.payment.paymentId));
-    assert.doesNotMatch(JSON.stringify(reads),/gw_[A-Za-z0-9_-]{43}|key_hash|credential|payload_digest/);
+    assertRedacted(reads,token,consumer);
     assert.deepEqual(await snapshot(historicalMoney),before);
     assert.equal(posts,0);
     trace({evidence:'paid-business',stock:traceStock,claim:'ALLOCATED',independentAllowances:3,
@@ -1767,7 +1797,8 @@ test('Task C inventory, reservation and expiration on real restricted PostgreSQL
       const list=await http('GET','/admin/executions?limit=3');
       assert.equal(list.data.length,3);
       assert.ok(list.data.every(row=>row.intent_committed && row.synthetic));
-      assert.doesNotMatch(JSON.stringify(list),/credential|digest|fixture|process_id/);
+      assertRedacted(list,token,consumer);
+      assert.ok(!/fixture/.test(JSON.stringify(list)),'execution list exposes fixture-only data');
       const state=(await owner.query(`SELECT status,billing_status,completed_at,total_tokens FROM api_requests WHERE id=ANY($1)`,
         [refs.map(r=>r.requestId)])).rows;
       assert.ok(state.every(row=>row.status==='started'&&row.billing_status==='SUBSCRIPTION_NOT_APPLICABLE'&&

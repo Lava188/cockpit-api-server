@@ -1,3 +1,9 @@
+# Task 1.7 — Ordinary Gateway closeout
+
+On December 1, 2026 (Asia/Saigon), the Owner demonstrated the internal real Ordinary Gateway and Native Codex workflow on Windows staging with migrations 001–027. The historical migration regressions now isolate the exact 024 boundary before continuing to the current schema. The operational integration checks restart persistence and revocation while the Restricted Key is still unexpired, without live supplier traffic or Credit Engine admission. Gateway execution remains off by default.
+
+The Owner observed durable history and expiry rejection, then revoked the already-expired key. Live post-restart inference with an unexpired key and live revocation of an active key were not completed. Commercial production acceptance remains out of scope. See the [acceptance record](docs/task-1.7-operational-acceptance.md) and [Windows runbook](docs/task-1.7-operational-gateway-windows-runbook.md). Next milestone: Task 2 — Admin Dashboard, after Owner review.
+
 # Task 0.2 verification record
 
 Verified on 2026-11-15 with Node.js 24.22.0, NestJS 12.5.0, PostgreSQL 18.6 test binaries, and native fetch. All server files are under `D:\cockpit-api-server`. No files in `D:\cockpit-api-poc` were modified or deleted. No production secrets or `.env` were created. No upstream traffic or VPS deployment was performed.

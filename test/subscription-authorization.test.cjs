@@ -3,6 +3,7 @@ const assert=require('node:assert/strict');
 const {randomUUID,createHash}=require('node:crypto');
 const {readFile,readdir}=require('node:fs/promises');
 const {database,provision}=require('./helpers.cjs');
+const {migrateThrough,assertCurrentMigrationHistory}=require('./migration-checkpoint.cjs');
 
 test('013 populated upgrade and real pending/revoked/legacy rejection under restricted roles',async t=>{
  Object.assign(process.env,{UPSTREAM_BASE_URL:'http://127.0.0.1:1/v1',UPSTREAM_API_KEY:'synthetic-candidate-upstream',
@@ -29,10 +30,19 @@ test('013 populated upgrade and real pending/revoked/legacy rejection under rest
   const tables=['clients','api_keys','products','product_models','plans','plan_versions','plan_version_models','entitlements','credit_ledger','credit_reservations','api_requests','request_billing','billing_evidence','billing_resolutions','admin_audit_logs','schema_migrations'];
   const snapshot=async()=>Object.fromEntries(await Promise.all(tables.map(async name=>[name,(await q('SELECT to_jsonb(t) AS row FROM '+name+' t ORDER BY to_jsonb(t)::text')).rows])));
   const before=await snapshot();
-  const {migrate}=await import('../dist/database/migrate.js');await migrate(pool);await migrate(pool);
+  await migrateThrough(t,pool,13);
+  const at013=await snapshot();
+  for(const name of tables.filter(n=>n!=='schema_migrations'))assert.deepEqual(at013[name],before[name],name);
+  assert.equal(at013.schema_migrations.length,13);
+  assert.deepEqual(at013.schema_migrations.slice(0,12),before.schema_migrations);
+  await migrateThrough(t,pool,13);
+  assert.deepEqual(await snapshot(),at013);
+  const {migrate}=await import('../dist/database/migrate.js');await migrate(pool);
   const after=await snapshot();
   for(const name of tables.filter(n=>n!=='schema_migrations'))assert.deepEqual(after[name],before[name],name);
-  assert.equal(after.schema_migrations.length,24);assert.deepEqual(after.schema_migrations.slice(0,12),before.schema_migrations);
+  assertCurrentMigrationHistory(after.schema_migrations.map(entry=>entry.row),at013.schema_migrations.map(entry=>entry.row));
+  await migrate(pool);
+  assert.deepEqual(await snapshot(),after);
   await q('CREATE ROLE gateway_runtime LOGIN NOINHERIT; CREATE ROLE source_admin LOGIN NOINHERIT; CREATE ROLE candidate_public NOLOGIN');
   for(let i=0;i<2;i++)for(const script of ['least-privilege.sql','source-admin-privileges.sql'])await q(await readFile('deploy/'+script,'utf8'));
   const client=await pool.connect();
@@ -61,11 +71,21 @@ test('013 populated upgrade and real pending/revoked/legacy rejection under rest
     await client.query('SET ROLE source_admin');await validateAdminPrivileges(client);
     await assert.rejects(client.query('SELECT * FROM subscription_candidates(NULL,NULL,NULL)'),{code:'42501'});await client.query('RESET ROLE');
     await q("UPDATE schema_migrations SET version='withheld' WHERE version='013_subscription_gateway_foundation.sql'");
-    await client.query('SET ROLE gateway_runtime');await assert.rejects(validateGatewayPrivileges(client),/013/);await client.query('RESET ROLE');
-    await q("UPDATE schema_migrations SET version='013_subscription_gateway_foundation.sql' WHERE version='withheld'");
+    await client.query('SET ROLE gateway_runtime');
+    try {
+     await assert.rejects(validateGatewayPrivileges(client),{message:'Application privilege validation requires migrations 011 through 027'});
+    } finally {
+     await client.query('RESET ROLE');
+     await q("UPDATE schema_migrations SET version='013_subscription_gateway_foundation.sql' WHERE version='withheld'");
+    }
     await q('GRANT EXECUTE ON FUNCTION subscription_candidates(uuid,uuid,text) TO PUBLIC');
-    await client.query('SET ROLE gateway_runtime');await assert.rejects(validateGatewayPrivileges(client),/function privileges/);await client.query('RESET ROLE');
-    await q('REVOKE EXECUTE ON FUNCTION subscription_candidates(uuid,uuid,text) FROM PUBLIC');
+    await client.query('SET ROLE gateway_runtime');
+    try {await assert.rejects(validateGatewayPrivileges(client),/function privileges/);}
+    finally {
+     await client.query('RESET ROLE');
+     await q('REVOKE EXECUTE ON FUNCTION subscription_candidates(uuid,uuid,text) FROM PUBLIC');
+    }
+    await client.query('SET ROLE gateway_runtime');await validateGatewayPrivileges(client);await client.query('RESET ROLE');
    });
   } finally {await client.query('RESET ROLE');client.release();}
  } finally {await db.close();}

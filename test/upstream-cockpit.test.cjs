@@ -184,6 +184,16 @@ test('Cockpit B.3 checks Restricted key, allocation and credential revision and 
   await assert.rejects(arm(approval), /COCKPIT_EXECUTION_AUTHORITY_REQUIRED/);
   const authority = await owner.connect();
   try {
+    const acl = (await authority.query(`SELECT
+      has_function_privilege('b3_owner','public.source_internal_real_resource(uuid)','EXECUTE') AS fixture_owner,
+      has_function_privilege('b3_runtime','public.source_internal_real_resource(uuid)','EXECUTE') AS fixture_runtime,
+      has_function_privilege('b3_operator','public.source_internal_real_resource(uuid)','EXECUTE') AS fixture_operator,
+      has_function_privilege('public','public.source_internal_real_resource(uuid)','EXECUTE') AS public_role`)).rows[0];
+    assert.deepEqual(acl,{fixture_owner:true,fixture_runtime:false,fixture_operator:false,public_role:false});
+    await authority.query('SET ROLE b3_runtime');
+    try {
+      await assert.rejects(authority.query('SELECT public.source_internal_real_resource($1)',[plan.sourceId]),{code:'42501'});
+    } finally { await authority.query('RESET ROLE'); }
     await authority.query('BEGIN');
     await authority.query('SET LOCAL ROLE b3_runtime');
     const admit = digest => authority.query('SELECT gateway_smoke.admit($1,$2,$3,$4,$5,$6,1::smallint,$7,$8) AS allowed',

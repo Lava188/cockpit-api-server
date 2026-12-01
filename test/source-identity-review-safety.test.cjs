@@ -4,6 +4,8 @@ const { randomUUID, randomBytes, createHash } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { createServer } = require('node:http');
+const { constants: { signals } } = require('node:os');
+const { performance } = require('node:perf_hooks');
 const { readFile, mkdtemp, mkdir, copyFile, readdir, rm } = require('node:fs/promises');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -29,8 +31,11 @@ async function fixture(t, { synthetic = false, upgrade = false } = {}) {
   t.after(async () => {
     try { await app?.close(); }
     finally {
-      try { await Promise.all(clients.map(c => c.end())); await db?.close(); }
-      finally { provider.closeAllConnections(); await new Promise(resolve => provider.close(resolve)); }
+      try { await Promise.all(clients.map(c => c.end())); }
+      finally {
+        try { await db?.close(); }
+        finally { provider.closeAllConnections(); await new Promise(resolve => provider.close(resolve)); }
+      }
     }
   });
   const endpoint = 'http://127.0.0.1:' + provider.address().port + '/v1';
@@ -195,6 +200,52 @@ function passes(result,synthetic=false) {
 
 
 const run = promisify(execFile);
+const childTimeoutMs = 45000;
+const childErrorCodes = new Set(['ERR_ASSERTION','ERR_TEST_FAILURE','ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+  'ENOENT','EACCES','EPERM','EINVAL','EAGAIN','EMFILE','ENFILE','ENOMEM','ECONNREFUSED','ECONNRESET',
+  '42501','40P01','55P03','57014','57P01','53300','23505']);
+
+function safeChildOutput(text, name) {
+  const lines = (text ?? '').split(/\r?\n/).filter(line=>line.trim());
+  const safe = [];
+  for (const line of lines) {
+    const value = line.trim();
+    const frame = /(?:^|[/\\])(source-identity-review-safety\.test\.cjs|helpers\.cjs):(\d{1,5}):(\d{1,5})\)?$/.exec(value);
+    const code = /^code: ['"]?([A-Z0-9_]+)['"]?$/.exec(value);
+    if ((code && childErrorCodes.has(code[1])) ||
+        /^(?:TAP version 13|1\.\.\d{1,5}|# (?:tests|suites|pass|fail|cancelled|skipped|todo) \d{1,5}|(?:# )?duration_ms: \d{1,10}(?:\.\d{1,9})?)$/.test(value) ||
+        /^(?:failureType: '(?:testCodeFailure|hookFailed|testTimeoutFailure|subtestsFailed|uncaughtException|unhandledRejection)'|name: '(?:AssertionError|Error|TypeError)'|operator: '(?:strictEqual|notStrictEqual|deepStrictEqual|match|==|fail|rejects)')$/.test(value)) {
+      safe.push(value);
+    } else if (frame) {
+      safe.push(`${frame[1]}:${frame[2]}:${frame[3]}`);
+    } else if (value === `# Subtest: F01: ${name}` || value === `ok 1 - F01: ${name}` ||
+               value === `not ok 1 - F01: ${name}`) {
+      safe.push(value);
+    } else if (/^(?:error: ['"]?)?Missing advisory wait for SELECT public\.source_(?:compatibility|submit_profile|associate_identity)%['"]?$/.test(value) ||
+               /^(?:error: ['"]?)?Test PostgreSQL command exited (?:\d{1,5}|null)['"]?$/.test(value)) {
+      safe.push(value);
+    }
+  }
+  const bounded = safe.length > 32 ? [...safe.slice(0,4), ...safe.slice(-28)] : safe;
+  return `${bounded.join('\n') || '(no allowlisted output)'}\n[${lines.length-safe.length} lines withheld; ${safe.length-bounded.length} safe lines omitted]`;
+}
+
+function childFailure(reason, child, error, started, output, name) {
+  const code = child.exitCode ?? error?.code;
+  const signal = child.signalCode ?? error?.signal;
+  const killed = child.killed || error?.killed === true;
+  const elapsedMs = Math.round(performance.now()-started);
+  const timeoutEvidence = error?.killed === true && error.code === null && error.signal === 'SIGTERM' &&
+    elapsedMs >= childTimeoutMs ? 'consistent-with-execFile-timeout' : 'not-established';
+  return [reason,
+    `exitCode=${typeof code==='number' ? code : 'none'} ` +
+    `errorCode=${childErrorCodes.has(code) ? code : code != null && typeof code!=='number' ? 'other' : 'none'} ` +
+    `signal=${Object.hasOwn(signals,signal) ? signal : signal ? 'other' : 'none'} ` +
+    `timeoutEvidence=${timeoutEvidence} timeoutMs=${childTimeoutMs} killed=${killed} elapsedMs=${elapsedMs}`,
+    `stdout (sanitized):\n${safeChildOutput(output.stdout,name)}`,
+    `stderr (sanitized):\n${safeChildOutput(output.stderr,name)}`].join('\n');
+}
+
 // Nest's configuration is loaded at module initialization. Each fixture runs
 // in its own process so its restricted database URLs cannot leak to another.
 function register(name, scenario) {
@@ -205,14 +256,19 @@ function register(name, scenario) {
   test('F01: '+name, async ()=>{
     const env={...process.env,F01_CASE:name};
     delete env.NODE_TEST_CONTEXT;
-    try {
-      const result=await run(process.execPath,['--test','--test-reporter=tap',__filename],{
-        env,windowsHide:true,timeout:45000});
-      assert.match(result.stdout,/^# pass 1$/m);
-      if (process.env.F01_LOG_REPRO==='1') process.stdout.write(result.stdout);
-    } catch (error) {
-      assert.fail(error.stdout || error.stderr || error.message);
+    const started = performance.now();
+    const execution = run(process.execPath,['--test','--test-reporter=tap',__filename],{
+      env,windowsHide:true,timeout:childTimeoutMs});
+    const { child } = execution;
+    let result;
+    try { result = await execution; }
+    catch (error) {
+      assert.fail(childFailure('F01 subprocess failed',child,error,started,error,name));
     }
+    if (!/^# pass 1\r?$/m.test(result.stdout)) {
+      assert.fail(childFailure('F01 expected one passing child test',child,null,started,result,name));
+    }
+    if (process.env.F01_LOG_REPRO==='1') process.stdout.write(safeChildOutput(result.stdout,name)+'\n');
   });
 }
 
@@ -320,9 +376,13 @@ async function queued(f, operations, beforeRelease=async()=>{}) {
     await connection.query('COMMIT');
     return await Promise.all(pending);
   } finally {
-    await connection.query('ROLLBACK');
-    connection.release();
-    await Promise.allSettled(pending);
+    let rollbackError;
+    try { await connection.query('ROLLBACK'); }
+    catch (error) { rollbackError = error; throw error; }
+    finally {
+      connection.release(rollbackError);
+      await Promise.allSettled(pending);
+    }
   }
 }
 
@@ -417,12 +477,13 @@ register('populated monitoring migration 023 to 024',async t=>{
   assert.equal(before.subscription_execution_finalizations.length,3);
   assert.equal(before.subscription_execution_retries.length,1);
   const {migrate}=await import('../dist/database/migrate.js');
-  await migrate(f.owner);
-  await migrate(f.owner);
-  await f.provision(); await f.provision();
+  await migrateThrough(t,f.owner,24);
   const after=await snapshot(f.owner,tables);
   assert.equal(after.schema_migrations.length,24);
   assert.deepEqual({...after,schema_migrations:after.schema_migrations.slice(0,23)},before);
+  await migrate(f.owner);
+  await migrate(f.owner);
+  await f.provision(); await f.provision();
   for(const [entry,status,applied] of [
     [awaiting,'started',null],[dispatched,'started',null],[pending,'started',false],
     [complete,'completed',true],[unknown,'incomplete',null],[late,'incomplete',false],
@@ -612,13 +673,17 @@ register('populated migration 015 to 016', async t => {
   const after23=await snapshot(f.owner,upgradedTables);
   assert.equal(after23.schema_migrations.length,23);
   assert.deepEqual({...after23,schema_migrations:after23.schema_migrations.slice(0,22)},migrated22);
-  await migrate(f.owner);
+  await migrateThrough(t,f.owner,24);
   const after24=await snapshot(f.owner,upgradedTables);
   assert.equal(after24.schema_migrations.length,24);
   assert.deepEqual({...after24,schema_migrations:after24.schema_migrations.slice(0,23)},after23);
+  await migrateThrough(t,f.owner,24);
+  assert.deepEqual(await snapshot(f.owner,upgradedTables),after24);
+  await migrate(f.owner);
+  const current=await snapshot(f.owner,upgradedTables);
   await migrate(f.owner);
   await f.provision(); await f.provision();
-  assert.deepEqual(await snapshot(f.owner,upgradedTables),after24);
+  assert.deepEqual(await snapshot(f.owner,upgradedTables),current);
   assert.equal((await f.owner.query('SELECT public.commerce_expire_fixture(100) AS count')).rows[0].count,2);
   const statuses=Object.fromEntries((await f.owner.query('SELECT id,status FROM commerce_orders')).rows.map(o=>[o.id,o.status]));
   assert.equal(statuses[waiting.id],'PENDING_PAYMENT');
@@ -695,9 +760,12 @@ register('populated execution migration 022 to 023',async t=>{
   assert.equal((await f.owner.query('SELECT 1 FROM public.subscription_execution_outcomes')).rowCount,0);
   const unfinished=await f.owner.query('SELECT status,usage_state,persistence_state FROM public.subscription_execution_usage WHERE request_id=ANY($1)',[ids]);
   assert.deepEqual(unfinished.rows,ids.map(()=>({status:'started',usage_state:null,persistence_state:'awaiting_outcome'})));
+  await migrateThrough(t,f.owner,24);
+  const after24=await snapshot(f.owner,upgradeTables);
+  assert.equal(after24.schema_migrations.length,24);
+  assert.deepEqual({...after24,schema_migrations:after24.schema_migrations.slice(0,23)},after23);
   await migrate(f.owner);
   await f.provision(); await f.provision();
-  const after24=await snapshot(f.owner,upgradeTables);
-  assert.deepEqual({...after24,schema_migrations:after24.schema_migrations.slice(0,23)},after23);
+  assert.deepEqual((await f.admin.query('SELECT status,usage_state,persistence_state FROM public.subscription_execution_usage WHERE request_id=ANY($1)',[ids])).rows,unfinished.rows);
   assert.equal(f.posts(),0);
 });

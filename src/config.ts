@@ -26,14 +26,27 @@ export function validateConfig(env: Record<string, unknown>) {
     })) throw new Error('ADMIN_TRUST_PROXY must contain explicit proxy IPs or nonzero CIDRs');
   }
   if (env.ALLOWED_MODELS !== undefined && !(env.ALLOWED_MODELS as string).split(',').every(m => /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(m.trim()))) throw new Error('Invalid ALLOWED_MODELS');
-  for (const [key, fallback, min, max] of [ ['PORT', 3000, 0, 65535], ['REQUEST_TIMEOUT_MS', 120000, 10, 3600000], ['RATE_LIMIT_RPM', 60, 1, 100000], ['BODY_LIMIT_BYTES', 1048576, 1024, 10485760], ['ADMIN_SESSION_TTL_SECONDS', 28800, 60, 604800], ['ADMIN_LOGIN_LIMIT', 10, 1, 100] ] as const) {
+  const gatewayMode=env.GATEWAY_EXECUTION_MODE ?? 'off';
+  if (!['off','commercial','internal'].includes(String(gatewayMode))) throw new Error('Invalid GATEWAY_EXECUTION_MODE');
+  value.GATEWAY_EXECUTION_MODE=gatewayMode;
+  if (gatewayMode==='internal' && !internalGatewayAllowed({host:env.HOST,nodeEnv:env.NODE_ENV})) {
+    throw new Error('Internal Gateway requires a non-production IPv4 loopback listener');
+  }
+  for (const [key, fallback, min, max] of [ ['PORT', 3000, 0, 65535], ['REQUEST_TIMEOUT_MS', 120000, 10, 3600000], ['RATE_LIMIT_RPM', 60, 1, 100000], ['BODY_LIMIT_BYTES', 1048576, 1024, 10485760], ['GATEWAY_MAX_CONCURRENT', 8, 1, 32], ['GATEWAY_RESPONSE_BYTES', 16777216, 65536, 67108864], ['GATEWAY_CONNECT_TIMEOUT_MS', 10000, 100, 60000], ['GATEWAY_SSE_IDLE_TIMEOUT_MS', 60000, 100, 300000], ['ADMIN_SESSION_TTL_SECONDS', 28800, 60, 604800], ['ADMIN_LOGIN_LIMIT', 10, 1, 100] ] as const) {
     const n = Number(env[key] ?? fallback);
     if (!Number.isInteger(n) || n < min || n > max) throw new Error(`Invalid ${key}`);
     value[key] = n;
+  }
+  if (gatewayMode!=='off' && Number(value.GATEWAY_MAX_CONCURRENT)*Number(value.GATEWAY_RESPONSE_BYTES)>256*1024*1024) {
+    throw new Error('Operational concurrent response byte budget exceeds 256 MiB');
   }
   value.HOST = env.HOST ?? '127.0.0.1';
   return value;
 }
 export function models(config: ConfigService): Set<string> {
   return new Set(config.getOrThrow<string>('ALLOWED_MODELS').split(',').map(s => s.trim()).filter(Boolean));
+}
+
+export function internalGatewayAllowed(config: {host: unknown; nodeEnv: unknown}) {
+  return (config.host ?? '127.0.0.1')==='127.0.0.1' && config.nodeEnv!=='production';
 }

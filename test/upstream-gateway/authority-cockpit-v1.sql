@@ -15,6 +15,7 @@ GRANT SELECT ON public.commerce_fulfillments,public.commerce_orders,public.comme
   public.source_profile_reviews,public.plan_versions,public.plan_version_models,public.product_models,
   public.plans,public.products,public.categories,public.service_tiers TO b3_owner;
 GRANT SELECT(policy_type,auto_switch,preferred_entitlement_id) ON public.api_keys TO b3_owner;
+GRANT SELECT(source_id) ON public.source_onboarding_remediations,public.internal_real_grants TO b3_owner;
 GRANT UPDATE(id) ON public.commerce_orders,public.entitlements,public.source_assignments,
   public.sources,public.source_allowance_units,public.product_models,public.products TO b3_owner;
 GRANT UPDATE(source_id) ON public.source_readiness TO b3_owner;
@@ -22,6 +23,7 @@ GRANT UPDATE(provider) ON public.source_provider_policies,public.source_adapter_
 GRANT EXECUTE ON FUNCTION public.commerce_lock(),
   public.commerce_catalog_available(uuid),public.subscription_models_available(uuid,uuid),
   public.commerce_compatibility_at(uuid,uuid,text[],timestamptz,integer,timestamptz,integer),
+  public.source_internal_real_resource(uuid),
   public.commerce_paid_interval_eligible(text,text,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz),
   public.source_evidence_current(timestamptz,timestamptz,timestamptz,timestamptz,timestamptz,integer) TO b3_owner;
 

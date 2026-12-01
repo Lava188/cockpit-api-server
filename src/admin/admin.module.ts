@@ -2,6 +2,7 @@ import { BillingController, BillingManagement } from '../billing/admin.js';
 import { CatalogController } from '../catalog/catalog.controller.js';
 import { CatalogManagement } from '../catalog/catalog.js';
 import { EntitlementManagement } from '../catalog/entitlements.js';
+import { DatabaseModule } from '../database/database.module.js';
 import { Body, Controller, Get, HttpCode, Module, Param, Patch, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
 import { ApiKeysModule } from '../api-keys/api-keys.module.js';
 import { ClientsModule } from '../clients/clients.module.js';
@@ -27,6 +28,10 @@ export class AdminController {
   @Get('sources') sources(@Query() q:unknown) { return this.service.listSources(q); }
   @Get('sources/approved-endpoints') endpoints() { return this.service.approvedEndpoints(); }
   @Get('sources/:sourceId') source(@Param('sourceId') id:string) { return this.service.getSource(id); }
+  @Post('sources/:sourceId/remediate-internal-onboarding') @HttpCode(200)
+  remediateSource(@Req() r:AdminRequest,@Param('sourceId') id:string,@Body() b:unknown) { return this.service.remediateSource(r.admin.id,id,b); }
+  @Post('sources/:sourceId/internal-model-discovery') @HttpCode(200)
+  discoverSourceModel(@Req() r:AdminRequest,@Param('sourceId') id:string,@Body() b:unknown) { return this.service.discoverSourceModel(r.admin.id,id,b); }
   @Post('sources/:sourceId/health/reviews') @HttpCode(200)
   reviewSource(@Req() r:AdminRequest,@Param('sourceId') id:string,@Body() b:unknown) { return this.operations.review(r.admin.id,id,b); }
   @Post('sources/:sourceId/disable') disable(@Req() r:AdminRequest,@Param('sourceId') id:string,@Body() b:unknown) { return this.service.disableSource(r.admin.id,id,b); }
@@ -39,7 +44,7 @@ export class AdminController {
   @Get('customers/:customerId/usage') customerUsage(@Param('customerId') id:string,@Query() q:unknown) { return this.service.usage(q,id); }
   @Get('audit-logs') audit(@Query() q:unknown) { return this.service.audits(q); }
 }
-@Module({imports:[ApiKeysModule,ClientsModule,SourceConnectionModule],
+@Module({imports:[ApiKeysModule,ClientsModule,SourceConnectionModule,DatabaseModule],
   providers:[BillingManagement,AdminDatabase,AdminAuthService,AdminGuard,AdminTransportGuard,AdminManagement,CatalogManagement,
     EntitlementManagement,SourceIdentityManagement,CommerceReads,SourceOperations],
   controllers:[BillingController,AdminAuthController,AdminController,CatalogController,SourceIdentityController,CommerceReadController]})

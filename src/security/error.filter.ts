@@ -1,5 +1,18 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException } from '@nestjs/common';
+import { NativeAgentCompatibilityError } from '../protocol/native-agent.js';
 import type { Response } from 'express';
+const accessStatus = {
+  internal_scope_request_limit:400, gateway_maintenance:503, gateway_overloaded:429, payload_too_large:413,
+  subscription_access_denied:403, subscription_access_changed:403,
+  customer_unavailable:403, api_key_unavailable:401, entitlement_revoked:403, entitlement_inactive:403,
+  entitlement_expired:403, allocation_unavailable:503, model_unauthorized:403,
+  unsupported_protocol:400, source_expired:503, source_unavailable:503, source_revision_changed:503,
+} as const;
+
+export class GatewayAccessError extends HttpException {
+  constructor(readonly code: keyof typeof accessStatus) { super(code,accessStatus[code]); }
+}
+
 @Catch()
 export class SafeErrorFilter implements ExceptionFilter {
   catch(error: unknown, host: ArgumentsHost) {
@@ -9,6 +22,11 @@ export class SafeErrorFilter implements ExceptionFilter {
     const status = error instanceof HttpException ? error.getStatus() : [400,413,415].includes(parserStatus) ? parserStatus : 503;
     const admin = host.switchToHttp().getRequest<{url:string}>().url.startsWith('/admin/');
     const messages: Record<number,string> = { 400:'Invalid request', 401:'Invalid API key', 403:'Forbidden', 404:'Not found', 405:'Method not allowed', 413:'Request body too large', 415:'Unsupported content type', 429:'Rate limit exceeded' };
-    res.status(status).json({error:{message:admin && status===401 ? 'Invalid authentication' : status===409 ? 'Resource conflict' : messages[status] ?? 'Service unavailable',type:status===429?'rate_limit_error':status===401?'authentication_error':'gateway_error'}});
+    const safeCode=error instanceof GatewayAccessError ? (error.code==='gateway_maintenance' ? undefined : error.code)
+      : !admin && error instanceof NativeAgentCompatibilityError ? 'unsupported_responses_request'
+      : !admin && status===413 ? 'payload_too_large' : undefined;
+    const validation=!admin && error instanceof NativeAgentCompatibilityError ? error : undefined;
+    const detail=validation?.detail;
+    res.status(status).json({error:{...(safeCode && {code:safeCode}),...(validation?.param && {param:validation.param}),message:detail ?? (admin && status===401 ? 'Invalid authentication' : status===409 ? 'Resource conflict' : messages[status] ?? 'Service unavailable'),type:status===429?'rate_limit_error':status===401?'authentication_error':'gateway_error'}});
   }
 }

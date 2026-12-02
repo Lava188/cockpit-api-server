@@ -1,0 +1,210 @@
+import { useGetIdentity, useLogout } from "@refinedev/core";
+import { App, Breadcrumb, Button, Layout, Menu, Tooltip } from "antd";
+import {
+  AppstoreOutlined,
+  DashboardOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
+  LogoutOutlined,
+  FolderOutlined,
+  ShoppingOutlined,
+  TeamOutlined,
+  CloudServerOutlined,
+  BarChartOutlined,
+} from "@ant-design/icons";
+import { useState } from "react";
+import { Outlet, useLocation, useNavigate } from "react-router";
+import type { Identity } from "../api/contracts";
+import { errorText } from "../api/client";
+const planned = (key: string, label: string) => ({
+  key,
+  disabled: true,
+  title: `${label} (Planned)`,
+  label: (
+    <span className="nav-item-label">
+      <span className="nav-item-text">{label}</span>
+      <small className="planned">Planned</small>
+    </span>
+  ),
+});
+export function Shell() {
+  const [collapsed, setCollapsed] = useState(false);
+  const location = useLocation(),
+    navigate = useNavigate(),
+    identity = useGetIdentity<Identity>(),
+    logout = useLogout(),
+    { message } = App.useApp();
+  const category = location.pathname.startsWith("/catalog");
+  return (
+    <Layout className="app-layout">
+      <a className="skip-link" href="#main">
+        Skip to main content
+      </a>
+      <Layout.Sider
+        theme="light"
+        width={228}
+        collapsedWidth={60}
+        collapsed={collapsed}
+        className="sidebar"
+      >
+        <div className="brand">
+          <b>TN</b>
+          {!collapsed && (
+            <div>
+              Shop TNS<small>Administration</small>
+            </div>
+          )}
+        </div>
+        <Menu
+          mode="inline"
+          inlineCollapsed={collapsed}
+          selectedKeys={[category ? "categories" : "overview"]}
+          defaultOpenKeys={["catalog"]}
+          onClick={({ key }) =>
+            navigate(key === "overview" ? "/" : "/catalog/categories")
+          }
+          items={[
+            {
+              type: "group",
+              label: "Workspace",
+              children: [
+                {
+                  key: "overview",
+                  icon: <DashboardOutlined aria-hidden="true" />,
+                  label: "Overview",
+                },
+              ],
+            },
+            {
+              type: "group",
+              label: "Commerce",
+              children: [
+                {
+                  key: "catalog",
+                  icon: <FolderOutlined aria-hidden="true" />,
+                  label: "Catalog",
+                  children: [
+                    {
+                      key: "categories",
+                      icon: <AppstoreOutlined aria-hidden="true" />,
+                      label: "Categories",
+                    },
+                    planned("products", "Products"),
+                    planned("tiers", "Service Tiers"),
+                    planned("plans", "Plans & Pricing"),
+                  ],
+                },
+                {
+                  ...planned("orders", "Orders & Payments"),
+                  icon: <ShoppingOutlined aria-hidden="true" />,
+                },
+              ],
+            },
+            {
+              type: "group",
+              label: "Customers",
+              children: [
+                {
+                  ...planned("customers", "Customers"),
+                  icon: <TeamOutlined aria-hidden="true" />,
+                },
+                planned("subscriptions", "Subscriptions"),
+                planned("keys", "API Keys"),
+              ],
+            },
+            {
+              type: "group",
+              label: "Supply",
+              children: [
+                {
+                  ...planned("sources", "Source Inventory"),
+                  icon: <CloudServerOutlined aria-hidden="true" />,
+                },
+                planned("suppliers", "Suppliers"),
+              ],
+            },
+            {
+              type: "group",
+              label: "Operations",
+              children: [
+                {
+                  ...planned("usage", "Usage & Executions"),
+                  icon: <BarChartOutlined aria-hidden="true" />,
+                },
+                planned("audit", "Audit Logs"),
+                planned("settings", "Settings"),
+              ],
+            },
+          ]}
+        />
+        <div className="sidebar-footer">
+          <Tooltip title={identity.data?.display_name || "Administrator"}>
+            <span>
+              {collapsed
+                ? "Admin"
+                : identity.data?.display_name ||
+                  identity.data?.login ||
+                  "Administrator"}
+            </span>
+          </Tooltip>
+          {!collapsed && (
+            <small>{identity.data?.role || "Identity loading"}</small>
+          )}
+        </div>
+      </Layout.Sider>
+      <Layout>
+        <Layout.Header className="app-header">
+          <div>
+            <Button
+              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+              aria-expanded={!collapsed}
+              type="text"
+              icon={
+                collapsed ? (
+                  <MenuUnfoldOutlined aria-hidden="true" />
+                ) : (
+                  <MenuFoldOutlined aria-hidden="true" />
+                )
+              }
+              onClick={() => setCollapsed((v) => !v)}
+            />
+            <Breadcrumb
+              items={
+                category
+                  ? [
+                      { title: "Catalog" },
+                      { title: "Categories" },
+                      {
+                        title:
+                          location.pathname.split("/").length > 3
+                            ? "Detail"
+                            : undefined,
+                      },
+                    ].filter((i) => i.title)
+                  : [{ title: "Workspace" }, { title: "Overview" }]
+              }
+            />
+          </div>
+          <Button
+            icon={<LogoutOutlined aria-hidden="true" />}
+            loading={logout.isPending}
+            onClick={() =>
+              logout.mutate(undefined, {
+                onSuccess: (r) => {
+                  if (!r.success)
+                    message.error(r.error?.message || "Logout failed. Retry.");
+                },
+                onError: (e) => message.error(errorText(e)),
+              })
+            }
+          >
+            Log out
+          </Button>
+        </Layout.Header>
+        <main id="main" tabIndex={-1} className="workspace">
+          <Outlet />
+        </main>
+      </Layout>
+    </Layout>
+  );
+}

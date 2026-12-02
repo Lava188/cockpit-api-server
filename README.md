@@ -1,5 +1,7 @@
 # AI API Gateway MVP
 
+Task 2.1 Admin Dashboard lives in [`admin-dashboard/`](admin-dashboard/README.md), with independent frontend tooling, real Admin API adapters, and Category Management. See its [design specification](admin-dashboard/DESIGN.md) and [verification report](admin-dashboard/TASK-2.1-REPORT.md). Live staging and browser acceptance remain Owner-operated.
+
 ## Shop TNS · Current development workflow
 
 Shop TNS is a Subscription shop for external AI access. The ordinary Gateway defaults to execution mode off (authenticated 503 on model discovery and inference). Task 1.7 demonstrated real internal JSON/SSE inference and Native Codex use on Owner staging. This is not commercial production acceptance. [Task 1.7 acceptance](docs/task-1.7-operational-acceptance.md) · [Windows runbook](docs/task-1.7-operational-gateway-windows-runbook.md) · [Ordinary Admin contract](docs/admin-api-contract.md) · [Release gates](docs/mvp-release-gates.md)

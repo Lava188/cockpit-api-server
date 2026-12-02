@@ -1,0 +1,94 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiClient } from "./client";
+const session = {
+  token: "adm_fixture_session",
+  tokenType: "Bearer" as const,
+  expiresAt: new Date(Date.now() + 60000).toISOString(),
+};
+const response = (status = 200) =>
+  new Response(JSON.stringify({ ok: true }), { status });
+afterEach(() => vi.useRealTimers());
+describe("central transport", () => {
+  it("sends Bearer credentials without cookies or cache", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response());
+    const client = new ApiClient("", fetcher);
+    client.setSession(session);
+    await client.request("/admin/auth/me");
+    expect(fetcher).toHaveBeenCalledWith(
+      "/admin/auth/me",
+      expect.objectContaining({
+        credentials: "omit",
+        cache: "no-store",
+        redirect: "error",
+        headers: expect.objectContaining({
+          Authorization: "Bearer adm_fixture_session",
+        }),
+      }),
+    );
+    client.clear();
+  });
+  it("keeps login anonymous", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response());
+    const client = new ApiClient("", fetcher);
+    client.setSession(session);
+    await client.request("/admin/auth/login", {
+      anonymous: true,
+      method: "POST",
+      body: { login: "fixture", password: "fixture-password" },
+    });
+    expect(fetcher.mock.calls[0][1].headers.Authorization).toBeUndefined();
+    client.clear();
+  });
+  it("clears a revoked session on 401 and notifies listeners", async () => {
+    const client = new ApiClient("", vi.fn().mockResolvedValue(response(401)));
+    const notify = vi.fn();
+    client.subscribe(notify);
+    client.setSession(session);
+    await expect(client.request("/admin/categories")).rejects.toMatchObject({
+      statusCode: 401,
+    });
+    expect(client.hasSession()).toBe(false);
+    expect(notify).toHaveBeenCalledOnce();
+  });
+  it("keeps the session on authorization failure", async () => {
+    const client = new ApiClient("", vi.fn().mockResolvedValue(response(403)));
+    client.setSession(session);
+    await expect(client.request("/admin/categories")).rejects.toMatchObject({
+      statusCode: 403,
+    });
+    expect(client.hasSession()).toBe(true);
+    client.clear();
+  });
+  it("expires using the server timestamp", () => {
+    vi.useFakeTimers();
+    const client = new ApiClient();
+    client.setSession({
+      ...session,
+      expiresAt: new Date(Date.now() + 1000).toISOString(),
+    });
+    vi.advanceTimersByTime(1001);
+    expect(client.hasSession()).toBe(false);
+  });
+  it("maps network failures to a recoverable message", async () => {
+    const client = new ApiClient(
+      "",
+      vi.fn().mockRejectedValue(new Error("private details")),
+    );
+    await expect(client.request("/admin/auth/me")).rejects.toMatchObject({
+      statusCode: 0,
+      message: expect.stringContaining("Cannot reach"),
+    });
+  });
+  it.each([
+    "http://public.example",
+    "https://example.com/path",
+    "https://user:password@example.com",
+  ])("rejects unsafe origin %s", (origin) => {
+    expect(() => new ApiClient(origin)).toThrow();
+  });
+  it("rejects arbitrary endpoints", async () => {
+    await expect(
+      new ApiClient().request("https://example.com"),
+    ).rejects.toThrow("Unsupported API path");
+  });
+});

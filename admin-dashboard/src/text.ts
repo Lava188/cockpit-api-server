@@ -1,0 +1,21 @@
+// Keep user-facing labels here as the initial localization boundary.
+export const text = {
+  brand: "Shop TNS",
+  admin: "Administration",
+  overview: "Overview",
+  categories: "Categories",
+  createCategory: "Create category",
+  editCategory: "Edit category",
+  save: "Save changes",
+  cancel: "Cancel",
+  retry: "Retry",
+  logout: "Log out",
+  login: "Login",
+  password: "Password",
+  signIn: "Sign in",
+  planned: "Planned",
+  noCategories: "No categories on this page.",
+  pageScope: "Search and status filter apply only to this loaded page.",
+  saved: "Category saved.",
+  created: "Category created.",
+};

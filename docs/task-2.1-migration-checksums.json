@@ -1,0 +1,143 @@
+{
+  "baseline": "bd66e3c86927ab3b8a9459ebab75654f670a2b3b",
+  "checkpoint": "57ad19fb1f450a8b49b68ad2440c263a3c9ec4b4",
+  "algorithm": "SHA-256",
+  "allIdentical": true,
+  "migrations": [
+    {
+      "file": "001_initial.sql",
+      "sha256": "b0e2fa94cc09122012c79ff05d07408b36bd5d1406ce6e37f5a4a808a8483ee2",
+      "identical": true
+    },
+    {
+      "file": "002_sources.sql",
+      "sha256": "76f1a37b96f175443b2de0e8b26a01de3dd03bcaa26fb392141bdd78bc19c463",
+      "identical": true
+    },
+    {
+      "file": "003_request_admission.sql",
+      "sha256": "bb96f1fe47b13333687696e9190a079b99298a2646918fcb3ed138131069a02a",
+      "identical": true
+    },
+    {
+      "file": "004_admin_management.sql",
+      "sha256": "139ef9b185cf91839459bfa300aabd4decefe0f47a63ddf9b9ecd43007c3967e",
+      "identical": true
+    },
+    {
+      "file": "005_admin_session_safety.sql",
+      "sha256": "cb50076008f1e6f783a80e754a94a756f3061c0cf142045fd1a75472928274c3",
+      "identical": true
+    },
+    {
+      "file": "006_product_catalog_credit_engine.sql",
+      "sha256": "4645fdaced0e74d48c310682fbb1ae0e790967134d46e1adb18c9f04eec18500",
+      "identical": true
+    },
+    {
+      "file": "007_financial_integrity_source_policy.sql",
+      "sha256": "9b3b4a26de19a4e13a292e4d9d51203d0d4b75fde61738bfa095bbc9ab59ccc7",
+      "identical": true
+    },
+    {
+      "file": "008_gateway_billing_integration.sql",
+      "sha256": "e34913c87f8e28b905c61c2a73af10db2fdde8294201bdc3735df065b8225fa8",
+      "identical": true
+    },
+    {
+      "file": "009_gateway_billing_review_corrections.sql",
+      "sha256": "fdf4154dc6a7e885f6e405a3db6f960fcae9b8d435a1f276ba0da11cf44b266d",
+      "identical": true
+    },
+    {
+      "file": "010_billing_evidence_readiness.sql",
+      "sha256": "a891ede6c2ff6bbb6a656945a0462a1fa58bf85a724e4beb5c4662760424edcf",
+      "identical": true
+    },
+    {
+      "file": "011_subscription_catalog.sql",
+      "sha256": "dabeae13ece7756417b0558d162554c764eb7f4683f606bcb95b33b0e39cab61",
+      "identical": true
+    },
+    {
+      "file": "012_subscription_commercial_eligibility.sql",
+      "sha256": "8063142b8e5b6f2e2251f60d43ed7022838739c4024f5e3e5a1d341393444376",
+      "identical": true
+    },
+    {
+      "file": "013_subscription_gateway_foundation.sql",
+      "sha256": "5c8e9c14502d68623f8ffb9fa185597859d2c2978928671b0e45d82602172c24",
+      "identical": true
+    },
+    {
+      "file": "014_legacy_fulfillment_deactivation.sql",
+      "sha256": "a52fb109048722031bfe3eda81ba60968828e6d96e77243a850e248f2cf49a04",
+      "identical": true
+    },
+    {
+      "file": "015_source_identity_compatibility.sql",
+      "sha256": "223d029e3913f72b32cd396d387b050ca8836f8ac3f39b157bf455bd5dc27d11",
+      "identical": true
+    },
+    {
+      "file": "016_legacy_identity_review_safety.sql",
+      "sha256": "05298a94d4c05b1174066da5aad7e317cfa8103f7a1013ba151f27082b8bd852",
+      "identical": true
+    },
+    {
+      "file": "017_dynamic_inventory_reservations.sql",
+      "sha256": "a426c9d0c519962d2bd234768b32fdd0d964521f1dde448f5d7d62320e23bf1d",
+      "identical": true
+    },
+    {
+      "file": "018_expiration_worker_reliability.sql",
+      "sha256": "3b87021a2b7b00522fdd6205b92219281542d9a1ba758dc1203b28cbe6772028",
+      "identical": true
+    },
+    {
+      "file": "019_dedicated_allocation_fulfillment.sql",
+      "sha256": "8453134f7f40d2826e43239db11ad63909477d3834bb0a219e40e03a3089313a",
+      "identical": true
+    },
+    {
+      "file": "020_fulfillment_safety.sql",
+      "sha256": "905ed65fc13bf4396a6411b94d1831347eda0768d848ec00aac2c95c876dd858",
+      "identical": true
+    },
+    {
+      "file": "021_subscription_execution_admission.sql",
+      "sha256": "96c091561eda89d6a35bb03d4efa681a77941cd56d7c487e452bb9ba1b66fc39",
+      "identical": true
+    },
+    {
+      "file": "022_execution_admission_safety.sql",
+      "sha256": "a95abad171b8e7b3ad2b0863b1bf805137dc590b7e4173f0bf7fde7d1677c3df",
+      "identical": true
+    },
+    {
+      "file": "023_subscription_monitoring.sql",
+      "sha256": "5820c57efabe4f0873bb1de8aa4d14c123c809c866e0f6af1e0873de4e6d5360",
+      "identical": true
+    },
+    {
+      "file": "024_subscription_monitoring_safety.sql",
+      "sha256": "ddebde9dd6828f8c595c6ae19492d505a0074277de22aee77c97efd30a1fde2a",
+      "identical": true
+    },
+    {
+      "file": "025_operational_gateway.sql",
+      "sha256": "76904752964c7a6f98f2dd6dc4ec56ed3ad47ccca5520eb3fcf18dc80d7e1f80",
+      "identical": true
+    },
+    {
+      "file": "026_internal_real_authorization.sql",
+      "sha256": "4211eb97a2be2f5a70ff6829cf2df0fd2dea1adf4e4d17b72e8e498a47e0086f",
+      "identical": true
+    },
+    {
+      "file": "027_simplified_source_onboarding.sql",
+      "sha256": "082370c89a777802a348edb26923e07af27075a67f64c37b2a6a0671e2aa58d3",
+      "identical": true
+    }
+  ]
+}

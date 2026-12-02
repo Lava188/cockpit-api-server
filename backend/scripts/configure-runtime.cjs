@@ -6,9 +6,10 @@ const {randomBytes}=require('node:crypto');
 const dotenv=require('dotenv');
 const {Pool}=require('pg');
 const root=join(__dirname,'..');
+const environmentRoot=join(root,'..');
 let stage='local configuration';
 async function main(){
-  const envPath=join(root,'.env'),adminPath=join(root,'.env.admin');
+  const envPath=join(environmentRoot,'.env'),adminPath=join(environmentRoot,'.env.admin');
   const original=await fs.readFile(envPath,'utf8'),env=dotenv.parse(original);
   let adminText;try{adminText=await fs.readFile(adminPath,'utf8');}catch(e){if(e.code!=='ENOENT')throw e;}
   const adminEnv=adminText ? dotenv.parse(adminText) : {};

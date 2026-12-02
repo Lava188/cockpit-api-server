@@ -1,7 +1,8 @@
 import 'reflect-metadata';
 import { validateAdminPrivileges } from './admin/privileges.js';
 import { bootstrapAdmin } from './admin/auth.js';
-import 'dotenv/config';
+import { config as loadDotEnv } from 'dotenv';
+import { environmentFile } from './environment.js';
 import { Pool } from 'pg';
 import { ConfigService } from '@nestjs/config';
 import { validateConfig } from './config.js';
@@ -14,6 +15,7 @@ import { UpstreamPolicy } from './sources/upstream-policy.js';
 import { databaseOptions } from './database/connection.js';
 import { migrationOptions } from './database/connection.js';
 class CommandUnavailable extends Error {}
+loadDotEnv({ path: environmentFile(), quiet: true });
 async function main() {
   const [command, argument, expiration] = process.argv.slice(2);
   if (command==='billing-recover') throw new Error('Command unavailable');

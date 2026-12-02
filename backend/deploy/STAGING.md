@@ -1,9 +1,11 @@
+> Checkout path update: this directory is now `backend/deploy/`. Run local npm/node preparation from `backend/`; root private environment files and existing Compose/database identity are unchanged. Extracted runtime-kit paths below remain application-local. No staging operation was executed for the move.
+
 # Task 0.2.6.4 — Oracle ARM64 private staging
 
-> Hồ sơ staging lịch sử. Checkpoint cục bộ hiện hành dùng migration 024 và hai grants script đồng phiên bản. Việc triển khai staging cần phê duyệt riêng. Gateway giữ 503 sau xác thực. Quyền ghi outcome và chạy recovery dành cho test harness cục bộ. Chỉ Admin đọc được projection outcome quan sát. [Hợp đồng Task 1.5.4F](../docs/task-1.5.4f-usage-persistence-gateway-integration.md)
+> Hồ sơ staging lịch sử. Checkpoint cục bộ hiện hành dùng migration 024 và hai grants script đồng phiên bản. Việc triển khai staging cần phê duyệt riêng. Gateway giữ 503 sau xác thực. Quyền ghi outcome và chạy recovery dành cho test harness cục bộ. Chỉ Admin đọc được projection outcome quan sát. [Hợp đồng Task 1.5.4F](../../docs/task-1.5.4f-usage-persistence-gateway-integration.md)
 
 
-> Historical runbook. Live AI execution and financial recovery are unavailable in Task 1.5.3. The old live smoke commands and remote test aliases below apply to their original checkpoint. See the [current isolated local setup](../README.md#current-local-setup-powershell).
+> Historical runbook. Live AI execution and financial recovery are unavailable in Task 1.5.3. The old live smoke commands and remote test aliases below apply to their original checkpoint. See the [current isolated local setup](../../README.md#current-application-layout-and-windows-startup).
 
 This kit is prepared locally. No agent command in this checkpoint installs software,
 transfers files, starts services, changes policies, or changes infrastructure remotely.
@@ -148,7 +150,7 @@ Ubuntu glibc 2.39 meets Node's Linux ARM64 requirement. Actual ARM64 execution r
 a remote verification gate. The local Node version is recorded in each manifest.
 
 ```powershell
-Set-Location D:\cockpit-api-server
+Set-Location D:\cockpit-api-server\backend
 npm run build
 npm test
 # Explicit cloud test: reviewed additive migrations and only newly created fixture cleanup.
@@ -175,7 +177,7 @@ private key on Windows. In PowerShell, enter the filename and digest from the re
 review (not just the adjacent sidecar):
 
 ```powershell
-Set-Location D:\cockpit-api-server
+Set-Location D:\cockpit-api-server\backend
 $ReleaseName = Read-Host 'Reviewed gateway-ID.tar.gz filename'
 $Expected = Read-Host 'Reviewed SHA256 from release report'
 if ($ReleaseName -notmatch '^gateway-[a-f0-9]{16}\.tar\.gz$' -or $Expected -notmatch '^[a-fA-F0-9]{64}$') { throw 'Invalid release identity' }
@@ -281,7 +283,7 @@ existing CLI. This is an explicit administrative write on trusted Windows; no ow
 credential goes to the VPS. Do not display the captured object or use Tee-Object:
 
 ```powershell
-Set-Location D:\cockpit-api-server
+Set-Location D:\cockpit-api-server\backend
 $PrivateDir = Join-Path $PWD '.test-data\staging-operator'
 New-Item -ItemType Directory -Force $PrivateDir | Out-Null
 $ClientEnv = Join-Path $PrivateDir 'client.env'

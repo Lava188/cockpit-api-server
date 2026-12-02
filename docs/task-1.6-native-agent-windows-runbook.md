@@ -1,3 +1,5 @@
+> Current checkout path update (Task 2.1 closeout): run backend npm/node/scripts/deploy commands from `D:\cockpit-api-server\backend`. Load `%LOCALAPPDATA%\ShopTNS-Staging\load-env.ps1` while at the repository root, then change to `backend`. Compose and real `.env`/`.env.admin` remain at the root. See root README for current startup; existing staging needs no migration or grants rerun for the directory move. Historical acceptance evidence below is unchanged.
+
 ﻿# Task 1.6 · Nghiệm thu Native Codex trên Windows
 
 ## Pha A · Hợp đồng đã quan sát tại máy này
@@ -12,7 +14,7 @@
 Dùng PowerShell tương tác, Node 24, dependencies theo lockfile, Codex CLI 0.169.0 và Windows hỗ trợ MXC. Launcher dùng PostgreSQL embedded trên loopback. Mở sẵn workspace D:\Shop_TNS_Agent_Test để theo dõi diff. Workspace lúc bắt đầu chỉ có calculator.js, calculator.test.js và README.md của bài test.
 
 ```powershell
-Set-Location D:\cockpit-api-server
+Set-Location D:\cockpit-api-server\backend
 codex --version
 node --version
 npm.cmd run build
@@ -114,7 +116,7 @@ Marker `native-agent-owner-001` đã được dùng trong phiên trước. Dùng
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-Set-Location D:\cockpit-api-server
+Set-Location D:\cockpit-api-server\backend
 codex.exe --version
 node.exe --version
 npm.cmd run build
@@ -167,7 +169,7 @@ Codex tương tác có thể gửi thêm một POST tạo tiêu đề phiên v�
 Test sau chạy đúng lệnh Codex tương tác của launcher qua Windows pseudo console. Nó dùng Gateway trên loopback, upstream trong fixture và workspace calculator hiện có. Test này không cần private store hoặc supplier key.
 
 ```powershell
-Set-Location D:\cockpit-api-server
+Set-Location D:\cockpit-api-server\backend
 $env:SHOP_TNS_TEST_CODEX = (Get-Command codex.exe -CommandType Application | Select-Object -First 1).Source
 $env:SHOP_TNS_TEST_TTY_PYTHON = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
 $PtyPackages = Join-Path $env:TEMP 'shop-tns-f01-pywinpty'

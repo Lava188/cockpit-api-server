@@ -1,6 +1,76 @@
 # AI API Gateway MVP
 
-Task 2.1 Admin Dashboard lives in [`admin-dashboard/`](admin-dashboard/README.md), with independent frontend tooling, real Admin API adapters, and Category Management. See its [design specification](admin-dashboard/DESIGN.md) and [verification report](admin-dashboard/TASK-2.1-REPORT.md). Live staging and browser acceptance remain Owner-operated.
+Task 2.1 Admin Dashboard lives in [`frontend/`](frontend/README.md), with independent frontend tooling, real Admin API adapters, and Category Management. See its [design specification](frontend/DESIGN.md) and [verification report](frontend/TASK-2.1-REPORT.md). Live staging and browser acceptance remain Owner-operated.
+
+## Current application layout and Windows startup
+
+The accepted Task 2.1 checkpoint is `57ad19fb1f450a8b49b68ad2440c263a3c9ec4b4`. The Owner reported real Admin login and Catalog acceptance; exact browser viewport checks remain outstanding. The working tree now separates `backend/` and `frontend/` without a root npm workspace. See [reorganization verification](docs/task-2.1-closeout-reorganization.md).
+
+```text
+cockpit-api-server/
+  .agents/skills/           local installed skills (not committed)
+  backend/                 NestJS source, migrations, tests, scripts, deploy, npm package
+  frontend/                React dashboard, design, fonts, tests, npm package
+  docs/                    shared and historical records
+  docker-compose.yml       existing PostgreSQL orchestration
+  .env, .env.admin         existing ignored private files, not moved
+  .env.example, .env.admin.example
+  AGENTS.md, IMPLEMENTATION.md, README.md
+```
+
+PostgreSQL is the existing healthy `cockpit-api-server-postgres-1` container (`postgres:18-bookworm`) using `cockpit-api-server_postgres_data:/var/lib/postgresql`, with only `127.0.0.1:5432` published. Compose stays at the same root, preserving the project name `cockpit-api-server`. No container or volume recreation is needed. A read-only configuration check is `docker compose config --quiet` from the root. Do not reset the database or apply migrations for this reorganization.
+
+Backend, in a clean PowerShell terminal:
+
+```powershell
+Set-Location D:\cockpit-api-server
+. "$env:LOCALAPPDATA\ShopTNS-Staging\load-env.ps1"
+Set-Location D:\cockpit-api-server\backend
+$env:HOST = '127.0.0.1'
+$env:PORT = '3000'
+$env:GATEWAY_EXECUTION_MODE = 'off'
+npm.cmd ci --ignore-scripts
+npm.cmd run build
+if ($LASTEXITCODE -ne 0) { throw 'Backend build failed' }
+npm.cmd start
+```
+
+Backend: **http://127.0.0.1:3000**. Load the external loader while still at the repository root, then explicitly change to `backend/`, even if the loader changes directory. The external file was not modified. Process environment still takes precedence over `.env`; runtime and CLI resolve the original root `.env`, while the migrate/bootstrap/revoke npm scripts load `../.env.admin`. No duplicate secret files are needed. Extracted releases and Docker still resolve their application-local `.env` when used, with deployment-supplied environment taking precedence.
+
+Frontend, in a separate terminal (do not load backend secrets into this terminal):
+
+```powershell
+Set-Location D:\cockpit-api-server\frontend
+npm.cmd ci --ignore-scripts
+npm.cmd run dev
+```
+
+Frontend: **http://127.0.0.1:5173/**. Its proxy remains fixed to loopback port 3000; no CORS or API-path changes.
+
+Build/test commands (no staging access):
+
+```powershell
+Set-Location D:\cockpit-api-server\backend
+npm.cmd run build
+node --test --test-concurrency=1 test/database.test.cjs test/release.test.cjs
+# Historical full suites remain available as npm.cmd test / run test:integration / run test:remote.
+# Embedded-Postgres fixtures rehydrate their bundled native binaries when needed.
+
+Set-Location D:\cockpit-api-server\frontend
+npm.cmd run typecheck
+npm.cmd run build
+npm.cmd test
+```
+
+For a separately approved database lifecycle only, use `npm.cmd run migrate`, `npm.cmd run bootstrap -- <name>` and `npm.cmd run revoke -- <id>` from `backend/`. Do not run them against existing staging for this reorganization. Privilege SQL is now `backend/deploy/least-privilege.sql` and `backend/deploy/source-admin-privileges.sql`; the preserved setup/verification npm commands run from `backend/`. Release packaging runs from `backend/` and writes new artifacts under `backend/release/`, leaving existing root `release/` untouched. It remains allowlisted and secret-checked. Docker backend build: `docker build -t shop-tns-backend:local ./backend` from the root. Compose currently defines PostgreSQL only; no new backend service was added.
+
+Root `node_modules/`, `dist/`, `.test-data/`, `release/`, and generated-only `admin-dashboard/` were retained. Root `node_modules/` and `dist/`, plus `admin-dashboard/node_modules/` and `admin-dashboard/dist/`, are obsolete for the new commands and can be removed by the Owner after runtime acceptance. Preserve root `.test-data/` and `release/` unless their evidence/artifacts are separately reviewed. New test evidence is written under `backend/.test-data/`.
+
+Future locations are `frontend/src-tauri/` (Task 2.7), `telegram-bot/` (Task 3), `backend/src/procurement/` (Task 5) and optional `storefront/`. None is scaffolded.
+
+## Historical checkpoints and reference instructions
+
+The material below retains prior acceptance evidence and command examples. Backend-relative paths there now refer to `backend/`; use the startup instructions above for this checkout. Prior production/cloud gates remain separate.
 
 ## Shop TNS · Current development workflow
 
@@ -247,7 +317,7 @@ Sanitized results are written to `.test-data/real-e2e-latest.json` (Git/Docker i
 
 Verified on 2026-11-15 (Asia/Saigon): two real Cockpit E2E runs completed (four provider calls total), including a rerun after the redaction fix. JSON and SSE each used 11 input / 5 output / 16 total tokens matching Neon. The latest SSE arrived in 3 chunks / 9 parsed events. Both records survived a process restart in each run. Both newly issued test keys were revoked. Between runs, a migration rerun preserved the first client's key and both usage rows, including their row fingerprints. The isolated automated suite passed 28 tests, and the production dependency audit reported zero known vulnerabilities at verification time. The security review reproduced and fixed credential redaction in JSON property names, with JSON and SSE regressions. The forwarding and streaming implementation is unchanged.
 
-Task 0.2.6 baseline, 2026-11-16 (Asia/Saigon): the development runtime uses a separate restricted Neon login with no memberships, `neon_superuser`, object ownership, schema/database CREATE or TEMP rights. Baseline live permission-denial checks, real JSON/SSE/persistence/restart, Neon mock smoke and 29 automated tests passed. Migrations/provisioning retain a separate privileged direct credential. The current runtime-only ARM64 installation, policy checks and verification gates are in [deploy/STAGING.md](deploy/STAGING.md). The operator has completed read-only VPS inspection; remote installation, HTTPS/systemd tests, effective firewall/tailnet policy and restoration remain unverified. No public deployment is approved.
+Task 0.2.6 baseline, 2026-11-16 (Asia/Saigon): the development runtime uses a separate restricted Neon login with no memberships, `neon_superuser`, object ownership, schema/database CREATE or TEMP rights. Baseline live permission-denial checks, real JSON/SSE/persistence/restart, Neon mock smoke and 29 automated tests passed. Migrations/provisioning retain a separate privileged direct credential. The current runtime-only ARM64 installation, policy checks and verification gates are in [deploy/STAGING.md](backend/deploy/STAGING.md). The operator has completed read-only VPS inspection; remote installation, HTTPS/systemd tests, effective firewall/tailnet policy and restoration remain unverified. No public deployment is approved.
 
 ## Deployment
 
@@ -280,9 +350,9 @@ No VPS deployment is performed. Real deployment requires access details and expl
 
 > The linked staging runbook records prior deployment and provider probes. Maintenance uses the current local probe below. No staging run was performed for this task.
 
-Follow [deploy/STAGING.md](deploy/STAGING.md) for the exact PowerShell/Ubuntu commands and security gates. Checkpoint A was completed by the operator on Ubuntu ARM64; this kit makes no remote changes. The runtime-only installer never migrates and needs no admin URL. It verifies immutable release contents, installs production dependencies natively, seals files as root, and runs Neon preflight before systemd startup. A separate loopback-only mock service provides JSON/incremental SSE with deterministic usage. First smoke uses an SSH tunnel, then private Tailscale Serve after policy review. No public ports or Funnel are authorized. Backup restoration and remote security checks remain open gates.
+Follow [deploy/STAGING.md](backend/deploy/STAGING.md) for the exact PowerShell/Ubuntu commands and security gates. Checkpoint A was completed by the operator on Ubuntu ARM64; this kit makes no remote changes. The runtime-only installer never migrates and needs no admin URL. It verifies immutable release contents, installs production dependencies natively, seals files as root, and runs Neon preflight before systemd startup. A separate loopback-only mock service provides JSON/incremental SSE with deterministic usage. First smoke uses an SSH tunnel, then private Tailscale Serve after policy review. No public ports or Funnel are authorized. Backup restoration and remote security checks remain open gates.
 
-Local preparation results, including the intermittent pre-existing disconnect test and remaining remote gates, are recorded in [deploy/READINESS.md](deploy/READINESS.md).
+Local preparation results, including the intermittent pre-existing disconnect test and remaining remote gates, are recorded in [deploy/READINESS.md](backend/deploy/READINESS.md).
 
 ```powershell
 npm run mock:staging

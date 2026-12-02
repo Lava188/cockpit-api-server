@@ -1,3 +1,5 @@
+> Current checkout path update (Task 2.1 closeout): run backend npm/node/scripts/deploy commands from `D:\cockpit-api-server\backend`. Load `%LOCALAPPDATA%\ShopTNS-Staging\load-env.ps1` while at the repository root, then change to `backend`. Compose and real `.env`/`.env.admin` remain at the root. See root README for current startup; existing staging needs no migration or grants rerun for the directory move. Historical acceptance evidence below is unchanged.
+
 # Task 1.7 — Vận hành Shop TNS Gateway trên Windows
 
 ## 1. Chuẩn bị DB và cấu hình
@@ -30,7 +32,7 @@ Trong mỗi cửa sổ PowerShell, đặt các biến runtime từ kho bí mật
 Dùng env của môi trường kiểm soát cho các lệnh bên dưới. Tránh nạp cấu hình .env/.env.admin của môi trường khác. Chạy build và migration một lần bằng role migration, sau đó cài ACL cho cả hai role. Với psql, đặt PGHOST, PGPORT, PGDATABASE và PGUSER cho cùng DB dev/staging. Nếu dùng Neon, đặt PGSSLMODE=verify-full và kết nối tới host trực tiếp. -W hỏi mật khẩu DB mà không đưa vào lịch sử lệnh.
 
 ~~~powershell
-Set-Location D:\cockpit-api-server
+Set-Location D:\cockpit-api-server\backend
 npm run build
 if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
 node dist/cli.js migrate

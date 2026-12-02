@@ -1,6 +1,6 @@
 # Admin API contract · Task 1.5.7
 
-Ordinary NestJS application at Git `d911003feef1d35d65a60688adef390a053d459f` (migrations 001–024). Routes below come from the six controllers registered in [AdminModule](../src/admin/admin.module.ts). Status describes the ordinary HTTP surface. Read-only routes can expose synthetic records previously created in isolated tests.
+Ordinary NestJS application at Git `d911003feef1d35d65a60688adef390a053d459f` (migrations 001–024). Routes below come from the six controllers registered in [AdminModule](../backend/src/admin/admin.module.ts). Status describes the ordinary HTTP surface. Read-only routes can expose synthetic records previously created in isolated tests.
 
 ## Shared HTTP contract
 

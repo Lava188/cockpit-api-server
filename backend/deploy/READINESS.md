@@ -1,8 +1,8 @@
 # Task 0.2.6.4 local preparation evidence
 
-> Task 1.5.4G xác minh backend với PostgreSQL tạm, synthetic payment và mock provider loopback. Cần xác minh protocol, Agent, allowance và payment provider thật trước quyết định phát hành. Production Gateway ở MAINTENANCE, real payment ở DISABLED và commercial release ở NOT APPROVED. [Trạng thái release Task G](../docs/task-1.5.4g-end-to-end-acceptance.md)
+> Task 1.5.4G xác minh backend với PostgreSQL tạm, synthetic payment và mock provider loopback. Cần xác minh protocol, Agent, allowance và payment provider thật trước quyết định phát hành. Production Gateway ở MAINTENANCE, real payment ở DISABLED và commercial release ở NOT APPROVED. [Trạng thái release Task G](../../docs/task-1.5.4g-end-to-end-acceptance.md)
 
-> Hồ sơ triển khai lịch sử. Checkpoint cục bộ hiện hành dùng migration 024 và hai grants script đồng phiên bản. Trước đợt triển khai được phê duyệt riêng, dừng instance cũ, sao lưu dữ liệu, chạy migration bằng role owner, áp dụng grants, kiểm tra quyền và khởi động phiên bản tương ứng. Chỉ Admin đọc được projection outcome quan sát. Admission, dispatch, giám sát và worker recovery được gọi trong fixture cô lập. Gateway giữ 503 sau xác thực. [Hợp đồng Task 1.5.4F](../docs/task-1.5.4f-usage-persistence-gateway-integration.md)
+> Hồ sơ triển khai lịch sử. Checkpoint cục bộ hiện hành dùng migration 024 và hai grants script đồng phiên bản. Trước đợt triển khai được phê duyệt riêng, dừng instance cũ, sao lưu dữ liệu, chạy migration bằng role owner, áp dụng grants, kiểm tra quyền và khởi động phiên bản tương ứng. Chỉ Admin đọc được projection outcome quan sát. Admission, dispatch, giám sát và worker recovery được gọi trong fixture cô lập. Gateway giữ 503 sau xác thực. [Hợp đồng Task 1.5.4F](../../docs/task-1.5.4f-usage-persistence-gateway-integration.md)
 
 
 Date: 2026-11-16, Asia/Saigon. No remote commands, transfer, installation,

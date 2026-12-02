@@ -56,3 +56,7 @@ Accepted recommendations: Inter, restrained functional layout, visible keyboard 
 Keep UI text in feature modules and common labels in `src/text.ts` as a straightforward localization boundary. All current UI is English. Support password managers and paste. Inputs have visible labels and inline validation; status colors supplement words. Skip link bypasses the full navigation; keyboard focus remains visible. Layout has reduced-motion overrides. Table rows are not clickable surfaces: explicit name and edit buttons are keyboard accessible. Technical identifiers wrap in details; long descriptions are fully readable there.
 
 Do not claim measured browser accessibility or viewport conformance until browser verification is performed. Task 2.1 automated checks exercise jsdom behavior; native browser automation was stopped by the computer-use policy because the active URL could not be established reliably. Screenshots and exact viewport verification remain Owner acceptance items.
+
+## Closeout layout correction
+
+Planned navigation labels use a flex text/badge row with explicit line heights. Expanded menu rows grow from a 32px minimum to accommodate wrapped labels rather than clipping text. Icons and Planned badges are centered; full labels remain in menu titles, including collapsed tooltips. Sidebar content does not shrink to fit a short viewport, and a thin scrollbar remains usable. Layout is the only UI change; planned items remain disabled.

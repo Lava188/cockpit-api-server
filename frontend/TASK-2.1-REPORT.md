@@ -130,3 +130,7 @@ Phase A checks: frontend TypeScript, production build and all 25 fixture tests p
 Reviewed the local `.agents/skills/` inventory (seven skill directories, 172 candidate files) and provenance information. Only one bundled skill includes a top-level license file; complete redistribution/licensing review of UI/UX Pro Max and the other bundles is not established. Preserve them locally at the repository root and explicitly exclude `.agents/` from the checkpoint by staging only the reviewed README and frontend files. This decision does not remove or disable the installed skill.
 
 **Readiness: functional foundation accepted by the Owner; automated checks passed; exact browser layout acceptance remains outstanding.**
+
+## Repository reorganization
+
+The accepted frontend moved from `admin-dashboard/` to `frontend/` after checkpoint `57ad19fb1f450a8b49b68ad2440c263a3c9ec4b4`. Historical paths and evidence above describe the original implementation. Current commands are in `frontend/README.md` and the root README. See `../docs/task-2.1-closeout-reorganization.md` for migration, backend and Compose preservation evidence.

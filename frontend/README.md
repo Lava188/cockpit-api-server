@@ -1,15 +1,15 @@
 # Shop TNS Admin · Task 2.1
 
-Local React / TypeScript / Vite dashboard with Refine v5, Ant Design and React Router. Backend remains in the repository root. No Tauri, Rust, new service or database.
+Local React / TypeScript / Vite dashboard with Refine v5, Ant Design and React Router. Backend now lives in `../backend/`; shared configuration remains at the repository root. No Tauri, Rust, new service or database.
 
 ## Windows startup
 
-Start the existing PostgreSQL container and NestJS using the Owner's established external staging environment loader. Keep `GATEWAY_EXECUTION_MODE=off`. Do not copy that loader or its secrets into this directory. Backend should listen at `http://127.0.0.1:3000` (the backend's default port). If its local port differs, change only the fixed loopback proxy target in `vite.config.ts`.
+Use the existing PostgreSQL container and start NestJS from `backend/` after loading `%LOCALAPPDATA%\ShopTNS-Staging\load-env.ps1` from the repository root. See the root README for exact commands. Do not recreate the healthy container. Keep `GATEWAY_EXECUTION_MODE=off`. Do not copy that loader or its secrets into this directory. Backend should listen at `http://127.0.0.1:3000` (the backend's default port). If its local port differs, change only the fixed loopback proxy target in `vite.config.ts`.
 
 In a separate PowerShell terminal:
 
 ```powershell
-Set-Location D:\cockpit-api-server\admin-dashboard
+Set-Location D:\cockpit-api-server\frontend
 npm.cmd ci
 npm.cmd run dev
 ```
@@ -19,7 +19,7 @@ Open **http://127.0.0.1:5173/** (login: `/login`, categories: `/catalog/categori
 Checks:
 
 ```powershell
-Set-Location D:\cockpit-api-server\admin-dashboard
+Set-Location D:\cockpit-api-server\frontend
 npm.cmd run typecheck
 npm.cmd test
 npm.cmd run build

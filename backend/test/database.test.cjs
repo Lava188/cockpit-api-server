@@ -2,6 +2,21 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {database}=require('./helpers.cjs');
 
+test('environment discovery preserves root checkout files and standalone release paths',async t=>{
+  const {environmentDirectory,environmentFile}=await import('../dist/environment.js');
+  const {mkdtemp,mkdir,rm}=require('node:fs/promises');
+  const {join,resolve}=require('node:path');
+  const {tmpdir}=require('node:os');
+  const fixture=await mkdtemp(join(tmpdir(),'shop-tns-paths-'));
+  t.after(()=>rm(fixture,{recursive:true,force:true}));
+  await mkdir(join(fixture,'.git'));
+  await mkdir(join(fixture,'backend'));
+  assert.equal(environmentDirectory(join(fixture,'backend')),fixture);
+  assert.equal(environmentDirectory(join(fixture,'release')),join(fixture,'release'));
+  assert.equal(environmentFile(),resolve(__dirname,'../../.env'));
+  assert.equal(environmentFile('.env.admin'),resolve(__dirname,'../../.env.admin'));
+});
+
 test('Neon connections enforce verified TLS and select direct migrations',async()=>{
   const {databaseOptions,migrationOptions}=await import('../dist/database/connection.js');
   const {Client}=require('pg');

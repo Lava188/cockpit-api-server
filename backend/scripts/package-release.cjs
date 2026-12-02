@@ -6,6 +6,7 @@ const {promisify}=require('node:util');
 const {candidateFiles,checkFiles}=require('./secret-check.cjs');
 const {verifyRelease}=require('./verify-release.cjs');
 const run=promisify(execFile),root=path.join(__dirname,'..');
+const repositoryRoot=path.join(root,'..');
 async function walk(base,prefix=''){
   const result=[];for(const e of await fs.readdir(path.join(base,prefix),{withFileTypes:true})){
     const relative=path.posix.join(prefix,e.name);if(e.isSymbolicLink())throw new Error('Symlink in release inputs');
@@ -13,12 +14,17 @@ async function walk(base,prefix=''){
   }return result.sort();
 }
 async function main(){
-  const inputs=await candidateFiles();await checkFiles(root,inputs);
-  const source={};for(const file of inputs)source[file]=createHash('sha256').update(await fs.readFile(path.join(root,file))).digest('hex');
+  const inputs=await candidateFiles();await checkFiles(repositoryRoot,inputs);
+  const source={};for(const file of inputs)source[file]=createHash('sha256').update(await fs.readFile(path.join(repositoryRoot,file))).digest('hex');
   const outputRoot=path.resolve(root,'release');await fs.mkdir(outputRoot,{recursive:true});
   const staging=path.join(outputRoot,'stage-'+randomUUID());await fs.mkdir(staging);
   try{
     for(const file of ['package.json','package-lock.json'])await fs.copyFile(path.join(root,file),path.join(staging,file));
+    // An extracted runtime kit is self-contained, unlike the two-app checkout.
+    const packagePath=path.join(staging,'package.json');
+    const packageJson=JSON.parse(await fs.readFile(packagePath,'utf8'));
+    for(const name of ['migrate','bootstrap','revoke'])packageJson.scripts[name]=packageJson.scripts[name].replace('../.env.admin','.env.admin');
+    await fs.writeFile(packagePath,JSON.stringify(packageJson,null,2)+'\n');
     for(const dir of ['dist','migrations'])await fs.cp(path.join(root,dir),path.join(staging,dir),{recursive:true,dereference:false});
     await fs.mkdir(path.join(staging,'deploy'));
     for(const file of ['STAGING.md','READINESS.md','release.sh','install-node-arm64.sh','gateway.service.example','mock.service.example','mock-upstream.cjs','check-staging.cjs','mock-runtime.env.example','runtime.env.example'])

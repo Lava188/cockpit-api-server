@@ -4,9 +4,10 @@ const {randomUUID}=require('node:crypto');
 const dotenv=require('dotenv');
 const {Pool}=require('pg');
 const root=join(__dirname,'..');
+const environmentRoot=join(root,'..');
 async function main(){
-  const env=dotenv.parse(await fs.readFile(join(root,'.env'),'utf8'));
-  const adminEnv=dotenv.parse(await fs.readFile(join(root,'.env.admin'),'utf8'));
+  const env=dotenv.parse(await fs.readFile(join(environmentRoot,'.env'),'utf8'));
+  const adminEnv=dotenv.parse(await fs.readFile(join(environmentRoot,'.env.admin'),'utf8'));
   const {databaseOptions,migrationOptions}=await import('../dist/database/connection.js');
   const runtime=new Pool(databaseOptions(env.DATABASE_URL)),admin=new Pool(migrationOptions({...env,...adminEnv}));
   runtime.on('error',()=>{});admin.on('error',()=>{});

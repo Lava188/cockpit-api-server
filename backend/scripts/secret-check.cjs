@@ -4,10 +4,15 @@ const {join}=require('node:path');
 const {execFile}=require('node:child_process');
 const {promisify}=require('node:util');
 const dotenv=require('dotenv');
-const root=join(__dirname,'..');
+const root=join(__dirname,'../..');
 async function candidateFiles(){
   const {stdout}=await promisify(execFile)('git',['ls-files','--cached','--others','--exclude-standard','-z'],{cwd:root,maxBuffer:8*1024*1024,windowsHide:true});
-  return [...new Set(stdout.split('\0').filter(Boolean))];
+  const candidates=[...new Set(stdout.split('\0').filter(Boolean))];
+  // During an unstaged move Git still lists the removed old paths.
+  return (await Promise.all(candidates.map(async name=>{
+    try { await fs.access(join(root,name)); return name; }
+    catch(error) { if(error.code==='ENOENT')return null; throw error; }
+  }))).filter(Boolean);
 }
 async function checkFiles(base,files){
   const secrets=[],shortSecrets=[];

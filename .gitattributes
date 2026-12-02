@@ -3,6 +3,7 @@
 *.sql text eol=lf
 # Applied migration checksums use exact bytes. Never normalize these on checkout.
 migrations/*.sql -text
+backend/migrations/*.sql -text
 *.service.example text eol=lf
 *.timer.example text eol=lf
 *.conf.example text eol=lf

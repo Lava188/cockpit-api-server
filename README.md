@@ -1,8 +1,10 @@
 # AI API Gateway MVP
 
-The Admin Dashboard lives in [`frontend/`](frontend/README.md) with independent frontend tooling and an API-backed Catalog workspace. See the [Task 2.2 report](docs/task-2.2-catalog-management.md) for the implementation, verification and Owner acceptance workflow.
+The Admin Dashboard lives in [`frontend/`](frontend/README.md) with independent frontend tooling and an API-backed Catalog workspace. See [Task 2.2R](docs/task-2.2r-source-driven-model-access.md) for the current Source-driven Catalog and Owner acceptance. See the [Task 2.2 report](docs/task-2.2-catalog-management.md) for historical Catalog acceptance evidence.
 
 ## Current application layout and Windows startup
+
+This checkout requires migration 028. For an existing staging database, use the [Owner-operated migration and verification steps](docs/task-2.2r-source-driven-model-access.md#owner-acceptance).
 
 The accepted Task 2.1 checkpoint is `57ad19fb1f450a8b49b68ad2440c263a3c9ec4b4`. The Owner reported real Admin login and Catalog acceptance; exact browser viewport checks remain outstanding. The working tree now separates `backend/` and `frontend/` without a root npm workspace. See [reorganization verification](docs/task-2.1-closeout-reorganization.md).
 
@@ -139,9 +141,9 @@ See [dependency audit](docs/subscription-gateway-dependency-audit.md), [future i
 
 ## Task 1.5.2 — Historical Subscription catalog checkpoint
 
-Admin can configure Category → Product → Service Tier → Plan → Plan Version. A new Product requires an active Category. A Plan fixes one Tier and one duration in exact seconds. Publishing snapshots the Tier name, code, description and requirements with the exact XTR integer price and explicit Model Rights. A new publication retires the previous current version atomically. Existing purchased terms and rights are immutable.
+Admin can configure Category → Product → Service Tier → Plan → Plan Version. A new Product requires an active Category. A Plan fixes one Tier and one duration in exact seconds. Publishing snapshots the Tier name, code, description and requirements with the exact XTR integer price and immutable model access policy. The dashboard publishes Source-driven access by default. Earlier versions keep their explicit model rights. A new publication retires the previous current version atomically. Existing purchased terms and rights are immutable.
 
-New commercial records are `SUBSCRIPTION`. Historical `LEGACY_CREDIT` records retain their original values, Ledger order and authorized read access. Subscription versions have `credit_units: null`. Model Rights have `tariffId: null`. Pending Subscription Entitlements have `credit_applicable: false`, NULL wallet and validity fields, and `source_allocation_status: "NOT_IMPLEMENTED"`.
+New commercial records are `SUBSCRIPTION`. Historical `LEGACY_CREDIT` records retain their original values, Ledger order and authorized read access. Subscription versions have `credit_units: null`. Explicit Subscription Model Rights have `tariffId: null`. Source-driven versions have an empty `model_rights` array and an explicit `INHERIT_SOURCE` policy. Pending Subscription Entitlements have `credit_applicable: false`, NULL wallet and validity fields, and `source_allocation_status: "NOT_IMPLEMENTED"`.
 
 | Admin route | Contract |
 | --- | --- |
@@ -199,7 +201,7 @@ docker compose up -d postgres
 npm run migrate
 ```
 
-As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. After migration **024**, apply both current grants scripts. Substitute the configured owner and database names if they differ from the Compose defaults.
+As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. For fresh provisioning, apply both current grants scripts after migration **028**. Substitute the configured owner and database names if they differ from the Compose defaults.
 
 ```powershell
 Get-Content -Raw deploy/least-privilege.sql | docker compose exec -T postgres psql -U gateway -d gateway -v ON_ERROR_STOP=1

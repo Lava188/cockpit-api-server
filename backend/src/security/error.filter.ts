@@ -2,7 +2,7 @@ import { ArgumentsHost, Catch, ExceptionFilter, HttpException } from '@nestjs/co
 import { NativeAgentCompatibilityError } from '../protocol/native-agent.js';
 import type { Response } from 'express';
 const accessStatus = {
-  internal_scope_request_limit:400, gateway_maintenance:503, gateway_overloaded:429, payload_too_large:413,
+  internal_scope_request_limit:400, gateway_maintenance:503, source_model_list_unavailable:503, gateway_overloaded:429, payload_too_large:413,
   subscription_access_denied:403, subscription_access_changed:403,
   customer_unavailable:403, api_key_unavailable:401, entitlement_revoked:403, entitlement_inactive:403,
   entitlement_expired:403, allocation_unavailable:503, model_unauthorized:403,

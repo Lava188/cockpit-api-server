@@ -312,19 +312,22 @@ export class CatalogManagement {
   }
 
   publishVersion(actor: string, plan: string, input: unknown) {
-    const b=v.object(input,['serviceTierId','durationSeconds','priceAmount','currency','modelRights']);
+    const b=v.object(input,['serviceTierId','durationSeconds','priceAmount','currency','modelRights','modelAccessPolicy']);
     const price=exactInteger(b.priceAmount).toString();
     const currency=v.enumeration(b.currency,['XTR']);
-    if (!Array.isArray(b.modelRights) || !b.modelRights.length || b.modelRights.length>200) return v.invalid();
-    const rights=b.modelRights.map(item=>{
-      const r=v.object(item,['productModelId']);
-      return v.uuid(r.productModelId).toLowerCase();
-    });
-    if (new Set(rights).size!==rights.length) return v.invalid();
+    const modelAccessPolicy=b.modelAccessPolicy===undefined
+      ? (b.modelRights===undefined ? 'INHERIT_SOURCE' : 'EXPLICIT_MODEL_RIGHTS')
+      : v.enumeration(b.modelAccessPolicy,['INHERIT_SOURCE','EXPLICIT_MODEL_RIGHTS']);
+    let rights: string[] | null=null;
+    if (modelAccessPolicy==='EXPLICIT_MODEL_RIGHTS') {
+      if (!Array.isArray(b.modelRights) || !b.modelRights.length || b.modelRights.length>200) return v.invalid();
+      rights=b.modelRights.map(item=>v.uuid(v.object(item,['productModelId']).productModelId).toLowerCase());
+      if (new Set(rights).size!==rights.length) return v.invalid();
+    } else if (b.modelRights!==undefined) return v.invalid();
     const params=[v.uuid(plan),v.uuid(b.serviceTierId),duration(b.durationSeconds),price,currency,rights];
     return auditedMutation(this.db,actor,'PLAN_VERSION_PUBLISH','plan_version',async c=>{
       const {id}=await one(c,'SELECT public.subscription_publish_plan($1,$2,$3,$4,$5,$6) AS id',params);
-      return {id,result:await this.version(c,plan,id),metadata:{planId:plan,modelCount:rights.length}};
+      return {id,result:await this.version(c,plan,id),metadata:{planId:plan,modelAccessPolicy,modelCount:rights?.length ?? 0}};
     });
   }
 

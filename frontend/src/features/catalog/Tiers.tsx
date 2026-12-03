@@ -95,15 +95,15 @@ function TierEditor({ productId, tier, close }: { productId: string; tier?: Serv
     <NameField />
     <DescriptionField />
     {tier && <StatusField />}
-    <p className="metadata">Configure the requirements a source must meet for this tier.</p>
-    <Form.Item name="requiredCapabilities" label="Required capabilities" extra="Enter up to 32 lowercase identifiers. Press Enter to add each one."
+    <p className="metadata">Set minimum Source requirements when the tier needs them.</p>
+    <Form.Item name="requiredCapabilities" label="Required capabilities" extra="Optional. Enter up to 32 capability identifiers. Press Enter to add each one."
       rules={[{ validator: async (_, value?: string[]) => {
         if (value && (value.length > 32 || value.some(item => !/^[a-z][a-z0-9_.-]{0,63}$/.test(item))))
           throw new Error("Use unique identifiers with up to 64 lowercase letters, digits, underscores, periods or hyphens. Start with a letter.");
       } }]}>
       <Select mode="tags" options={[]} tokenSeparators={[","]} />
     </Form.Item>
-    <Form.Item name="usageAllowanceRef" label="Usage allowance reference"><Input maxLength={160} /></Form.Item>
-    <Form.Item name="resetPolicyRef" label="Reset policy reference"><Input maxLength={160} /></Form.Item>
+    <Form.Item name="usageAllowanceRef" label="Usage allowance reference" extra="Optional. Set this when the tier requires a specific upstream allowance arrangement."><Input maxLength={160} /></Form.Item>
+    <Form.Item name="resetPolicyRef" label="Reset policy reference" extra="Optional. Set this when the tier requires a specific upstream reset policy."><Input maxLength={160} /></Form.Item>
   </CatalogEditor>;
 }

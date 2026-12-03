@@ -51,7 +51,7 @@ const adminPolicy: TablePolicy = {
   product_models: {'SELECT':'*','INSERT':['product_id','public_model_id','protocol','status'],'UPDATE':['status','updated_at']},
   source_model_mappings: {'SELECT':'*'},
   plans: {'SELECT':['id','product_id','code','name','status','created_at','updated_at','commercial_kind','service_tier_id','duration_seconds'],'UPDATE':['name','status','updated_at']},
-  plan_versions: {'SELECT':['id','plan_id','product_id','version','credit_units','duration_seconds','price_amount','currency','publication_status','created_at','published_at','commercial_kind','service_tier_id','tier_snapshot']},
+  plan_versions: {'SELECT':['id','plan_id','product_id','version','credit_units','duration_seconds','price_amount','currency','publication_status','created_at','published_at','commercial_kind','service_tier_id','tier_snapshot','model_access_policy']},
   model_tariffs: {'SELECT':'*'},
   plan_version_models: {'SELECT':['plan_version_id','product_id','product_model_id','tariff_id','commercial_kind']},
   entitlements: {'SELECT':['id','client_id','plan_version_id','status','starts_at','expires_at','activated_at','revoked_at','balance_units','reserved_units','grant_reference','grant_reason','grant_actor','grant_immediate','created_at','commercial_kind']},
@@ -234,11 +234,11 @@ export async function validateGatewayPrivileges(pool: Queryable) {
 }
 
 async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy) {
-  const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql','019_dedicated_allocation_fulfillment.sql','020_fulfillment_safety.sql','021_subscription_execution_admission.sql','022_execution_admission_safety.sql','023_subscription_monitoring.sql','024_subscription_monitoring_safety.sql','025_operational_gateway.sql','026_internal_real_authorization.sql','027_simplified_source_onboarding.sql'];
+  const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql','019_dedicated_allocation_fulfillment.sql','020_fulfillment_safety.sql','021_subscription_execution_admission.sql','022_execution_admission_safety.sql','023_subscription_monitoring.sql','024_subscription_monitoring_safety.sql','025_operational_gateway.sql','026_internal_real_authorization.sql','027_simplified_source_onboarding.sql','028_source_driven_model_access.sql'];
   const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) THEN checksum END AS checksum FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
       '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[])`,[sourceMigrations]);
-  if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 027');
+  if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 028');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
     if (migrations.rows.find(row=>row.version===file)?.checksum!==createHash('sha256').update(bytes).digest('hex'))

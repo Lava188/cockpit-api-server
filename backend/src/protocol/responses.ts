@@ -52,6 +52,7 @@ export function outputBoundIssue(value:unknown, cap:number):string|null {
 }
 export function safeResponsesError(value: unknown) {
   const error = record(value) ? value : {};
+  if (error.code === 'model_not_found') return {code: 'model_not_found', type: 'upstream_error', message: 'Model unavailable from the assigned Source'};
   if (error.code === 'insufficient_quota') return {code: 'insufficient_quota', type: 'insufficient_quota', message: 'Supplier quota exhausted'};
   if (error.code === 'rate_limit_exceeded') return {code: 'rate_limit_exceeded', type: 'rate_limit_error', message: 'Supplier rate limit reached'};
   if (typeof error.param === 'string' && ['max_output_tokens', 'instructions', 'tools', 'tool_choice',

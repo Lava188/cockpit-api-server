@@ -1,10 +1,10 @@
-import { Alert, App, Button, Descriptions, Drawer, Form, Input, Popconfirm, Select, Space } from "antd";
+import { Alert, App, Button, Descriptions, Drawer, Form, Input, Popconfirm, Space } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { ApiError } from "../../api/client";
-import type { Plan, PlanInventory, PlanPublication, PlanVersion, ProductModel } from "../../api/contracts";
+import type { Plan, PlanInventory, PlanPublication, PlanVersion, Product, ServiceTier } from "../../api/contracts";
 import { ErrorState, StatusTag } from "../../components/shared";
-import { useCatalogMutation, useCatalogOptions, useCatalogPage, useCatalogRecord } from "./queries";
+import { useCatalogMutation, useCatalogPage, useCatalogRecord } from "./queries";
 import { CatalogTable, QueryContent, RequirementsDetails, utc } from "./shared";
 import { durationLabel, validPrice } from "./terms";
 
@@ -33,6 +33,8 @@ export function Inventory({ plan }: { plan: Plan }) {
   </section>;
 }
 
+const inheritedAccess = "Eligible models are inherited from the assigned Source.";
+
 export function PlanVersions({ plan }: { plan: Plan }) {
   const [params, setParams] = useSearchParams();
   const [page, setPage] = useState(1);
@@ -48,7 +50,8 @@ export function PlanVersions({ plan }: { plan: Plan }) {
         { title: "Version", render: (_, row) => <Link to={`?versionId=${row.id}`}>v{row.version}</Link> },
         { title: "Price", render: (_, row) => <span>{row.price_amount} {row.currency}</span> },
         { title: "Duration", render: (_, row) => durationLabel(row.duration_seconds) },
-        { title: "Model rights", render: (_, row) => row.model_rights.length },
+        { title: "Model access", render: (_, row) => row.model_access_policy === "INHERIT_SOURCE"
+          ? "Inherited from Source" : "Historical explicit rights" },
         { title: "Status", dataIndex: "publication_status", render: value => <StatusTag status={value} /> },
         { title: "Published (UTC)", render: (_, row) => row.published_at ? utc(row.published_at) : "—" },
       ]} />
@@ -74,8 +77,13 @@ function VersionDetail({ plan, id, close }: { plan: Plan; id: string; close: () 
         { key: "created", label: "Created", children: utc(version.created_at) },
         { key: "published", label: "Published", children: version.published_at ? utc(version.published_at) : "—" },
       ]} />
-      <h2>Model rights</h2>
-      <ul>{version.model_rights.map(right => <li key={right.productModelId}><code>{right.publicModelId}</code></li>)}</ul>
+      <h2>Model access</h2>
+      {version.model_access_policy === "INHERIT_SOURCE" ? <p>{inheritedAccess}</p> : <>
+        <p>Historical explicit rights</p>
+        {version.model_rights.length
+          ? <ul>{version.model_rights.map(right => <li key={right.productModelId}><code>{right.publicModelId}</code></li>)}</ul>
+          : <p>No model rights recorded.</p>}
+      </>}
       {version.tier_snapshot && <>
         <h2>Service tier at publication</h2>
         <p>{version.tier_snapshot.name} · <code>{version.tier_snapshot.code}</code></p>
@@ -93,25 +101,22 @@ function VersionDetail({ plan, id, close }: { plan: Plan; id: string; close: () 
   </Drawer>;
 }
 
-type PublicationFields = { priceAmount: string; modelIds: string[] };
+type PublicationFields = { priceAmount: string };
 
 function PublishVersion({ plan, close, published }: { plan: Plan; close: () => void; published: (id: string) => void }) {
-  const models = useCatalogOptions<ProductModel>("models", { parent: plan.product_id, filters: { status: "ACTIVE" } });
+  const product = useCatalogRecord<Product>("products", plan.product_id);
+  const tier = useCatalogRecord<ServiceTier>("service-tiers", plan.service_tier_id ?? undefined, plan.product_id);
   const [summary, setSummary] = useState<PublicationFields>();
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const mutation = useCatalogMutation<PlanVersion>();
   const pending = useRef(false);
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const { message } = App.useApp();
   useEffect(() => { if (summary) reviewHeading.current?.focus(); }, [summary]);
-  const options = models.data?.filter(model => model.protocol === "OPENAI_RESPONSES")
-    .map(model => ({ value: model.id, label: model.public_model_id })) ?? [];
   async function publish() {
     if (!summary || pending.current || !plan.service_tier_id || plan.duration_seconds === null) return;
     const values: PlanPublication = {
       serviceTierId: plan.service_tier_id, durationSeconds: plan.duration_seconds,
       priceAmount: summary.priceAmount, currency: "XTR",
-      modelRights: summary.modelIds.map(productModelId => ({ productModelId })),
     };
     pending.current = true;
     try {
@@ -133,7 +138,6 @@ function PublishVersion({ plan, close, published }: { plan: Plan; close: () => v
       <Form<PublicationFields> layout="vertical" requiredMark={false} scrollToFirstError={{ focus: true }}
         onFinish={values => {
           mutation.reset();
-          setModelPickerOpen(false);
           setSummary(values);
         }}>
         <Form.Item name="priceAmount" label="Price amount (XTR)" extra="Enter the whole amount in XTR (Telegram Stars)."
@@ -142,15 +146,11 @@ function PublishVersion({ plan, close, published }: { plan: Plan; close: () => v
           } }]}>
           <Input inputMode="numeric" maxLength={19} />
         </Form.Item>
-        {models.isError && <ErrorState error={models.error} retry={() => void models.refetch()} />}
-        <Form.Item name="modelIds" label="Model rights" extra="Select 1–200 active models configured for this product."
-          rules={[{ required: true, type: "array", min: 1, max: 200 }]}>
-          <Select mode="multiple" showSearch optionFilterProp="label" options={options}
-            open={modelPickerOpen && !summary} onOpenChange={setModelPickerOpen}
-            loading={models.isPending} notFoundContent={models.isPending ? "Loading models…" : "No active supported models"} />
-        </Form.Item>
+        {!summary && <p>{inheritedAccess}</p>}
+        {product.isError && <ErrorState error={product.error} retry={() => void product.refetch()} />}
+        {tier.isError && <ErrorState error={tier.error} retry={() => void tier.refetch()} />}
         <Space>
-          <Button type="primary" htmlType="submit" disabled={models.isError || !options.length}>Review publication</Button>
+          <Button type="primary" htmlType="submit" loading={product.isPending || tier.isPending} disabled={!product.data || !tier.data}>Review publication</Button>
           <Button onClick={close}>Cancel</Button>
         </Space>
       </Form>
@@ -158,11 +158,12 @@ function PublishVersion({ plan, close, published }: { plan: Plan; close: () => v
     {summary && <section aria-labelledby="publish-summary-heading">
       <h2 id="publish-summary-heading" ref={reviewHeading} tabIndex={-1}>Review publication</h2>
       <Descriptions className="catalog-details" size="small" bordered column={1} items={[
+        { key: "product", label: "Product", children: product.data?.name },
+        { key: "tier", label: "Service tier", children: tier.data?.name },
         { key: "plan", label: "Plan", children: plan.name },
         { key: "price", label: "Price", children: `${summary.priceAmount} XTR` },
         { key: "duration", label: "Duration", children: durationLabel(plan.duration_seconds) },
-        { key: "rights", label: "Model rights", children: <ul>{summary.modelIds.map(id =>
-          <li key={id}><code>{options.find(model => model.value === id)?.label ?? id}</code></li>)}</ul> },
+        { key: "access", label: "Model access", children: inheritedAccess },
       ]} />
       <Alert showIcon type="warning" title="Publishing retires the previous published version."
         description="Existing subscriptions retain their published terms. Supplier authorization, protocol verification and eligible inventory are evaluated separately." />

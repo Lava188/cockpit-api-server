@@ -60,6 +60,7 @@ export interface PlanVersion {
   created_at: string;
   published_at: string | null;
   tier_snapshot: Pick<ServiceTier, "name" | "code" | "description" | "requirements"> | null;
+  model_access_policy: "INHERIT_SOURCE" | "EXPLICIT_MODEL_RIGHTS";
   model_rights: { productModelId: string; publicModelId: string }[];
 }
 export interface PlanPublication {
@@ -67,7 +68,6 @@ export interface PlanPublication {
   durationSeconds: number;
   priceAmount: string;
   currency: "XTR";
-  modelRights: { productModelId: string }[];
 }
 export interface PlanInventory {
   planId: string;

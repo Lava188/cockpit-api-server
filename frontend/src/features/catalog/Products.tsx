@@ -8,7 +8,6 @@ import {
   activeStatuses, AvailabilityNote, CatalogEditor, CatalogTable, CodeField, DescriptionField,
   EditorData, NameField, NamedDetails, option, QueryContent, StatusField, useDebouncedSearch, utc,
 } from "./shared";
-import { ProductModels } from "./Models";
 import { TierList } from "./Tiers";
 import { PlanList } from "./Plans";
 
@@ -97,7 +96,7 @@ export function ProductDetail() {
   const product = useCatalogRecord<Product>("products", productId);
   const category = useCatalogRecord<Category>("categories", product.data?.category_id ?? undefined);
   const current = params.get("tab") || "general";
-  const tab = ["general", "models", "tiers", "plans"].includes(current) ? current : "general";
+  const tab = ["general", "tiers", "plans"].includes(current) ? current : "general";
   return <QueryContent query={product}>{row => <>
     <PageTitle title={row.name} description="Product details"
       action={<Space><Link to="/catalog/products">All products</Link><Button onClick={() => setEditing(true)}>Edit product</Button></Space>} />
@@ -109,7 +108,6 @@ export function ProductDetail() {
           { key: "created", label: "Created", children: utc(row.created_at) },
           { key: "updated", label: "Updated", children: utc(row.updated_at) },
         ]} /> },
-        { key: "models", label: "Models", children: <ProductModels key={row.id} product={row} /> },
         { key: "tiers", label: "Service Tiers", children: <TierList key={row.id} productId={row.id} /> },
         { key: "plans", label: "Plans", children: <PlanList key={row.id} productId={row.id} /> },
       ]} />

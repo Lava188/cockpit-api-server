@@ -1,5 +1,7 @@
 # Task 1.5.4A — Business blueprint đã được Project Owner phê duyệt
 
+> Task 2.2R updates the model-right portion of R09 and new-sale eligibility for new Source-driven subscriptions. The dedicated allowance, purchased terms, technical compatibility and upstream authorization requirements still apply. The rules below record the original explicit-rights baseline. [Task 2.2R](task-2.2r-source-driven-model-access.md)
+
 **Chỉ audit/thiết kế.** Không phải chức năng đã triển khai. Checkpoint kiểm tra: `c934c4246284fd590a1133162cb7a231829eb3fe` — Task 1.5.3 + F01–F02. Baseline cô lập đạt 165/165 (156 lá, 9 cha), ngày 27/11/2026, Asia/Ho_Chi_Minh. R01–R13 dưới đây lấy từ yêu cầu Project Owner, thay thế yêu cầu cũ khi mâu thuẫn; các lựa chọn kỹ thuật và vấn đề chưa quyết định được ghi riêng.
 
 ## 1. Mô hình kinh doanh

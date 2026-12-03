@@ -145,7 +145,11 @@ test('populated 013 to 014 to 015 preserves all business rows and stored migrati
   await migrate(pool);
   const after=await snapshotAll();
   assertCurrentMigrationHistory(after.schema_migrations.map(entry=>entry.row),at024.schema_migrations.map(entry=>entry.row));
-  for(const table of tables.filter(t=>t!=='schema_migrations'))assert.deepEqual(after[table],at024[table],table);
+  for(const table of tables.filter(t=>t!=='schema_migrations')) {
+    const expected=table==='plan_versions'
+      ? at024[table].map(({row})=>({row:{...row,model_access_policy:'EXPLICIT_MODEL_RIGHTS'}})) : at024[table];
+    assert.deepEqual(after[table],expected,table);
+  }
   assert.equal(Number((await sql('SELECT count(*) FROM source_readiness WHERE legacy AND current_profile_id IS NULL')).rows[0].count),before.sources.length);
   for(const table of ['source_upstream_accounts','source_allowance_units','source_identity_bindings','source_capability_profiles',
     'source_profile_evidence','source_profile_reviews','source_provider_policies','source_adapter_policies'])

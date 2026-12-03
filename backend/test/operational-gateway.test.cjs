@@ -38,6 +38,8 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
     const body=JSON.parse(raw);
     received.push(body);
     if (body.input==='drop') return res.destroy();
+    if (body.input==='deny-model') return res.writeHead(404,{'Content-Type':'application/json'})
+      .end(JSON.stringify({error:{code:'model_not_found',message:'private supplier detail'}}));
     if (body.input==='limit') return res.writeHead(429,{'Content-Type':'application/json','Retry-After':'6'})
       .end(JSON.stringify({error:{code:'insufficient_quota',message:'private supplier detail'}}));
     const envelope={object:'response',id:'resp_local',status:'completed',model:upstreamModel,usage,output:[]};
@@ -382,20 +384,25 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
       await db.pool.query("INSERT INTO source_adapter_policies VALUES ('https_control',$1,'tls',1,$2,true)",[realm,base]);
     }
     await start('internal',publicBases,tls);
-    async function prepareHttps(realm,resource,offering=version,review=false) {
+    async function prepareHttps(realm,resource,offering=version,review=false,
+      {capabilities=['responses'],expiresIn=3900,attestProtocol=true}={}) {
+      const inherited=offering.model_access_policy==='INHERIT_SOURCE';
       const source=await admin('POST','/sources',{name:'Controlled HTTPS Source',provider:'https_control',baseUrl:base,
-        apiKey:'mock-'+randomUUID(),models:[upstreamModel],sourceType:'MANUAL',expiresAt:iso(3900)});
+        apiKey:'mock-'+randomUUID(),sourceType:'MANUAL',expiresAt:iso(expiresIn),
+        ...(inherited ? {} : {models:[upstreamModel]})});
       const path='/sources/'+source.id;
       await admin('POST',path+'/identity',{provider:'https_control',realm,scopeType:'RESOURCE',
         accountExternalId:'Controlled-Https',resourceExternalId:resource,adapter:'tls',adapterVersion:1},200);
-      const profile=await admin('POST',path+'/profiles',{productId:product.id,planVersionIds:[offering.id],
-        capabilities:['responses'],validUntil:iso(3000),
-        mappings:[{productModelId:model.id,upstreamModelId:upstreamModel,protocol:'OPENAI_RESPONSES'}]});
+      const profile=await admin('POST',path+'/profiles',{productId:offering.product_id,planVersionIds:[offering.id],
+        capabilities,validUntil:iso(3000),
+        ...(inherited ? {} : {mappings:[{productModelId:model.id,upstreamModelId:upstreamModel,protocol:'OPENAI_RESPONSES'}]})});
       if (review) {
-        for (const kind of evidenceKinds) await admin('POST',path+'/profiles/'+profile.id+'/evidence',
+        const kinds=inherited ? evidenceKinds.filter(kind=>kind!=='MODEL_MAPPINGS') : evidenceKinds;
+        if (inherited && attestProtocol) kinds.push('RESPONSES_PROTOCOL');
+        for (const kind of kinds) await admin('POST',path+'/profiles/'+profile.id+'/evidence',
           {kind,method:'OWNER_REVIEW',digest:createHash('sha256').update(resource+kind).digest('hex'),
             observedAt:iso(-3),validUntil:iso(1800)});
-        await admin('POST',path+'/profiles/'+profile.id+'/review',{verdict:'APPROVED',reason:'REVIEWED'},200);
+        await admin('POST',path+'/profiles/'+profile.id+'/review',{verdict:'APPROVED',reason:'REVIEWED'},attestProtocol?200:409);
       }
       const revision=(await db.pool.query('SELECT credential_revision_id FROM source_readiness WHERE source_id=$1',
         [source.id])).rows[0].credential_revision_id;
@@ -609,6 +616,102 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
     assert.deepEqual((await models(directPayment.fulfillment.apiKey)).data.map(row=>row.id),[publicModel]);
     await admin('POST','/customers/'+winner+'/api-keys/'+directPayment.fulfillment.keyId+'/revoke',{});
     await invoke(directPayment.fulfillment.apiKey,requestBody,401);
+
+    await sub.test('inherited access uses one dedicated allowance and native IDs across checkout and execution',async()=>{
+      const pkg=await admin('POST','/products',{code:'SOURCE_DRIVEN',name:'Source-driven Responses',categoryId:category.id});
+      const level=await admin('POST','/products/'+pkg.id+'/service-tiers',
+        {code:'NATIVE',name:'Native models',requirements:{requiredCapabilities:['responses']}});
+      const offer=await admin('POST','/products/'+pkg.id+'/plans',
+        {serviceTierId:level.id,code:'NATIVE',name:'Native package',durationSeconds:300});
+      const terms={serviceTierId:level.id,currency:'XTR',priceAmount:'9007199254740993',durationSeconds:300};
+      const native=await admin('POST','/plans/'+offer.id+'/versions',terms);
+      assert.equal(native.model_access_policy,'INHERIT_SOURCE');
+      assert.deepEqual(native.model_rights,[]);
+      assert.equal(native.price_amount,terms.priceAmount);
+      assert.equal(native.duration_seconds,terms.durationSeconds);
+      assert.deepEqual((await admin('GET','/products/'+pkg.id+'/models')).data,[]);
+      const reason=async source=>admin('GET','/sources/'+source.id+'/compatibility/'+native.id);
+      const missing=await prepareHttps('commercial_control','Native-No-Protocol',native,true,{attestProtocol:false});
+      const incapable=await prepareHttps('commercial_control','Native-No-Capability',native,true,{capabilities:[]});
+      const short=await prepareHttps('commercial_control','Native-Too-Short',native,true,{expiresIn:90});
+      const internal=await prepareHttps('operational_real','Native-Inside-Only',native,true);
+      const internalAlias=await prepareHttps('commercial_control','Native-Inside-Only',native,true);
+      assert.ok((await reason(missing)).capabilityReasons.includes('PROFILE_UNVERIFIED'));
+      assert.ok((await reason(incapable)).capabilityReasons.includes('REQUIRED_CAPABILITY_MISSING'));
+      assert.ok((await reason(short)).operationalReasons.includes('VALIDITY_INSUFFICIENT'));
+      assert.ok((await reason(internal)).inventoryReasons.includes('INTERNAL_REAL_ONLY'));
+      assert.ok((await reason(internalAlias)).inventoryReasons.includes('INTERNAL_REAL_ONLY'));
+      const inventory=()=>admin('GET','/plans/'+offer.id+'/inventory');
+      assert.equal((await inventory()).stockQuantity,0);
+      const source=await prepareHttps('commercial_control','Native-Independent',native,true);
+      const alias=await prepareHttps('commercial_control','Native-Independent',native,true);
+      assert.equal((await reason(source)).capabilityCompatible,true);
+      assert.equal((await reason(alias)).capabilityCompatible,true);
+      assert.equal((await inventory()).stockQuantity,1);
+
+      const customer=winner, stranger=loser;
+      const checkout={customerId:customer,planVersionId:native.id,operationReference:'native-dedicated-order'};
+      const checkouts=await Promise.all([checkout,{...checkout,operationReference:'native-racing-order'}]
+        .map(body=>request('POST','/admin/orders',login.token,body)));
+      assert.deepEqual(checkouts.map(response=>response.status).sort(),[201,409]);
+      const order=await checkouts.find(response=>response.ok).json();
+      await admin('POST','/orders',{...checkout,customerId:stranger},409);
+      assert.ok([source.id,alias.id].includes(order.sourceId));
+      assert.equal((await inventory()).stockQuantity,0);
+      const attempt={customerId:customer,claimGeneration:order.claimGeneration,attemptId:randomUUID()};
+      await admin('POST','/orders/'+order.orderId+'/payment-attempt',attempt);
+      await delay(20);
+      const fact=await admin('POST','/orders/'+order.orderId+'/verified-payments',
+        {...payment,...attempt,amount:terms.priceAmount,succeededAt:iso(0),eventId:randomUUID(),transactionId:randomUUID()});
+      assert.equal(fact.fulfillment.outcome,'FULFILLED');
+      const {entitlementId,allocationId,apiKey}=fact.fulfillment;
+      const entPath='/customers/'+customer+'/entitlements/'+entitlementId;
+      assert.equal((await admin('GET',entPath)).model_access_policy,'INHERIT_SOURCE');
+      await admin('POST','/customers/'+stranger+'/api-keys',{entitlementId},404);
+      const strangerKey=await admin('POST','/customers/'+stranger+'/api-keys',{});
+      const universal=await admin('POST','/customers/'+customer+'/api-keys',{});
+      const policyPath='/customers/'+customer+'/api-keys/'+universal.id+'/policy';
+      const prefer=(id,autoSwitch)=>admin('PATCH',policyPath,
+        {policyType:'UNIVERSAL',preferredEntitlementId:id,autoSwitch},200);
+      const historical=directPayment.fulfillment.entitlementId;
+      await prefer(historical,false);
+      assert.deepEqual((await models(universal.apiKey)).data.map(row=>row.id),[publicModel]);
+      assert.equal((await invoke(universal.apiKey,{model:'upstream/new-native-model',input:'denied'},403)).error.code,'model_unauthorized');
+      await prefer(entitlementId,true);
+      const startPosts=received.length;
+      for (const key of [apiKey,universal.apiKey]) {
+        const list=await models(key,503);
+        assert.equal(list.error.code,'source_model_list_unavailable');
+      }
+      assert.ok(!(await models(strangerKey.apiKey)).data.some(item=>item.id==='upstream/new-native-model'));
+      assert.equal(discoveryHits,0);
+      const body={model:'upstream/new-native-model',input:'Native request'};
+      await invoke(strangerKey.apiKey,body,403);
+      await invoke(apiKey,{...body,previous_response_id:'resp_cross_source'},400);
+      assert.equal(received.length,startPosts);
+      assert.equal((await invoke(apiKey,body)).model,body.model);
+      assert.equal(received.at(-1).model,body.model);
+      const denied=await invoke(universal.apiKey,{...body,model:publicModel,input:'deny-model'},404);
+      assert.equal(denied.error.code,'model_not_found');
+      assert.equal(JSON.stringify(denied).includes('private supplier detail'),false);
+      assert.equal(received.at(-1).model,publicModel);
+      assert.equal((await invoke(universal.apiKey,{...body,input:'limit'},429)).error.code,'insufficient_quota');
+      assert.equal(received.length,startPosts+3);
+      const traces=(await db.pool.query(`SELECT x.source_id,x.model_id,x.upstream_model,u.total_tokens
+        FROM subscription_executions x JOIN subscription_execution_usage u USING(request_id)
+        WHERE x.allocation_id=$1 ORDER BY x.admitted_at`,[allocationId])).rows;
+      assert.equal(traces.length,3);
+      assert.ok(traces.every(row=>row.source_id===order.sourceId && row.model_id===null));
+      assert.equal(traces[0].upstream_model,body.model);
+      assert.equal(traces[0].total_tokens,'20');
+      const reissued=await admin('POST',entPath+'/reissue-key',{expectedGeneration:1,operationId:randomUUID()});
+      await invoke(apiKey,body,401);
+      assert.equal((await models(reissued.apiKey,503)).error.code,'source_model_list_unavailable');
+      await admin('POST',entPath+'/revoke',{reason:'Controlled inherited entitlement revocation'});
+      assert.equal((await invoke(reissued.apiKey,body,403)).error.code,'entitlement_revoked');
+      assert.deepEqual((await models(universal.apiKey)).data.map(row=>row.id),[publicModel]);
+      assert.equal(received.length,startPosts+3);
+    });
 
     // A verified payment beyond the held window is durable but quarantined.
     await db.pool.query('INSERT INTO checkout_policies(revision,hold_seconds) VALUES(2,2)');

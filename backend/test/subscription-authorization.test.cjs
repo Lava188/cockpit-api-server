@@ -39,7 +39,11 @@ test('013 populated upgrade and real pending/revoked/legacy rejection under rest
   assert.deepEqual(await snapshot(),at013);
   const {migrate}=await import('../dist/database/migrate.js');await migrate(pool);
   const after=await snapshot();
-  for(const name of tables.filter(n=>n!=='schema_migrations'))assert.deepEqual(after[name],before[name],name);
+  for(const name of tables.filter(n=>n!=='schema_migrations')) {
+    const expected=name==='plan_versions'
+      ? before[name].map(({row})=>({row:{...row,model_access_policy:'EXPLICIT_MODEL_RIGHTS'}})) : before[name];
+    assert.deepEqual(after[name],expected,name);
+  }
   assertCurrentMigrationHistory(after.schema_migrations.map(entry=>entry.row),at013.schema_migrations.map(entry=>entry.row));
   await migrate(pool);
   assert.deepEqual(await snapshot(),after);
@@ -73,7 +77,7 @@ test('013 populated upgrade and real pending/revoked/legacy rejection under rest
     await q("UPDATE schema_migrations SET version='withheld' WHERE version='013_subscription_gateway_foundation.sql'");
     await client.query('SET ROLE gateway_runtime');
     try {
-     await assert.rejects(validateGatewayPrivileges(client),{message:'Application privilege validation requires migrations 011 through 027'});
+     await assert.rejects(validateGatewayPrivileges(client),{message:'Application privilege validation requires migrations 011 through 028'});
     } finally {
      await client.query('RESET ROLE');
      await q("UPDATE schema_migrations SET version='013_subscription_gateway_foundation.sql' WHERE version='withheld'");

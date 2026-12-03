@@ -1,4 +1,4 @@
--- Apply as the database owner after migration 027, with old applications and workers stopped.
+-- Apply as the database owner after migration 028, with old applications and workers stopped.
 BEGIN;
 
 DO $migration$ BEGIN
@@ -49,6 +49,9 @@ DO $migration$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='027_simplified_source_onboarding.sql'
       AND checksum='082370c89a777802a348edb26923e07af27075a67f64c37b2a6a0671e2aa58d3')
     THEN RAISE EXCEPTION 'Matching Source onboarding migration 027 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='028_source_driven_model_access.sql'
+      AND checksum='2ae3699aec0dbc5d31607b1b1e9006226a02267f94d01f13142079a37e8b8c56')
+    THEN RAISE EXCEPTION 'Matching model access migration 028 required'; END IF;
 END $migration$;
 
 DO $$
@@ -288,7 +291,7 @@ GRANT UPDATE(status,updated_at) ON public.product_models TO source_admin;
 GRANT SELECT ON public.source_model_mappings TO source_admin;
 GRANT SELECT(id,product_id,code,name,status,created_at,updated_at,commercial_kind,service_tier_id,duration_seconds) ON public.plans TO source_admin;
 GRANT UPDATE(name,status,updated_at) ON public.plans TO source_admin;
-GRANT SELECT(id,plan_id,product_id,version,credit_units,duration_seconds,price_amount,currency,publication_status,created_at,published_at,commercial_kind,service_tier_id,tier_snapshot) ON public.plan_versions TO source_admin;
+GRANT SELECT(id,plan_id,product_id,version,credit_units,duration_seconds,price_amount,currency,publication_status,created_at,published_at,commercial_kind,service_tier_id,tier_snapshot,model_access_policy) ON public.plan_versions TO source_admin;
 GRANT SELECT ON public.model_tariffs TO source_admin;
 GRANT SELECT(plan_version_id,product_id,product_model_id,tariff_id,commercial_kind) ON public.plan_version_models TO source_admin;
 GRANT SELECT(id,client_id,plan_version_id,status,starts_at,expires_at,activated_at,revoked_at,balance_units,reserved_units,grant_reference,grant_reason,grant_actor,grant_immediate,created_at,commercial_kind) ON public.entitlements TO source_admin;
@@ -353,7 +356,7 @@ BEGIN
       ('source_model_mappings','SELECT',NULL::text[]),
       ('plans','SELECT',ARRAY['id','product_id','code','name','status','created_at','updated_at','commercial_kind','service_tier_id','duration_seconds']::text[]),
       ('plans','UPDATE',ARRAY['name','status','updated_at']::text[]),
-      ('plan_versions','SELECT',ARRAY['id','plan_id','product_id','version','credit_units','duration_seconds','price_amount','currency','publication_status','created_at','published_at','commercial_kind','service_tier_id','tier_snapshot']::text[]),
+      ('plan_versions','SELECT',ARRAY['id','plan_id','product_id','version','credit_units','duration_seconds','price_amount','currency','publication_status','created_at','published_at','commercial_kind','service_tier_id','tier_snapshot','model_access_policy']::text[]),
       ('model_tariffs','SELECT',NULL::text[]),
       ('plan_version_models','SELECT',ARRAY['plan_version_id','product_id','product_model_id','tariff_id','commercial_kind']::text[]),
       ('entitlements','SELECT',ARRAY['id','client_id','plan_version_id','status','starts_at','expires_at','activated_at','revoked_at','balance_units','reserved_units','grant_reference','grant_reason','grant_actor','grant_immediate','created_at','commercial_kind']::text[]),

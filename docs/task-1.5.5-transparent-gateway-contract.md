@@ -1,5 +1,7 @@
 # Task 1.5.5A — Hợp đồng Gateway trong suốt
 
+> Task 2.2R adds native upstream model identifiers for Source-driven entitlements. Existing explicit entitlements continue to use their Source-specific model mappings. The one-dispatch and sanitization rules apply to both. [Task 2.2R](task-2.2r-source-driven-model-access.md)
+
 ## Bằng chứng TG01–TG12
 
 | ID | Bằng chứng hiện tại | Điều kiện kiểm chứng tiếp theo |

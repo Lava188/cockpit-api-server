@@ -15,7 +15,7 @@ import { UpstreamPolicy } from '../sources/upstream-policy.js';
 import { SubscriptionMonitoring } from '../usage/subscription-monitoring.js';
 import { SubscriptionRecovery } from '../usage/subscription-recovery.js';
 import { UsageModule } from '../usage/usage.module.js';
-import { DispatchDenied, SubscriptionExecution } from './subscription-execution.js';
+import { DispatchDenied, SubscriptionExecution, subscriptionModelList } from './subscription-execution.js';
 
 @Injectable()
 class OperationalGateway implements OnApplicationBootstrap, OnModuleDestroy {
@@ -81,10 +81,10 @@ class OperationalGateway implements OnApplicationBootstrap, OnModuleDestroy {
   async models(request: AuthRequest) {
     this.requireReady();
     const {clientId,apiKeyId}=request.identity;
-    const {rows}=await this.db.pool.query<{id:string}>(
+    const {rows}=await this.db.pool.query<{id:string|null}>(
       'SELECT public.subscription_models_operational($1,$2,$3,$4) AS id',
       [clientId,apiKeyId,this.endpoints(),this.internal]);
-    return {object:'list',data:rows.map(({id})=>({id,object:'model',created:0,owned_by:'shop-tns'}))};
+    return subscriptionModelList(rows);
   }
 
   async respond(request: AuthRequest,response: Response,body: unknown) {

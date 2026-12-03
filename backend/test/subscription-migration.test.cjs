@@ -145,8 +145,53 @@ test('012 upgrades populated 011 without changing purchased history or migration
     assert.deepEqual((await sql('SELECT * FROM schema_migrations ORDER BY version')).rows,after);
     assert.equal(await grant('before-012'),purchased);
     await assert.rejects(grant('after-012-disabled'),{code:'23514'});
-    assert.deepEqual(await snapshot(),history);
+    const finalSnapshot=await snapshot();
+    assert.deepEqual(finalSnapshot,[history[0].map(row=>({...row,model_access_policy:'EXPLICIT_MODEL_RIGHTS'})),...history.slice(1)]);
     await sql("UPDATE product_models SET status='ACTIVE' WHERE id=$1",[model]);
     assert.notEqual(await grant('after-012-active'),purchased);
   } finally { await db.close(); }
+});
+
+
+test('028 preserves 027 purchased rights, rejects empty explicit rights and grants only policy reads',async t=>{
+  const db=await database({migrateSchema:false});
+  t.after(()=>db.close());
+  const sql=(query,args)=>db.pool.query(query,args);
+  const id=async(query,args)=>(await sql(query,args)).rows[0].id;
+  await migrateThrough(t,db.pool,27);
+  const category=await id("INSERT INTO categories(code,name) VALUES('NATIVE_UPGRADE','Upgrade') RETURNING id");
+  const product=await id("SELECT public.subscription_create_product($1,'NATIVE_UPGRADE','Upgrade',NULL,'ACTIVE') AS id",[category]);
+  const tier=await id("SELECT public.subscription_create_tier($1,'STANDARD','Standard',NULL,'{}') AS id",[product]);
+  const plan=await id("SELECT public.subscription_create_plan($1,$2,'PLAN','Plan',86400) AS id",[product,tier]);
+  const model=await id("INSERT INTO product_models(product_id,public_model_id,protocol) VALUES($1,'migration-explicit','OPENAI_RESPONSES') RETURNING id",[product]);
+  const publish=rights=>id("SELECT public.subscription_publish_plan($1,$2,86400,9007199254740993,'XTR',$3) AS id",[plan,tier,rights]);
+  const old=await publish([model]);
+  const customer=await id("INSERT INTO clients(id,name) VALUES(gen_random_uuid(),'Migration Customer') RETURNING id");
+  const actor=await id("INSERT INTO admin_users(id,login,password_hash,display_name) VALUES(gen_random_uuid(),'migration028@example.test','unused','Owner') RETURNING id");
+  const entitlement=await id("SELECT public.subscription_grant_pending($1,$2,'migration-028','Purchased explicit terms',$3) AS id",[customer,old,actor]);
+  const purchased=async ()=>(await sql("SELECT * FROM entitlements WHERE id=$1",[entitlement])).rows[0];
+  const priorPurchase=await purchased();
+  const priorMigrations=(await sql('SELECT * FROM schema_migrations ORDER BY version')).rows;
+  await sql('CREATE ROLE source_admin NOINHERIT; CREATE ROLE gateway_runtime NOINHERIT');
+  const {migrate}=await import('../dist/database/migrate.js');
+  await migrate(db.pool);
+  await migrate(db.pool);
+  assertCurrentMigrationHistory((await sql('SELECT * FROM schema_migrations ORDER BY version')).rows,priorMigrations);
+  const roles=(await sql(`SELECT
+    has_column_privilege('source_admin','public.plan_versions','model_access_policy','SELECT') AS admin_read,
+    has_column_privilege('source_admin','public.plan_versions','model_access_policy','UPDATE') AS admin_write,
+    has_column_privilege('gateway_runtime','public.plan_versions','model_access_policy','SELECT') AS gateway_read`)).rows[0];
+  assert.deepEqual(roles,{admin_read:true,admin_write:false,gateway_read:false});
+  await assert.rejects(publish([]),{code:'22023'});
+  const native=await publish(null);
+  const versions=(await sql(`SELECT id,model_access_policy,publication_status,price_amount,duration_seconds,
+    (SELECT count(*)::int FROM plan_version_models WHERE plan_version_id=v.id) AS rights
+    FROM plan_versions v WHERE plan_id=$1 ORDER BY version`,[plan])).rows;
+  assert.deepEqual(versions,[
+    {id:old,model_access_policy:'EXPLICIT_MODEL_RIGHTS',publication_status:'RETIRED',price_amount:'9007199254740993',duration_seconds:86400,rights:1},
+    {id:native,model_access_policy:'INHERIT_SOURCE',publication_status:'PUBLISHED',price_amount:'9007199254740993',duration_seconds:86400,rights:0},
+  ]);
+  assert.deepEqual(await purchased(),priorPurchase);
+  await assert.rejects(sql("UPDATE plan_versions SET model_access_policy='INHERIT_SOURCE' WHERE id=$1",[old]),{code:'23514'});
+  await assert.rejects(sql("UPDATE plan_versions SET model_access_policy='EXPLICIT_MODEL_RIGHTS' WHERE id=$1",[native]),{code:'23514'});
 });

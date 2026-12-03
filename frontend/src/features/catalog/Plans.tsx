@@ -69,24 +69,26 @@ export function PlanList({ productId, serviceTierId, setServiceTierId }: {
 }
 
 interface CreateFields {
-  code: string;
-  name: string;
   serviceTierId?: string;
   unit: DurationUnit;
   duration: string;
 }
 
 function CreatePlan({ productId, tiers, tier, close }: { productId: string; tiers: ServiceTier[]; tier?: string; close: () => void }) {
+  const [code] = useState(() => "PLAN_" + crypto.randomUUID().replaceAll("-", "").toUpperCase());
   return <CatalogEditor<CreateFields> title="Create plan" submitLabel="Create plan" ready={tiers.length > 0}
-    initial={{ code: "", name: "", serviceTierId: tiers.some(row => row.id === tier) ? tier : undefined, unit: "days", duration: "" }}
-    close={close} request={values => ({
-      resource: "plans", parent: productId, values: {
-        code: values.code, name: values.name.trim(), serviceTierId: values.serviceTierId,
-        durationSeconds: durationSeconds(values.duration, values.unit),
-      },
-    })}>
-    <CodeField />
-    <NameField />
+    initial={{ serviceTierId: tiers.some(row => row.id === tier) ? tier : undefined, unit: "days", duration: "" }}
+    close={close} request={values => {
+      const seconds = durationSeconds(values.duration, values.unit);
+      const serviceTier = tiers.find(row => row.id === values.serviceTierId);
+      if (!seconds || !serviceTier) throw new Error("Plan terms are unavailable.");
+      const label = durationLabel(seconds);
+      const name = serviceTier.name.slice(0, 200 - label.length - 3).trimEnd() + " - " + label;
+      return {
+        resource: "plans", parent: productId,
+        values: { code, name, serviceTierId: serviceTier.id, durationSeconds: seconds },
+      };
+    }}>
     {!tiers.length && <Alert type="info" showIcon title="An active service tier is required." />}
     <Form.Item name="serviceTierId" label="Service tier" rules={[{ required: true }]}>
       <Select showSearch optionFilterProp="label" options={tiers.map(option)} />

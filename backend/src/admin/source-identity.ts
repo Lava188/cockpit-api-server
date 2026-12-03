@@ -11,7 +11,7 @@ const resource=/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 const allowanceReference=/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$/;
 const model=/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/;
 const capability=/^[a-z][a-z0-9_.-]{0,63}$/;
-const evidenceKinds=['IDENTITY','INDEPENDENCE','PRODUCT_TIER','MODEL_MAPPINGS','AGENT_CAPABILITY','ALLOWANCE_RESET','SOURCE_VALIDITY','COMMERCIAL_AUTHORIZATION'];
+const evidenceKinds=['IDENTITY','INDEPENDENCE','PRODUCT_TIER','MODEL_MAPPINGS','RESPONSES_PROTOCOL','AGENT_CAPABILITY','ALLOWANCE_RESET','SOURCE_VALIDITY','COMMERCIAL_AUTHORIZATION'];
 
 function matches(value: unknown, pattern: RegExp): string {
   if (typeof value!=='string' || !pattern.test(value)) return v.invalid();
@@ -50,7 +50,7 @@ export class SourceIdentityManagement {
   submitProfile(actor:string, id:string, input:unknown) {
     const sourceId=v.uuid(id);
     const b=v.object(input,['productId','planVersionIds','capabilities','usageAllowanceRef','resetPolicyRef','validUntil','mappings']);
-    const mappings=array(b.mappings,0,200,value=>{
+    const mappings=array(b.mappings===undefined ? [] : b.mappings,0,200,value=>{
       const mapping=v.object(value,['productModelId','upstreamModelId','protocol']);
       v.enumeration(mapping.protocol,['OPENAI_RESPONSES']);
       return {id:v.uuid(mapping.productModelId),upstream:matches(mapping.upstreamModelId,model)};

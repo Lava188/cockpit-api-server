@@ -14,7 +14,7 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-Open **http://127.0.0.1:5173/** and sign in. The updated dashboard requires the Task 2.2 backend build for Catalog filters and totals. `npm.cmd` avoids PowerShell's script execution restriction on npm.ps1. Vite binds only to 127.0.0.1 with a strict port and proxies only `/admin` to the fixed loopback backend. No CORS changes are required for development. No arbitrary host proxy.
+Open **http://127.0.0.1:5173/** and sign in. The updated dashboard requires the Task 2.2R backend and migration 028 for version policy and Source-driven publication. `npm.cmd` avoids PowerShell's script execution restriction on npm.ps1. Vite binds only to 127.0.0.1 with a strict port and proxies only `/admin` to the fixed loopback backend. No CORS changes are required for development. No arbitrary host proxy.
 
 Checks:
 
@@ -48,14 +48,14 @@ Catalog uses the shared data provider and TanStack Query inside Refine. Keys sco
 | --- | --- |
 | `/catalog/categories` | Search and filter the full collection, create and edit categories, and open the paginated Related products list and its filtered Products view. |
 | `/catalog/products` | Search by name, code or description. Filter by category and status. Create products in active categories, edit supported metadata, and open a Product detail route. |
-| `/catalog/products/:productId` | General, Models, Service Tiers and Plans tabs. Model creation accepts an identifier, protocol and status. Existing models allow status changes. |
+| `/catalog/products/:productId` | General, Service Tiers and Plans tabs. Historical explicit model rights appear in the relevant Plan Version detail. |
 | `/catalog/tiers` | Choose a Product to read, create or edit tiers and configure required capabilities and allowance/reset references. |
-| `/catalog/plans` and `/catalog/plans/:planId` | Choose a Product, optionally filter by tier/status, create an exact-duration Subscription plan, edit name/status, view inventory and publish or retire versions. |
+| `/catalog/plans` and `/catalog/plans/:planId` | Choose a Product, optionally filter by tier/status, create a Subscription plan from its service tier and exact duration, edit name/status, view inventory and publish or retire versions. |
 
-Catalog list GETs opt into `includeTotal=true`. Previous/Next uses the filtered total and the API offset bound. Selectors read successive pages for their scope. Duration accepts whole days, hours, minutes or seconds, up to 315360000 seconds inclusive. For a mixed duration, enter the total in seconds. Publication reviews a whole XTR amount, the Plan duration and selected active model rights. The API publishes directly and retires the prior version. Existing subscriptions retain their original terms.
+Catalog list GETs opt into `includeTotal=true`. Previous/Next uses the filtered total and the API offset bound. Selectors read successive pages for their scope. Duration accepts whole days, hours, minutes or seconds, up to 315360000 seconds inclusive. For a mixed duration, enter the total in seconds. The dashboard generates the plan code and derives its initial name from the tier and duration. The name remains editable. Publication reviews the Product, Service Tier, exact duration and whole XTR amount. Eligible model access is inherited from the assigned Source. The API publishes directly and retires the prior version. Existing subscriptions retain their original terms.
 
 Inventory shows the public allowance-unit count, evaluation time, evaluated version and purchase state from the API. Zero, unavailable and inapplicable have distinct displays. Historical Credit plans are read-only when opened by ID and excluded from the subscription list.
 
 ## Owner acceptance
 
-Follow the disposable Catalog acceptance workflow and verification results in [Task 2.2 implementation report](../docs/task-2.2-catalog-management.md). The wire contract is in [Admin API contract](../docs/admin-api-contract.md#product-catalog). [DESIGN.md](DESIGN.md) describes the UI conventions.
+Follow the disposable Catalog acceptance workflow and verification results in [Task 2.2R implementation report](../docs/task-2.2r-source-driven-model-access.md). The wire contract is in [Admin API contract](../docs/admin-api-contract.md#product-catalog). [DESIGN.md](DESIGN.md) describes the UI conventions.

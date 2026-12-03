@@ -1,5 +1,7 @@
 # Task 1.5.4 — Thiết kế kỹ thuật đề xuất sau audit A
 
+> Task 2.2R snapshots the model access policy on the Plan Version. Inherited access uses attested Responses protocol support, the purchased tier requirements and the assigned Source. The explicit model-mapping predicates below describe historical versions. [Task 2.2R](task-2.2r-source-driven-model-access.md)
+
 **Chưa triển khai. Không phải migration hoặc API đang hoạt động.** R01–R13 tại [business blueprint](task-1.5.4-approved-business-blueprint.md) là authority mới. Các lựa chọn schema/transaction bên dưới cần independent review trước B–G. Không sửa tài liệu 1.5.3 lịch sử, source hay migration 001–013 trong A.
 
 ## 1. Identity và evidence — phạm vi B

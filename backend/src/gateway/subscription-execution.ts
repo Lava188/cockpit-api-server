@@ -10,6 +10,16 @@ import { GatewayAccessError } from '../security/error.filter.js';
 import type { ExecutionMonitoring } from './execution.js';
 import { GatewayTransport, type ClaimedDispatch, type DispatchAuthority, type ExecutionReference } from './transport.js';
 
+export function subscriptionModelList(rows: {id:string|null}[]) {
+  return {
+    object:'list',
+    data:rows.map(({id})=>{
+      if (id===null) throw new GatewayAccessError('source_model_list_unavailable');
+      return {id,object:'model',created:0,owned_by:'shop-tns'};
+    }),
+  };
+}
+
 type RequestHandle = Readonly<ExecutionReference>;
 interface AdmittedBody {
   serialized: string;

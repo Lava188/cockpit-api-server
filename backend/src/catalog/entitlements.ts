@@ -15,7 +15,7 @@ const summary=`e.id,e.client_id,e.plan_version_id,e.commercial_kind,e.status,e.s
   CASE WHEN e.commercial_kind='LEGACY_CREDIT' THEN e.balance_units END AS balance_units,
   CASE WHEN e.commercial_kind='LEGACY_CREDIT' THEN e.reserved_units END AS reserved_units,
   CASE WHEN e.commercial_kind='LEGACY_CREDIT' THEN e.balance_units-e.reserved_units END AS available_units,
-  pv.duration_seconds,pv.service_tier_id,pv.currency,e.grant_reference,e.created_at,
+  pv.duration_seconds,pv.service_tier_id,pv.model_access_policy,pv.currency,e.grant_reference,e.created_at,
   CASE WHEN e.status='ACTIVE' AND e.expires_at<=statement_timestamp() THEN 'EXPIRED'
        WHEN e.commercial_kind='LEGACY_CREDIT' AND e.status='ACTIVE' AND e.balance_units=0 THEN 'EXHAUSTED'
        ELSE e.status END AS lifecycle_condition,

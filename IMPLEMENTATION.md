@@ -1,5 +1,9 @@
 > Current layout: backend source, migrations, scripts, tests and deployment assets are in `backend/`; the dashboard is in `frontend/`. Root secrets, Compose and shared docs stay at the root. Entries below retain historical evidence; use root README for current commands and `docs/task-2.1-closeout-reorganization.md` for the move verification.
 
+# Task 2.2R ? Source-driven Catalog
+
+The current Catalog publishes subscription versions with immutable `INHERIT_SOURCE` access. The existing approved Source, canonical allowance, purchased term and Gateway scope remain the admission authority. Migration 028 classifies existing versions as explicit rights and preserves purchased terms. See the [implementation and Owner acceptance report](docs/task-2.2r-source-driven-model-access.md).
+
 # Task 1.7 — Ordinary Gateway closeout
 
 On December 1, 2026 (Asia/Saigon), the Owner demonstrated the internal real Ordinary Gateway and Native Codex workflow on Windows staging with migrations 001–027. The historical migration regressions now isolate the exact 024 boundary before continuing to the current schema. The operational integration checks restart persistence and revocation while the Restricted Key is still unexpired, without live supplier traffic or Credit Engine admission. Gateway execution remains off by default.

@@ -1,4 +1,4 @@
--- Apply as the database owner after migration 027, with old applications and workers stopped.
+-- Apply as the database owner after migration 028, with old applications and workers stopped.
 BEGIN;
 
 DO $migration$ BEGIN
@@ -49,6 +49,9 @@ DO $migration$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='027_simplified_source_onboarding.sql'
       AND checksum='082370c89a777802a348edb26923e07af27075a67f64c37b2a6a0671e2aa58d3')
     THEN RAISE EXCEPTION 'Matching Source onboarding migration 027 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='028_source_driven_model_access.sql'
+      AND checksum='2ae3699aec0dbc5d31607b1b1e9006226a02267f94d01f13142079a37e8b8c56')
+    THEN RAISE EXCEPTION 'Matching model access migration 028 required'; END IF;
 END $migration$;
 
 DO $$

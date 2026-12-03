@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import {
   Refine,
   useInvalidateAuthStore,
@@ -14,13 +14,23 @@ import { theme } from "./theme";
 import { Shell } from "./components/Shell";
 import { Login } from "./features/Login";
 import { Categories } from "./features/Categories";
+import { ProductDetail, Products } from "./features/catalog/Products";
+import { ServiceTiers } from "./features/catalog/Tiers";
+import { PlanDetail, Plans } from "./features/catalog/Plans";
+import { catalogKey } from "./features/catalog/queries";
 import { Overview } from "./features/Overview";
 import { ErrorState } from "./components/shared";
 import { useQueryClient } from "@tanstack/react-query";
+
+const subscribeSession = (listener: () => void) => api.subscribe(listener);
+const sessionRevision = () => api.sessionRevision();
+
 function ProtectedShell() {
+  const revision = useSyncExternalStore(subscribeSession, sessionRevision);
   const auth = useIsAuthenticated({
     queryOptions: { retry: false, refetchInterval: 60000 },
   });
+  if (!api.hasSession()) return <Navigate to="/login" replace />;
   if (auth.isError)
     return (
       <div className="route-loading">
@@ -35,7 +45,7 @@ function ProtectedShell() {
       </div>
     );
   return auth.data?.authenticated ? (
-    <Shell />
+    <Shell key={revision} />
   ) : (
     <Navigate to="/login" replace />
   );
@@ -47,15 +57,15 @@ function SessionBoundary() {
     () =>
       api.subscribe(() => {
         // Discard data belonging to the previous administrator session.
-        void queryClient.cancelQueries().then(() => {
-          queryClient.removeQueries({
-            predicate: (query) =>
-              ["categories", "products"].some((resource) =>
-                JSON.stringify(query.queryKey).includes(`\"${resource}\"`),
-              ),
-          });
-          void invalidate();
-        });
+        const revision = api.sessionRevision();
+        const previousSession = {
+          predicate: ({ queryKey }: { queryKey: readonly unknown[] }) =>
+            (queryKey[0] === catalogKey || queryKey[0] === "admin-identity") &&
+            Number(queryKey[1]) < revision,
+        };
+        void queryClient.cancelQueries(previousSession);
+        queryClient.removeQueries(previousSession);
+        void invalidate();
       }),
     [invalidate, queryClient],
   );
@@ -75,6 +85,9 @@ export function DashboardApp() {
               list: "/catalog/categories",
               show: "/catalog/categories/:id",
             },
+            { name: "products", list: "/catalog/products", show: "/catalog/products/:productId" },
+            { name: "service-tiers", list: "/catalog/tiers" },
+            { name: "plans", list: "/catalog/plans", show: "/catalog/plans/:planId" },
           ]}
           options={{
             disableTelemetry: true,
@@ -96,6 +109,11 @@ export function DashboardApp() {
                   path="catalog/categories/:id?"
                   element={<Categories />}
                 />
+                <Route path="catalog/products" element={<Products />} />
+                <Route path="catalog/products/:productId" element={<ProductDetail />} />
+                <Route path="catalog/tiers" element={<ServiceTiers />} />
+                <Route path="catalog/plans" element={<Plans />} />
+                <Route path="catalog/plans/:planId" element={<PlanDetail />} />
                 <Route
                   path="*"
                   element={

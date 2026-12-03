@@ -41,6 +41,41 @@ function patch(value: unknown, fields: string[]) {
 const operationStatus=(value: unknown)=>v.enumeration(value,['ACTIVE','DISABLED']);
 const description=(value: unknown)=>value===null || value===undefined ? null : v.text(value,2000);
 
+type ListFilter = readonly [field: string, predicate: (parameter: string) => string, validate: (value: unknown) => string];
+const searchFilter: ListFilter = ['search', p =>
+  `(code ILIKE ${p} ESCAPE '!' OR name ILIKE ${p} ESCAPE '!' OR description ILIKE ${p} ESCAPE '!')`,
+  value => {
+    const search=v.text(value,200);
+    if (search.includes('\0')) return v.invalid();
+    return '%' + search.replace(/[!%_]/g,'!$&') + '%';
+  }];
+const statusFilter: ListFilter = ['status', p => `status=${p}`, operationStatus];
+
+function catalogPage(db: Queryable, select: string, where: string[], args: unknown[], query: unknown,
+  filters: ListFilter[] = [], order = 'created_at DESC,id DESC') {
+  const input=v.object(query,['limit','offset','includeTotal',...filters.map(([field])=>field)]);
+  const bounds=v.page(input);
+  const includeTotal=input.includeTotal === undefined ? false : v.enumeration(input.includeTotal,['true']) === 'true';
+  for (const [field,predicate,validate] of filters) {
+    if (input[field] === undefined) continue;
+    args.push(validate(input[field]));
+    where.push(predicate(`$${args.length}`));
+  }
+  const filtered=select+(where.length ? ' WHERE '+where.join(' AND ') : '');
+  if (!includeTotal) return page(db,`${filtered} ORDER BY ${order}`,args,bounds);
+  const slice=`LIMIT $${args.length+1} OFFSET $${args.length+2}`;
+  // A single snapshot keeps counts and rows consistent, including offsets beyond the last row.
+  return db.query(`WITH filtered AS NOT MATERIALIZED (${filtered})
+    SELECT page_rows.*, totals.result_total
+    FROM (SELECT count(*) AS result_total FROM filtered) totals
+    LEFT JOIN (SELECT * FROM filtered ORDER BY ${order} ${slice}) page_rows ON true
+    ORDER BY ${order}`,[...args,bounds.limit,bounds.offset]).then(({rows})=>({
+    data:rows.filter(row=>row.id!==null).map(({result_total,...row})=>row),
+    ...bounds,
+    total:Number(rows[0].result_total),
+  }));
+}
+
 function duration(value: unknown) {
   return v.integer(value,0,1,315360000) || v.invalid();
 }
@@ -67,7 +102,9 @@ const rightsSummary=`SELECT coalesce(jsonb_agg(jsonb_build_object(
 FROM public.plan_version_models r JOIN public.product_models m ON m.id=r.product_model_id
 LEFT JOIN public.model_tariffs t ON t.id=r.tariff_id WHERE r.plan_version_id=pv.id`;
 
-const planSummary=`SELECT p.*,CASE WHEN p.commercial_kind='SUBSCRIPTION' AND p.status='ACTIVE'
+const planSummary=(includePublication=false)=>`SELECT p.*,${includePublication
+  ? 'pv.id AS published_version_id,pv.version AS published_version,pv.currency AS published_currency,' : ''}
+  CASE WHEN p.commercial_kind='SUBSCRIPTION' AND p.status='ACTIVE'
   AND product.status='ACTIVE' AND category.status='ACTIVE' AND tier.status='ACTIVE'
   AND public.subscription_models_available(pv.id,p.product_id) THEN pv.id END AS current_version_id
   FROM public.plans p JOIN public.products product ON product.id=p.product_id
@@ -83,7 +120,7 @@ export class CatalogManagement {
     return one(this.db.pool,'SELECT * FROM public.categories WHERE id=$1',[v.uuid(id)]);
   }
   listCategories(query: unknown) {
-    return page(this.db.pool,'SELECT * FROM public.categories ORDER BY created_at DESC,id DESC',[],query);
+    return catalogPage(this.db.pool,'SELECT * FROM public.categories',[],[],query,[searchFilter,statusFilter]);
   }
   createCategory(actor: string, input: unknown) {
     const b=v.object(input,['code','name','description','status']);
@@ -109,7 +146,8 @@ export class CatalogManagement {
   }
   getProduct(id: string) { return this.product(id); }
   listProducts(query: unknown) {
-    return page(this.db.pool,'SELECT * FROM public.products ORDER BY created_at DESC,id DESC',[],query);
+    return catalogPage(this.db.pool,'SELECT * FROM public.products',[],[],query,[searchFilter,statusFilter,
+      ['categoryId',p=>`category_id=${p}`,v.uuid]]);
   }
 
   createProduct(actor: string, input: unknown) {
@@ -140,7 +178,7 @@ export class CatalogManagement {
   }
   async listTiers(product: string, query: unknown) {
     await this.product(product);
-    return page(this.db.pool,'SELECT * FROM public.service_tiers WHERE product_id=$1 ORDER BY created_at DESC,id DESC',[product],query);
+    return catalogPage(this.db.pool,'SELECT * FROM public.service_tiers',['product_id=$1'],[product],query,[statusFilter]);
   }
   createTier(actor: string, product: string, input: unknown) {
     const b=v.object(input,['code','name','description','requirements']);
@@ -168,7 +206,7 @@ export class CatalogManagement {
   }
   async listModels(product: string, query: unknown) {
     await this.product(product);
-    return page(this.db.pool,'SELECT * FROM public.product_models WHERE product_id=$1 ORDER BY created_at DESC,id DESC',[product],query);
+    return catalogPage(this.db.pool,'SELECT * FROM public.product_models',['product_id=$1'],[product],query,[statusFilter]);
   }
 
   createModel(actor: string, product: string, input: unknown) {
@@ -229,12 +267,18 @@ export class CatalogManagement {
   }
 
   getPlan(id: string) {
-    return one(this.db.pool,`${planSummary} WHERE p.id=$1`,[v.uuid(id)]);
+    return one(this.db.pool,`${planSummary()} WHERE p.id=$1`,[v.uuid(id)]);
   }
 
   async listPlans(product: string, query: unknown) {
     await this.product(product);
-    return page(this.db.pool,`${planSummary} WHERE p.product_id=$1 ORDER BY p.created_at DESC,p.id DESC`,[product],query);
+    const input=v.object(query,['limit','offset','includeTotal','serviceTierId','status','commercialKind']);
+    // Preserve the legacy plan projection unless the caller opts into the dashboard read.
+    return catalogPage(this.db.pool,planSummary(input.includeTotal==='true'),['p.product_id=$1'],[product],input,[
+      ['serviceTierId',p=>`p.service_tier_id=${p}`,v.uuid],
+      ['status',p=>`p.status=${p}`,value=>v.enumeration(value,['ACTIVE','RETIRED'])],
+      ['commercialKind',p=>`p.commercial_kind=${p}`,value=>v.enumeration(value,['SUBSCRIPTION','LEGACY_CREDIT'])],
+    ]);
   }
 
   createPlan(actor: string, product: string, input: unknown) {
@@ -263,8 +307,8 @@ export class CatalogManagement {
   getVersion(plan: string, id: string) { return this.version(this.db.pool,plan,id); }
   async listVersions(plan: string, query: unknown) {
     await this.getPlan(plan);
-    return page(this.db.pool,`SELECT pv.*,(${rightsSummary}) AS model_rights FROM public.plan_versions pv
-      WHERE pv.plan_id=$1 AND pv.publication_status<>'DRAFT' ORDER BY pv.version DESC`,[plan],query);
+    return catalogPage(this.db.pool,`SELECT pv.*,(${rightsSummary}) AS model_rights FROM public.plan_versions pv`,
+      ['pv.plan_id=$1',"pv.publication_status<>'DRAFT'"],[plan],query,[],'version DESC');
   }
 
   publishVersion(actor: string, plan: string, input: unknown) {

@@ -1,4 +1,3 @@
-import { useCreate, useList, useOne, useUpdate } from "@refinedev/core";
 import {
   Alert,
   App,
@@ -13,12 +12,14 @@ import {
   Table,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "@ant-design/icons";
-import { useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router";
 import type { Category, CategoryInput, Product } from "../api/contracts";
 import { ErrorState, PageTitle, Pager, StatusTag } from "../components/shared";
 import { text } from "../text";
 import { errorText } from "../api/client";
+import { useCatalogMutation, useCatalogPage, useCatalogRecord } from "./catalog/queries";
+import { useDebouncedSearch } from "./catalog/shared";
 const statuses = [
   { value: "ACTIVE", label: "Active" },
   { value: "DISABLED", label: "Disabled" },
@@ -35,22 +36,12 @@ export function Categories() {
     { id } = useParams();
   const { message } = App.useApp();
   const [form] = Form.useForm<CategoryInput>();
-  const list = useList<Category>({
-    resource: "categories",
-    pagination: { currentPage: page, pageSize: 20 },
-    queryOptions: { retry: false },
-  });
-  const create = useCreate<Category>(),
-    update = useUpdate<Category>();
-  const busy = create.mutation.isPending || update.mutation.isPending;
-  const rows = list.result.data || [];
-  const filtered = rows.filter(
-    (c) =>
-      (!status || c.status === status) &&
-      `${c.code} ${c.name} ${c.description || ""}`
-        .toLowerCase()
-        .includes(search.toLowerCase()),
-  );
+  const term = useDebouncedSearch(search);
+  const list = useCatalogPage<Category>("categories", page, { filters: { search: term, status } });
+  const mutation = useCatalogMutation();
+  const saving = useRef(false);
+  const busy = mutation.isPending;
+  const rows = list.data?.data || [];
   function open(category: Category | null) {
     setEditing(category);
     setSaveError("");
@@ -66,6 +57,8 @@ export function Categories() {
     );
   }
   function save(values: CategoryInput) {
+    if (saving.current) return;
+    saving.current = true;
     setSaveError("");
     const variables = {
       ...values,
@@ -76,16 +69,11 @@ export function Categories() {
       onSuccess: () => {
         message.success(editing ? text.saved : text.created);
         setEditing(undefined);
-        void list.query.refetch();
       },
       onError: (error: unknown) => setSaveError(errorText(error)),
+      onSettled: () => { saving.current = false; },
     };
-    if (editing)
-      update.mutate(
-        { resource: "categories", id: editing.id, values: variables },
-        options,
-      );
-    else create.mutate({ resource: "categories", values: variables }, options);
+    mutation.mutate({ resource: "categories", id: editing?.id, values: variables }, options);
   }
   return (
     <>
@@ -107,42 +95,42 @@ export function Categories() {
           <Space wrap>
             <Input
               allowClear
-              aria-label="Search loaded categories"
-              placeholder="Search this page…"
+              aria-label="Search categories"
+              placeholder="Search categories"
+              maxLength={200}
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
               style={{ width: 260 }}
             />
             <Select
               allowClear
-              aria-label="Filter loaded categories by status"
-              placeholder="All statuses on this page"
+              aria-label="Filter categories by status"
+              placeholder="All statuses"
               options={statuses}
               value={status}
-              onChange={setStatus}
+              onChange={(value) => { setStatus(value); setPage(1); }}
               style={{ width: 210 }}
             />
           </Space>
           <Button
             icon={<ReloadOutlined aria-hidden="true" />}
-            onClick={() => void list.query.refetch()}
-            loading={list.query.isFetching}
+            onClick={() => void list.refetch()}
+            loading={list.isFetching}
           >
             Refresh
           </Button>
         </div>
-        <p className="scope-note">{text.pageScope}</p>
-        {list.query.isError ? (
+        {list.isError ? (
           <ErrorState
-            error={list.query.error}
-            retry={() => void list.query.refetch()}
+            error={list.error}
+            retry={() => void list.refetch()}
           />
         ) : (
           <Table<Category>
             size="small"
             rowKey="id"
-            loading={list.query.isFetching}
-            dataSource={filtered}
+            loading={list.isFetching}
+            dataSource={rows}
             pagination={false}
             scroll={{ x: 820 }}
             locale={{
@@ -150,7 +138,7 @@ export function Categories() {
                 <Empty
                   description={
                     search || status
-                      ? "No categories match the page filters. Clear the filters to see all loaded records."
+                      ? "No categories match these filters."
                       : text.noCategories
                   }
                 />
@@ -204,27 +192,17 @@ export function Categories() {
         <Pager
           page={page}
           count={rows.length}
-          loading={list.query.isFetching || list.query.isError}
-          previous={() => {
-            setPage((p) => p - 1);
-            setSearch("");
-            setStatus(undefined);
-          }}
-          next={() => {
-            setPage((p) => p + 1);
-            setSearch("");
-            setStatus(undefined);
-          }}
+          total={list.data?.total}
+          loading={list.isFetching || list.isError || term !== search.trim()}
+          previous={() => setPage((p) => p - 1)}
+          next={() => setPage((p) => p + 1)}
         />
       </div>
-      <p className="footnote">
-        Category → Product → Service Tier → Plan → Plan Version
-      </p>
       <Drawer
         title={editing ? text.editCategory : text.createCategory}
         open={editing !== undefined}
         onClose={() => {
-          if (!busy) setEditing(undefined);
+          if (!saving.current) setEditing(undefined);
         }}
         size={480}
         maskClosable={!busy}
@@ -242,6 +220,7 @@ export function Categories() {
           form={form}
           layout="vertical"
           requiredMark={false}
+          scrollToFirstError={{ focus: true }}
           onFinish={save}
           disabled={busy}
         >
@@ -327,31 +306,24 @@ function CategoryDetail({
   edit: (c: Category) => void;
 }) {
   const [page, setPage] = useState(1);
-  const detail = useOne<Category>({
-      resource: "categories",
-      id,
-      queryOptions: { retry: false },
-    }),
-    products = useList<Product>({
-      resource: "products",
-      pagination: { currentPage: page, pageSize: 20 },
-      queryOptions: { retry: false },
-    });
-  const category = detail.result,
-    rows = products.result.data || [];
+  const detail = useCatalogRecord<Category>("categories", id);
+  const products = useCatalogPage<Product>("products", page, { filters: { categoryId: id }, enabled: detail.isSuccess });
+  const category = detail.data;
+  const rows = products.data?.data || [];
   return (
     <Drawer open title="Category details" size={620} onClose={close}>
-      {detail.query.isError ? (
+      {detail.isError ? (
         <ErrorState
-          error={detail.query.error}
-          retry={() => void detail.query.refetch()}
+          error={detail.error}
+          retry={() => void detail.refetch()}
         />
-      ) : detail.query.isLoading ? (
+      ) : detail.isLoading ? (
         <p role="status">Loading category…</p>
       ) : (
         category && (
           <>
             <Descriptions
+              className="catalog-details"
               column={1}
               bordered
               size="small"
@@ -395,26 +367,24 @@ function CategoryDetail({
           </>
         )
       )}
+      {category && <>
       <h2>Related products</h2>
-      <p className="scope-note">
-        The API has no category filter. Showing matches within product page{" "}
-        {page}; this is not a complete category product list.
-      </p>
-      {products.query.isError ? (
+      <Link to={`/catalog/products?categoryId=${encodeURIComponent(id)}`}>View filtered products</Link>
+      {products.isError ? (
         <ErrorState
-          error={products.query.error}
-          retry={() => void products.query.refetch()}
+          error={products.error}
+          retry={() => void products.refetch()}
         />
       ) : (
         <Table<Product>
           rowKey="id"
           size="small"
-          loading={products.query.isFetching}
+          loading={products.isFetching}
           pagination={false}
-          dataSource={rows.filter((p) => p.category_id === id)}
-          locale={{ emptyText: "No related products on this product page." }}
+          dataSource={rows}
+          locale={{ emptyText: "No related products." }}
           columns={[
-            { title: "Name", dataIndex: "name" },
+            { title: "Name", dataIndex: "name", render: (name, product) => <Link to={`/catalog/products/${product.id}`}>{name}</Link> },
             { title: "Code", dataIndex: "code" },
             {
               title: "Status",
@@ -427,10 +397,12 @@ function CategoryDetail({
       <Pager
         page={page}
         count={rows.length}
-        loading={products.query.isFetching || products.query.isError}
+        total={products.data?.total}
+        loading={products.isFetching || products.isError}
         next={() => setPage((p) => p + 1)}
         previous={() => setPage((p) => p - 1)}
       />
+      </>}
     </Drawer>
   );
 }

@@ -15,7 +15,6 @@ export const text = {
   signIn: "Sign in",
   planned: "Planned",
   noCategories: "No categories on this page.",
-  pageScope: "Search and status filter apply only to this loaded page.",
   saved: "Category saved.",
   created: "Category created.",
 };

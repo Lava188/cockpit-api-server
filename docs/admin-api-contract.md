@@ -1,13 +1,13 @@
 # Admin API contract · Task 1.5.7
 
-Ordinary NestJS application at Git `d911003feef1d35d65a60688adef390a053d459f` (migrations 001–024). Routes below come from the six controllers registered in [AdminModule](../backend/src/admin/admin.module.ts). Status describes the ordinary HTTP surface. Read-only routes can expose synthetic records previously created in isolated tests.
+The original contract covers the ordinary NestJS application at Git `d911003feef1d35d65a60688adef390a053d459f` (migrations 001–024). The Product Catalog section includes the Task 2.2 read extensions against migrations 001–027. Routes come from the controllers registered in [AdminModule](../backend/src/admin/admin.module.ts).
 
 ## Shared HTTP contract
 
 - Every path below starts with `/admin`. Route tables omit that prefix. Requests use JSON objects. Required body fields have no `?`. `?` means optional and `?` on input does not imply explicit null is accepted. IDs and path IDs are UUID strings unless noted. Timestamps are JSON strings, and validated input timestamps require ISO 8601 with timezone and at most three fractional digits. Preserve nullable fields. Use exact decimal strings for PostgreSQL bigint/numeric fields and the price DTO. Keep counts from different projections in their documented wire types.
 - All routes require an active Admin session with `Authorization: Bearer <admin token>`, except login. The guard only accepts the `ADMIN` role. Every Admin route requires HTTPS in production, including login. No finer-grained role contract. Customer Gateway keys cannot authenticate to Admin.
 - GET and PATCH return 200. POST returns 201 except identity association, profile review and health review, which return 200. All route-specific errors below are in addition to 401 for missing, revoked, expired or invalid Admin authentication, 403 for insecure production transport and generic 503 for unexpected/service errors. Malformed inputs give 400, oversized Admin JSON gives 413 (32 KiB parser), and unsupported parser encodings/charsets can give 415. Errors have shape `{error:{message:string,type:string}}`. Use HTTP status for logic. Types are `authentication_error` for 401, `rate_limit_error` for 429 and `gateway_error` otherwise. Conflict details are sanitized.
-- Paged GETs return `{data:T[],limit:number,offset:number}` with extra fields only where documented. Query `limit` defaults to 50 (1–100), `offset` to 0 (0–100000). Neither total nor server-selected sort is exposed. Default sort is `created_at DESC, id DESC` unless stated. Filters listed with each route are the only supported filters. Query booleans are strings `true`/`false`. Unlisted query fields on routes that validate the query return 400. Other handlers read no query. For routes without a filter, send only the paging parameters if applicable.
+- Paged GETs return `{data:T[],limit:number,offset:number}` with extra fields only where documented. Query `limit` defaults to 50 (1–100), `offset` to 0 (0–100000). Default sort is `created_at DESC, id DESC` unless stated. Filters listed with each route are the only supported filters. Query booleans are strings `true`/`false` unless restricted by the route. Unlisted query fields on routes that validate the query return 400. Other handlers read no query. For routes without a filter, send only the paging parameters if applicable.
 - All GETs are read-only. Writes are functional unless marked **Maintenance**. No general idempotency key or retry protocol. Apply the replay rules where stated. After a lost write response, refresh the relevant read before deciding whether to repeat. Operational records omit raw credentials and key hashes. Treat identifiers, provider metadata and audit text as Admin data. Content-bearing inputs including labels, reasons and references should contain no secrets.
 
 ### Browser session and transport
@@ -51,6 +51,8 @@ Use separate actions for additional Universal key issuance and revocation. Packa
 
 ## Product Catalog
 
+Task 2.2 adds optional Catalog filters and `includeTotal=true` on the six list routes marked below. Omitting `includeTotal` preserves the original response shape. The opt-in response adds `total:number` for the filtered collection, including when the requested slice is empty. Filters combine with AND. Category and Product `search` performs a case-insensitive literal substring match across code, name and description. Send 1–200 characters with nonblank trimmed content. Duplicate query parameters and invalid filter values return 400.
+
 Text inputs are nonblank ≤200 unless noted. `code` is uppercase, up to 64 chars, starts alphanumeric and otherwise permits uppercase letters, digits, `_` and `-`. Description ≤2000 or null. `status` for Category/Product/Tier/Model is ACTIVE/DISABLED. Model identifiers are 1–200 characters, start alphanumeric and then allow alphanumerics and `._:/-`. All Catalog PATCH bodies must be nonempty. Relevant writes may return 409 on uniqueness, state or immutable constraints. Publish is transactional and repeated successful publication can produce a new version. Refetch on ambiguous POST results.
 
 - **Category** `id,code:string,name:string,description:string|null,status:string,created_at,updated_at`.
@@ -64,19 +66,19 @@ Text inputs are nonblank ≤200 unless noted. `code` is uppercase, up to 64 char
 
 | Method and path | Request | Success, errors and UI |
 | --- | --- | --- |
-| GET `/categories` | Page | Category page, 400. |
+| GET `/categories` | Page, `search?`, `status?`, `includeTotal=true` optional | Category page, 400. |
 | POST `/categories` | `code,name,description?,status?` (ACTIVE default) | Category, 400/409. |
 | GET `/categories/:categoryId` | None | Category, 400/404. |
 | PATCH `/categories/:categoryId` | `name?,description?,status?` | Category, 400/404/409. |
-| GET `/products` | Page | Product page, 400. |
+| GET `/products` | Page, `search?`, `status?`, `categoryId?`, `includeTotal=true` optional | Product page, 400. |
 | POST `/products` | `categoryId,code,name,description?,status?` (ACTIVE default) | Product, 400/404/409. Requires active Category. |
 | GET `/products/:productId` | None | Product, 400/404. |
 | PATCH `/products/:productId` | `categoryId?,name?,description?,status?` | Product, 400/404/409. |
-| GET `/products/:productId/service-tiers` | Page | Tier page, 400/404. |
+| GET `/products/:productId/service-tiers` | Page, `status?`, `includeTotal=true` optional | Tier page, 400/404. |
 | POST `/products/:productId/service-tiers` | `code,name,description?,requirements?` | Tier, 400/404/409. |
 | GET `/products/:productId/service-tiers/:tierId` | None | Tier, 400/404. |
 | PATCH `/products/:productId/service-tiers/:tierId` | `name?,description?,status?,requirements?` | Tier, 400/404/409. |
-| GET `/products/:productId/models` | Page | Model page, 400/404. |
+| GET `/products/:productId/models` | Page, `status?`, `includeTotal=true` optional | Model page, 400/404. |
 | POST `/products/:productId/models` | `publicModelId,protocol:'OPENAI_RESPONSES',status?` (ACTIVE default) | Model, 400/404/409. |
 | PATCH `/products/:productId/models/:modelId` | `status` | Model, 400/404/409. Select the model from the Product list. |
 | GET `/sources/:sourceId/model-mappings` | Page | Legacy mapping page, `created_at DESC, product_model_id DESC`, 400/404. Use profile mappings for current compatibility. |
@@ -84,11 +86,11 @@ Text inputs are nonblank ≤200 unless noted. `code` is uppercase, up to 64 char
 | PATCH `/sources/:sourceId/model-mappings/:modelId` | — | Maintenance 503. |
 | GET `/products/:productId/models/:modelId/tariffs` | Page | Historical Tariff page, `version DESC`, 400/404. |
 | POST `/products/:productId/models/:modelId/tariffs` | — | Maintenance 503. |
-| GET `/products/:productId/plans` | Page | Plan page, 400/404. |
+| GET `/products/:productId/plans` | Page, `serviceTierId?`, `status?`, `commercialKind?`, `includeTotal=true` optional | Plan page, 400/404. Opt-in rows add `published_version_id`, `published_version` and `published_currency` (nullable). These describe the published version independently of `current_version_id` or stock. |
 | POST `/products/:productId/plans` | `serviceTierId,durationSeconds,code,name`. Duration integer 1–315360000. | Plan without `current_version_id`, 400/404/409. |
 | GET `/plans/:planId` | None | Plan, 400/404. |
 | PATCH `/plans/:planId` | `name?,status?` (ACTIVE/RETIRED) | Plan without `current_version_id`, 400/404/409. |
-| GET `/plans/:planId/versions` | Page | Version page, `version DESC`, excludes drafts, 400/404. |
+| GET `/plans/:planId/versions` | Page, `includeTotal=true` optional | Version page, `version DESC`, excludes drafts, 400/404. |
 | POST `/plans/:planId/versions` | `serviceTierId,durationSeconds,priceAmount,currency:'XTR',modelRights:[{productModelId}]`. Price nonnegative decimal string in bigint range, 1–200 distinct models. Tier/duration match Plan. | Published Version, 400/404/409. Review exact terms before publishing. Replaces the prior published version. Purchased rights remain tied to their version. |
 | GET `/plans/:planId/versions/:versionId` | None | Version, 400/404 including drafts. |
 | POST `/plans/:planId/versions/:versionId/retire` | Empty object or omitted | Version, 400/404/409. Repeating retirement returns the retired version without another transition or audit. |

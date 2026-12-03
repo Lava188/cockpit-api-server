@@ -41,20 +41,21 @@ beforeEach(() => {
         );
       if (path === "/admin/auth/logout") return new Response('{"ok":true}');
       if (path.startsWith("/admin/categories?")) {
-        const empty =
-          new URL(path, "http://localhost").searchParams.get("offset") !== "0";
+        const query = new URL(path, "http://localhost").searchParams;
+        const offset = Number(query.get("offset"));
+        const search = query.has("search");
+        const rows = Array.from({ length: 21 }, (_, i) => ({
+          ...category,
+          id: category.id.slice(0, -2) + String(i).padStart(2, "0"),
+          code: `FIXTURE_${i}`,
+          name: i === 0 ? category.name : `Fixture ${i}`,
+        }));
         return new Response(
           JSON.stringify({
-            data: empty
-              ? []
-              : Array.from({ length: 20 }, (_, i) => ({
-                  ...category,
-                  id: category.id.slice(0, -2) + String(i).padStart(2, "0"),
-                  code: `FIXTURE_${i}`,
-                  name: i === 0 ? category.name : `Fixture ${i}`,
-                })),
+            data: search ? [] : rows.slice(offset, offset + 20),
             limit: 20,
-            offset: empty ? 20 : 0,
+            offset,
+            total: search ? 0 : rows.length,
           }),
         );
       }
@@ -95,17 +96,18 @@ it("protects routes when no in-memory session exists", async () => {
   ).toBeTruthy();
   expect(calls.some((c) => c.path.startsWith("/admin/categories"))).toBe(false);
 });
-it("lists categories, labels page filters, and requests the next server page", async () => {
+it("lists categories with the server total and requests the next server page", async () => {
   mount();
   expect(await screen.findByText(category.name)).toBeTruthy();
-  expect(screen.getByText(/Search and status filter apply only/)).toBeTruthy();
+  expect(screen.getByText(/21 matching records/)).toBeTruthy();
   fireEvent.click(screen.getByText("Next"));
   await waitFor(() =>
     expect(
-      calls.some((c) => c.path === "/admin/categories?limit=20&offset=20"),
+      calls.some((c) => c.path === "/admin/categories?limit=20&offset=20&includeTotal=true"),
     ).toBe(true),
   );
-  expect(await screen.findByText("No categories on this page.")).toBeTruthy();
+  expect(await screen.findByText("Fixture 20")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
 });
 it("creates a category through the form using actual fields", async () => {
   mount();
@@ -165,15 +167,15 @@ it("renders truthful Overview metrics and supports sidebar collapse", async () =
     screen.getByLabelText("Expand sidebar").getAttribute("aria-expanded"),
   ).toBe("false");
 });
-it("shows category detail and clearly scoped related products", async () => {
+it("shows category detail and loads related products by category", async () => {
   mount(`/catalog/categories/${category.id}`);
   expect(await screen.findByText("Category details")).toBeTruthy();
+  expect((await screen.findByText("View filtered products")).getAttribute("href"))
+    .toBe(`/catalog/products?categoryId=${category.id}`);
   expect(
-    await screen.findByText(/this is not a complete category product list/),
+    await screen.findByText("No related products."),
   ).toBeTruthy();
-  expect(
-    await screen.findByText("No related products on this product page."),
-  ).toBeTruthy();
+  expect(calls.some(c => c.path.startsWith("/admin/products?") && c.path.includes(`categoryId=${category.id}`))).toBe(true);
 });
 it("returns to Login when a category request reports a revoked session", async () => {
   const original = globalThis.fetch;
@@ -237,18 +239,15 @@ it("retains a failed category form and does not claim success", async () => {
   ).toBe("Retained name");
   expect(screen.queryByText("Category created.")).toBeNull();
 });
-it("filters only loaded rows without claiming a server search", async () => {
+it("searches the server collection and uses the filtered total", async () => {
   mount();
   await screen.findByText(category.name);
-  fireEvent.change(screen.getByLabelText("Search loaded categories"), {
+  fireEvent.change(screen.getByLabelText("Search categories"), {
     target: { value: "no-such-fixture" },
   });
   expect(
-    await screen.findByText(/No categories match the page filters/),
+    await screen.findByText(/No categories match these filters/),
   ).toBeTruthy();
-  expect(
-    calls
-      .filter((c) => c.path.startsWith("/admin/categories?"))
-      .every((c) => !c.path.includes("search")),
-  ).toBe(true);
+  expect(calls.some(c => c.path.startsWith("/admin/categories?") && c.path.includes("search=no-such-fixture"))).toBe(true);
+  expect(screen.getByText(/0 matching records/)).toBeTruthy();
 });

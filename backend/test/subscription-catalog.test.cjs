@@ -146,6 +146,31 @@ test('subscription catalog, historical owner fixtures and deactivated commercial
     }
   });
 
+  await t.test('Catalog reads preserve legacy pages and filter the whole collection',async()=>{
+    assert.deepEqual(Object.keys(await http('GET',categories+'?limit=1')).sort(),['data','limit','offset']);
+    assert.deepEqual(Object.keys(await http('GET',products+'?limit=1')).sort(),['data','limit','offset']);
+    await http('GET',categories+'?includeTotal=true',undefined,401,a.raw);
+    const byDescription=await http('GET',categories+'?includeTotal=true&status=ACTIVE&search=cAtAlOg');
+    assert.equal(byDescription.total,1);
+    assert.deepEqual(byDescription.data.map(row=>row.id),[category.id]);
+    assert.equal((await http('GET',categories+'?includeTotal=true&status=DISABLED')).total,1);
+    const scoped=products+'?includeTotal=true&limit=1&status=ACTIVE&categoryId='+category.id;
+    const first=await http('GET',scoped);
+    const next=await http('GET',scoped+'&offset=1');
+    assert.equal(first.total,2);
+    assert.equal(next.total,2);
+    assert.deepEqual(new Set([first.data[0].id,next.data[0].id]),new Set([product.id,otherProduct.id]));
+    assert.deepEqual(await http('GET',scoped+'&offset=2'),{ data:[], limit:1, offset:2, total:2 });
+    const literal=await http('GET',products+'?includeTotal=true&search=SYNTH%5FOTHER');
+    assert.deepEqual(literal.data.map(row=>row.id),[otherProduct.id]);
+    assert.equal((await http('GET',products+'?includeTotal=true&search=%25')).total,0);
+    assert.equal((await http('GET',tierPath(product.id)+'?includeTotal=true&status=ACTIVE&limit=1')).total,2);
+    for(const query of ['status=RETIRED','categoryId=no','offset=100001','includeTotal=false',
+      'search=','search='+('x'.repeat(201)),'search=a&search=b','sort=name']) {
+      await http('GET',products+'?'+query,undefined,400);
+    }
+  });
+
   await t.test('Subscription publication uses exact money, bounded duration and explicit untariffed rights',async()=>{
     await http('POST',productPath(product.id)+'/models',{publicModelId:'unsupported-synthetic',protocol:'UNSUPPORTED'},400);
     model=await http('POST',productPath(product.id)+'/models',{publicModelId:'subscription-synthetic',protocol:'OPENAI_RESPONSES'});
@@ -182,6 +207,31 @@ test('subscription catalog, historical owner fixtures and deactivated commercial
     assert.equal(version.model_rights[0].productModelId,model.id);
     assert.equal(version.model_rights[0].tariffId,null);
     assert.deepEqual((await http('GET',versions(plan.id))).data[0].model_rights,version.model_rights);
+    const page=await http('GET',versions(plan.id)+'?includeTotal=true&limit=1');
+    assert.equal(page.total,1);
+    assert.equal(page.data[0].price_amount,'9007199254740993');
+    const planList=productPath(product.id)+'/plans';
+    const legacyPage=await http('GET',planList);
+    assert.equal(Object.hasOwn(legacyPage,'total'),false);
+    assert.equal(Object.hasOwn(legacyPage.data[0],'published_version_id'),false);
+    const filtered=await http('GET',planList+'?includeTotal=true&commercialKind=SUBSCRIPTION&status=ACTIVE&serviceTierId='+tier.id);
+    assert.equal(filtered.total,2);
+    const configured=filtered.data.find(row=>row.id===plan.id);
+    assert.equal(configured.published_version_id,version.id);
+    assert.equal(configured.published_version,1);
+    assert.equal(configured.published_currency,'XTR');
+    assert.equal((await http('GET',planList+'?includeTotal=true&serviceTierId='+otherTier.id)).total,0);
+    await http('GET',planList+'?status=DISABLED',undefined,400);
+    await http('GET',planList+'?commercialKind=METERED',undefined,400);
+    const models=await http('GET',productPath(product.id)+'/models?includeTotal=true&status=ACTIVE');
+    assert.deepEqual(models.data.map(row=>row.id),[model.id]);
+    assert.equal(models.total,1);
+    const stock=await http('GET',plans+'/'+plan.id+'/inventory');
+    assert.equal(stock.stockQuantity,0);
+    assert.equal(stock.stockScope,'PUBLIC');
+    assert.equal(stock.planVersionId,version.id);
+    assert.equal(stock.purchaseEnabled,false);
+    assert.equal(posts,0);
     await http('POST',productPath(product.id)+'/models/'+model.id+'/tariffs',{version:1,inputRateUnits:'0',outputRateUnits:'0'},503);
   });
 

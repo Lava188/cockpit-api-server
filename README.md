@@ -1,6 +1,6 @@
 # AI API Gateway MVP
 
-Task 2.1 Admin Dashboard lives in [`frontend/`](frontend/README.md), with independent frontend tooling, real Admin API adapters, and Category Management. See its [design specification](frontend/DESIGN.md) and [verification report](frontend/TASK-2.1-REPORT.md). Live staging and browser acceptance remain Owner-operated.
+The Admin Dashboard lives in [`frontend/`](frontend/README.md) with independent frontend tooling and an API-backed Catalog workspace. See the [Task 2.2 report](docs/task-2.2-catalog-management.md) for the implementation, verification and Owner acceptance workflow.
 
 ## Current application layout and Windows startup
 

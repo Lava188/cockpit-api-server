@@ -52,8 +52,7 @@ export function Overview() {
         <section className="surface">
           <h2>Workspace scope</h2>
           <p>
-            Category Management is available. Other modules are marked as
-            planned in navigation.
+            Catalog Management includes categories, products, models, service tiers and subscription plans.
           </p>
           <p className="metadata">
             Subscription usage is operational monitoring.

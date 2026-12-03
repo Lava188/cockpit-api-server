@@ -2,6 +2,9 @@ import { useGetIdentity, useLogout } from "@refinedev/core";
 import { App, Breadcrumb, Button, Layout, Menu, Tooltip } from "antd";
 import {
   AppstoreOutlined,
+  ApartmentOutlined,
+  InboxOutlined,
+  TagsOutlined,
   DashboardOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
@@ -15,7 +18,7 @@ import {
 import { useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
 import type { Identity } from "../api/contracts";
-import { errorText } from "../api/client";
+import { api, errorText } from "../api/client";
 const planned = (key: string, label: string) => ({
   key,
   disabled: true,
@@ -31,10 +34,14 @@ export function Shell() {
   const [collapsed, setCollapsed] = useState(false);
   const location = useLocation(),
     navigate = useNavigate(),
-    identity = useGetIdentity<Identity>(),
+    identity = useGetIdentity<Identity>({ queryOptions: { queryKey: ["admin-identity", api.sessionRevision()] } }),
     logout = useLogout(),
     { message } = App.useApp();
-  const category = location.pathname.startsWith("/catalog");
+  const catalogLabels: Record<string, string> = {
+    categories: "Categories", products: "Products", tiers: "Service Tiers", plans: "Plans & Pricing",
+  };
+  const [, section, module, record] = location.pathname.split("/");
+  const catalog = section === "catalog" && catalogLabels[module];
   return (
     <Layout className="app-layout">
       <a className="skip-link" href="#main">
@@ -57,11 +64,12 @@ export function Shell() {
         </div>
         <Menu
           mode="inline"
+          triggerSubMenuAction="click"
           inlineCollapsed={collapsed}
-          selectedKeys={[category ? "categories" : "overview"]}
+          selectedKeys={[catalog ? module : "overview"]}
           defaultOpenKeys={["catalog"]}
           onClick={({ key }) =>
-            navigate(key === "overview" ? "/" : "/catalog/categories")
+            navigate(key === "overview" ? "/" : `/catalog/${key}`)
           }
           items={[
             {
@@ -89,9 +97,9 @@ export function Shell() {
                       icon: <AppstoreOutlined aria-hidden="true" />,
                       label: "Categories",
                     },
-                    planned("products", "Products"),
-                    planned("tiers", "Service Tiers"),
-                    planned("plans", "Plans & Pricing"),
+                    { key: "products", label: catalogLabels.products, icon: <InboxOutlined aria-hidden="true" /> },
+                    { key: "tiers", label: catalogLabels.tiers, icon: <ApartmentOutlined aria-hidden="true" /> },
+                    { key: "plans", label: catalogLabels.plans, icon: <TagsOutlined aria-hidden="true" /> },
                   ],
                 },
                 {
@@ -170,13 +178,13 @@ export function Shell() {
             />
             <Breadcrumb
               items={
-                category
+                catalog
                   ? [
                       { title: "Catalog" },
-                      { title: "Categories" },
+                      { title: catalog },
                       {
                         title:
-                          location.pathname.split("/").length > 3
+                          record
                             ? "Detail"
                             : undefined,
                       },

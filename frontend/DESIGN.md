@@ -1,6 +1,6 @@
 # Shop TNS Admin design specification
 
-Authoritative frontend specification for Task 2.1. Implementation uses React and Ant Design, reconstructed from the Owner's Stitch export rather than copied Tailwind markup.
+Authoritative frontend specification for Shop TNS Admin. Implementation uses React and Ant Design and follows the Owner's Stitch export.
 
 ## References and decisions
 
@@ -35,7 +35,7 @@ Desktop targets: 1440 × 900 and 1280 × 720. Sidebar 228px expanded / 60px coll
 
 `Shell`, `PageTitle`, `StatusTag`, `ErrorState`, `Pager` are reusable. Planned navigation is disabled and explicitly labeled. Available items have active state; breadcrumbs establish location. Expanded sidebar includes identity from `/admin/auth/me`, and the header provides logout. Catalog details use deep links and a closable Ant Design drawer. Drawers provide keyboard focus management and Escape/cancel, except while a save is in flight. Mutation errors retain entered values. Disabling categories includes an availability warning.
 
-There is no reliable total in the current list contract. Previous/Next sends real limit/offset requests. A full page allows Next, which can lead to an empty final page; Previous remains available. At the backend's offset limit, Next is disabled. No numbered total-based pagination or invented global count. Category search and status filtering explicitly apply to the loaded page. Related products are matches within each loaded product page, not a complete category-wide relationship result.
+Catalog lists request filtered totals and use Previous/Next with real limit/offset requests. Search and supported filters apply to the server collection. Product detail uses route-addressable General, Models, Service Tiers and Plans tabs. Service Tiers and Plans & Pricing use a Product selector for product-scoped collections. Plan publication uses a drawer with a terms review before confirmation. Inventory displays the evaluated stock and purchase state returned by the API.
 
 ## UI/UX Pro Max review
 
@@ -55,7 +55,7 @@ Accepted recommendations: Inter, restrained functional layout, visible keyboard 
 
 Keep UI text in feature modules and common labels in `src/text.ts` as a straightforward localization boundary. All current UI is English. Support password managers and paste. Inputs have visible labels and inline validation; status colors supplement words. Skip link bypasses the full navigation; keyboard focus remains visible. Layout has reduced-motion overrides. Table rows are not clickable surfaces: explicit name and edit buttons are keyboard accessible. Technical identifiers wrap in details; long descriptions are fully readable there.
 
-Do not claim measured browser accessibility or viewport conformance until browser verification is performed. Task 2.1 automated checks exercise jsdom behavior; native browser automation was stopped by the computer-use policy because the active URL could not be established reliably. Screenshots and exact viewport verification remain Owner acceptance items.
+Task 2.1 browser verification remained pending at closeout. Task 2.2 checked the Catalog layout and controls in Chrome at both desktop target sizes using fixtures. See the [Task 2.2 report](../docs/task-2.2-catalog-management.md) for coverage. Live staging acceptance remains with the Owner.
 
 ## Closeout layout correction
 

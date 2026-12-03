@@ -40,20 +40,22 @@ export function ErrorState({
 }
 export function StatusTag({ status }: { status: string }) {
   return (
-    <Tag color={status === "ACTIVE" ? "success" : "default"}>
-      {status === "ACTIVE" ? "Active" : "Disabled"}
+    <Tag color={["ACTIVE", "PUBLISHED"].includes(status) ? "success" : "default"}>
+      {status[0] + status.slice(1).toLowerCase()}
     </Tag>
   );
 }
 export function Pager({
   page,
   count,
+  total,
   next,
   previous,
   loading,
 }: {
   page: number;
   count: number;
+  total?: number;
   next: () => void;
   previous: () => void;
   loading: boolean;
@@ -61,13 +63,13 @@ export function Pager({
   return (
     <div className="pager">
       <span>
-        Page {page} · {count} records loaded · Total unavailable
+        Page {page} · {total === undefined ? `${count} records loaded · Total unavailable` : `${total} matching ${total === 1 ? "record" : "records"}`}
       </span>
       <Space>
         <Button disabled={page === 1 || loading} onClick={previous}>
           Previous
         </Button>
-        <Button disabled={count < 20 || page >= 5001 || loading} onClick={next}>
+        <Button disabled={(total === undefined ? count < 20 : page * 20 >= total) || page >= 5001 || loading} onClick={next}>
           Next
         </Button>
       </Space>

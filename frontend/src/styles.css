@@ -177,6 +177,11 @@ textarea {
   display: inline;
   white-space: nowrap;
 }
+.ant-layout-sider-collapsed .sidebar-footer {
+  padding-inline: 6px;
+  text-align: center;
+  white-space: nowrap;
+}
 .app-header {
   height: 48px;
   line-height: normal;
@@ -206,6 +211,11 @@ textarea {
 .page-title p {
   margin: 5px 0 0;
 }
+.page-title h1,
+.ant-table a,
+.ant-table .ant-btn-link {
+  overflow-wrap: anywhere;
+}
 .surface {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -219,11 +229,6 @@ textarea {
   padding: 16px 16px 0;
   flex-wrap: wrap;
 }
-.scope-note {
-  font-size: 12px;
-  padding: 0 16px;
-  margin: 10px 0 16px;
-}
 .pager {
   padding: 12px 16px;
   display: flex;
@@ -235,18 +240,15 @@ textarea {
   border-top: 1px solid var(--border);
   flex-wrap: wrap;
 }
-.metadata,
-.footnote {
+.metadata {
   font-size: 12px;
   color: var(--secondary);
   font-variant-numeric: tabular-nums;
 }
-.footnote {
-  margin-top: 16px;
-}
 .ant-table .ant-btn-link {
   padding: 0;
   height: auto;
+  white-space: normal;
 }
 .ant-table-cell {
   height: 40px;
@@ -389,6 +391,53 @@ textarea {
 .route-loading {
   padding: 60px;
   text-align: center;
+}
+.catalog-section {
+  padding: 16px;
+}
+.catalog-section,
+.catalog-history,
+.catalog-scope {
+  margin-block: 16px;
+}
+.catalog-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.catalog-selector {
+  width: 240px;
+  max-width: 100%;
+}
+.catalog-status {
+  width: 140px;
+}
+.catalog-details,
+.catalog-requirements {
+  overflow-wrap: anywhere;
+  margin-block: 12px;
+}
+.catalog-details ul {
+  margin: 0;
+  padding-inline-start: 18px;
+}
+.catalog-details .ant-descriptions-item-label {
+  width: clamp(115px, 30%, 200px);
+  overflow-wrap: normal;
+}
+.workspace a,
+.ant-drawer a {
+  color: var(--accent);
+}
+.catalog-requirements dt {
+  font-weight: 500;
+}
+.catalog-requirements dd {
+  margin: 2px 0 8px;
+}
+.catalog-actions {
+  margin-block-start: 16px;
 }
 @media (max-width: 1050px) {
   .metric-strip {

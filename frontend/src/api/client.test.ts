@@ -42,8 +42,8 @@ describe("central transport", () => {
   it("clears a revoked session on 401 and notifies listeners", async () => {
     const client = new ApiClient("", vi.fn().mockResolvedValue(response(401)));
     const notify = vi.fn();
-    client.subscribe(notify);
     client.setSession(session);
+    client.subscribe(notify);
     await expect(client.request("/admin/categories")).rejects.toMatchObject({
       statusCode: 401,
     });
@@ -56,6 +56,19 @@ describe("central transport", () => {
     await expect(client.request("/admin/categories")).rejects.toMatchObject({
       statusCode: 403,
     });
+    expect(client.hasSession()).toBe(true);
+    client.clear();
+  });
+  it.each([200, 401])("rejects a delayed %s from a replaced administrator session", async (status) => {
+    let deliver!: (value: Response) => void;
+    const transport = vi.fn(() => new Promise<Response>(resolve => { deliver = resolve; }));
+    const client = new ApiClient("", transport);
+    client.setSession(session);
+    const request = client.request("/admin/plans/example/inventory");
+    client.clear();
+    client.setSession({ ...session, token: "adm_next_session" });
+    deliver(response(status));
+    await expect(request).rejects.toThrow("administrator session changed");
     expect(client.hasSession()).toBe(true);
     client.clear();
   });

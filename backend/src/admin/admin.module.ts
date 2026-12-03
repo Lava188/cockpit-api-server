@@ -3,7 +3,7 @@ import { CatalogController } from '../catalog/catalog.controller.js';
 import { CatalogManagement } from '../catalog/catalog.js';
 import { EntitlementManagement } from '../catalog/entitlements.js';
 import { DatabaseModule } from '../database/database.module.js';
-import { Body, Controller, Get, HttpCode, Module, Param, Patch, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Module, Param, Patch, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
 import { ApiKeysModule } from '../api-keys/api-keys.module.js';
 import { ClientsModule } from '../clients/clients.module.js';
 import { SourceConnectionModule } from '../sources/source-connection.module.js';
@@ -13,10 +13,11 @@ import { AdminManagement } from './management.js';
 import { SourceIdentityController, SourceIdentityManagement } from './source-identity.js';
 import { CommerceReadController, CommerceReads } from './commerce.js';
 import { SourceOperations } from './source-operations.js';
+import { SourceLifecycle } from './source-lifecycle.js';
 @Controller('admin')
 @UseGuards(AdminTransportGuard,AdminGuard)
 export class AdminController {
-  constructor(private readonly service:AdminManagement,private readonly operations:SourceOperations) {}
+  constructor(private readonly service:AdminManagement,private readonly operations:SourceOperations,private readonly lifecycle:SourceLifecycle) {}
   @Post('customers') createCustomer(@Req() r:AdminRequest,@Body() b:unknown) { return this.service.createCustomer(r.admin.id,b); }
   @Get('customers') customers(@Query() q:unknown) { return this.service.listCustomers(q); }
   @Get('customers/:customerId') customer(@Param('customerId') id:string) { return this.service.getCustomer(id); }
@@ -25,9 +26,22 @@ export class AdminController {
   @Get('customers/:customerId/api-keys') keys(@Param('customerId') id:string,@Query() q:unknown) { return this.service.listKeys(id,q); }
   @Post('customers/:customerId/api-keys/:apiKeyId/revoke') revoke(@Req() r:AdminRequest,@Param('customerId') id:string,@Param('apiKeyId') key:string,@Body() b:unknown) { return this.service.revokeKey(r.admin.id,id,key,b); }
   @Post('sources') import(@Req() r:AdminRequest,@Body() b:unknown) { return this.service.importSource(r.admin.id,b); }
+  @Post('sources/validate-and-save') @HttpCode(200)
+  validateAndSaveSource(@Req() r:AdminRequest,@Body() b:unknown) { return this.service.validateAndSaveSource(r.admin.id,b); }
   @Get('sources') sources(@Query() q:unknown) { return this.service.listSources(q); }
   @Get('sources/approved-endpoints') endpoints() { return this.service.approvedEndpoints(); }
   @Get('sources/:sourceId') source(@Param('sourceId') id:string) { return this.service.getSource(id); }
+  @Get('sources/:sourceId/lifecycle') sourceLifecycle(@Param('sourceId') id:string) { return this.lifecycle.read(id); }
+  @Patch('sources/:sourceId') editSource(@Req() r:AdminRequest,@Param('sourceId') id:string,@Body() b:unknown) {
+    return this.lifecycle.edit(r.admin.id,r.admin.sessionId,id,b);
+  }
+  @Post('sources/:sourceId/enable') @HttpCode(200)
+  enableSource(@Req() r:AdminRequest,@Param('sourceId') id:string,@Body() b:unknown) { return this.lifecycle.enable(r.admin.id,r.admin.sessionId,id,b); }
+  @Delete('sources/:sourceId') deleteSource(@Req() r:AdminRequest,@Param('sourceId') id:string,@Body() b:unknown) {
+    return this.lifecycle.remove(r.admin.id,id,b);
+  }
+  @Post('sources/:sourceId/discovery') @HttpCode(200)
+  fetchSourceModels(@Req() r:AdminRequest,@Param('sourceId') id:string,@Body() b:unknown) { return this.service.fetchSourceModels(r.admin.id,r.admin.sessionId,id,b); }
   @Post('sources/:sourceId/remediate-internal-onboarding') @HttpCode(200)
   remediateSource(@Req() r:AdminRequest,@Param('sourceId') id:string,@Body() b:unknown) { return this.service.remediateSource(r.admin.id,id,b); }
   @Post('sources/:sourceId/internal-model-discovery') @HttpCode(200)
@@ -46,6 +60,6 @@ export class AdminController {
 }
 @Module({imports:[ApiKeysModule,ClientsModule,SourceConnectionModule,DatabaseModule],
   providers:[BillingManagement,AdminDatabase,AdminAuthService,AdminGuard,AdminTransportGuard,AdminManagement,CatalogManagement,
-    EntitlementManagement,SourceIdentityManagement,CommerceReads,SourceOperations],
+    EntitlementManagement,SourceIdentityManagement,CommerceReads,SourceOperations,SourceLifecycle],
   controllers:[BillingController,AdminAuthController,AdminController,CatalogController,SourceIdentityController,CommerceReadController]})
 export class AdminModule {}

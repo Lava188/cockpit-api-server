@@ -24,11 +24,15 @@ const grantPath=id=>'/customers/'+id+'/internal-subscription-grants';
 
 test('ordinary Gateway uses persistent Admin-created restricted authorization',async t=>{
   const received=[];
+  const discoveryFixtures=new Map();
+  const validationProbes=new Map();
   let discoveryHits=0;
   async function handleUpstream(req,res) {
     assert.match(req.headers.authorization,/^Bearer mock-/);
     if (req.method==='GET' && req.url==='/v1/models') {
       discoveryHits++;
+      const fixture=discoveryFixtures.get(req.headers.authorization);
+      if (fixture) return fixture(res);
       return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({data:[{id:upstreamModel},
         {id:req.headers.authorization.slice('Bearer '.length)}]}));
     }
@@ -36,6 +40,8 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
     let raw='';
     for await (const chunk of req) raw+=chunk;
     const body=JSON.parse(raw);
+    const probe=validationProbes.get(req.headers.authorization);
+    if (probe) return probe(body,res);
     received.push(body);
     if (body.input==='drop') return res.destroy();
     if (body.input==='deny-model') return res.writeHead(404,{'Content-Type':'application/json'})
@@ -136,6 +142,91 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
     {serviceTierId:tier.id,code:'INTERNAL',name:'Internal test plan',durationSeconds:300});
   const version=await admin('POST','/plans/'+plan.id+'/versions',
     {serviceTierId:tier.id,currency:'XTR',priceAmount:'100',durationSeconds:300,modelRights:[{productModelId:model.id}]});
+
+  await t.test('Source intake, safe snapshots and revision fences in maintenance mode', async () => {
+    const raw='mock-'+randomUUID();
+    const name='Inventory intake fixture';
+    const input={name,baseUrl,apiKey:raw,sourceType:'EXTERNAL_PURCHASED',productId:product.id,serviceTierId:tier.id,
+      supplierReference:'Fixture invoice A'};
+    await admin('POST','/sources',{...input,serviceTierId:randomUUID()},400);
+    const source=await admin('POST','/sources',input);
+    const path='/sources/'+source.id;
+    const detail=()=>admin('GET',path);
+    const fetchList=(status=200)=>admin('POST',path+'/discovery',{},status);
+    const refreshAllowed=()=>db.pool.query("UPDATE source_model_observations SET started_at=clock_timestamp()-interval '16 seconds' WHERE source_id=$1",[source.id]);
+    assert.deepEqual(source.models,[]);
+    assert.equal(source.preliminaryPublicInventoryEligible,false);
+    assert.equal((await detail()).inventory.discovery.status,'NEVER_DISCOVERED');
+    assert.equal((await detail()).inventory.allowanceId,null);
+    assert.equal((await admin('GET','/plans/'+plan.id+'/inventory')).stockQuantity,0);
+    const list='/sources?includeTotal=true&sourceType=EXTERNAL_PURCHASED&supplierReference=Fixture%20invoice%20A&productId='+product.id;
+    const found=await admin('GET',list);
+    assert.equal(found.total,1);
+    assert.equal(found.data[0].inventory.tierName,tier.name);
+    assert.equal((await admin('GET',list+'&offset=1')).total,1);
+    assert.deepEqual((await admin('GET',list+'&offset=1')).data,[]);
+    assert.equal(JSON.stringify(found).includes(raw),false);
+    const {rows:[stored]}=await db.pool.query('SELECT credential FROM sources WHERE id=$1',[source.id]);
+    assert.equal(stored.credential.includes(raw),false);
+    await json('POST','/admin'+path+'/discovery',null,{},401);
+    await admin('POST',path+'/discovery',{url:baseUrl+'/elsewhere'},400);
+    await admin('POST','/sources/'+randomUUID()+'/discovery',{},404);
+    const posts=received.length;
+    let respond, arrived;
+    const ready=new Promise(resolve=>{arrived=resolve;});
+    const send=(res,ids)=>res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({object:'list',
+      data:ids.map(id=>({object:'model',id,owned_by:'upstream-reported'}))}));
+    const header='Bearer '+raw;
+    discoveryFixtures.set(header,res=>{respond=()=>send(res,['Vendor/Native-1','vendor/native-1','Vendor/Native-1']);arrived();});
+    const first=fetchList();
+    await ready;
+    await fetchList(429);
+    respond();
+    assert.deepEqual((await first).models,['Vendor/Native-1','vendor/native-1']);
+    const previous=(await detail()).inventory.discovery;
+    assert.equal(previous.status,'SUCCESS');
+    assert.equal(previous.modelCount,2);
+    const audits=await admin('GET','/audit-logs?targetType=source&targetId='+source.id);
+    assert.ok(audits.data.some(row=>row.action==='source.models.fetch'));
+    assert.equal(JSON.stringify(audits).includes(raw),false);
+    assert.equal((await admin('GET','/plans/'+plan.id+'/inventory')).stockQuantity,0);
+    for (const invalid of [res=>send(res,[raw]), res=>res.writeHead(200,{'Content-Type':'application/json'}).end('{broken')]) {
+      await refreshAllowed();
+      discoveryFixtures.set(header,invalid);
+      const failure=await fetchList();
+      assert.equal(failure.status,'INVALID_MODEL_LIST');
+      assert.equal(failure.successAt,previous.successAt);
+      assert.deepEqual(failure.models,previous.models);
+      assert.equal(JSON.stringify(failure).includes(raw),false);
+    }
+    await refreshAllowed();
+    discoveryFixtures.set(header,res=>send(res,[]));
+    const empty=await fetchList();
+    assert.equal(empty.status,'SUCCESS');
+    assert.deepEqual(empty.models,[]);
+    await refreshAllowed();
+    const lateReady=new Promise(resolve=>{arrived=resolve;});
+    discoveryFixtures.set(header,res=>{respond=()=>send(res,['Late/old']);arrived();});
+    const late=fetchList(409);
+    await lateReady;
+    const {SourceCredentials}=await import('../dist/sources/credentials.js');
+    const nextRaw='mock-'+randomUUID();
+    const encrypted=new SourceCredentials().encrypt(nextRaw,source.id);
+    await db.pool.query('UPDATE sources SET credential=$2,nonce=$3,auth_tag=$4,key_version=$5,fingerprint=$6 WHERE id=$1',
+      [source.id,encrypted.credential,encrypted.nonce,encrypted.auth_tag,encrypted.key_version,encrypted.fingerprint]);
+    assert.equal((await detail()).inventory.discovery.status,'INVALIDATED');
+    discoveryFixtures.set('Bearer '+nextRaw,res=>send(res,['Rotated/Native']));
+    assert.deepEqual((await fetchList()).models,['Rotated/Native']);
+    respond();
+    await late;
+    assert.deepEqual((await detail()).inventory.discovery.models,['Rotated/Native']);
+    assert.equal(received.length,posts);
+    await admin('POST',path+'/disable',{});
+    await fetchList(409);
+    discoveryFixtures.delete(header);
+    discoveryFixtures.delete('Bearer '+nextRaw);
+    discoveryHits=0;
+  });
 
   async function prepareSource(resource, approve=true) {
     const source=await admin('POST','/sources',{name:'Loopback integration Source',provider:'test',baseUrl,
@@ -379,6 +470,139 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
     const tls=await prepareControlledHttps(sub,handleUpstream);
     const base=tls.base;
     const publicBases=JSON.stringify([base]);
+    await sub.test('validated import accepts a new HTTPS prefix with bounded inference and atomic persistence',async validationTest=>{
+      await start('off','[]',tls);
+      const beforeHits=discoveryHits;
+      const before=(await db.pool.query('SELECT count(*)::int AS count FROM sources')).rows[0].count;
+      const raw='mock-'+randomUUID(),header='Bearer '+raw;
+      validationTest.after(()=>{
+        discoveryFixtures.delete(header);
+        validationProbes.delete(header);
+        discoveryHits=beforeHits;
+      });
+      const payload={name:'Validated intake',baseUrl:base+'/',apiKey:raw,productId:product.id,serviceTierId:tier.id};
+      const route='/sources/validate-and-save';
+      await json('POST','/admin'+route,null,payload,401);
+      for (const bad of ['http://localhost/v1','https://127.0.0.1/v1',base+'?key=ignored',base.replace('localhost','user@localhost')]) {
+        assert.equal((await admin('POST',route,{...payload,baseUrl:bad},400)).error.code,'source_endpoint_rejected');
+      }
+      assert.equal(discoveryHits,beforeHits);
+      assert.deepEqual((await admin('GET','/sources/approved-endpoints')).data.filter(row=>row.baseUrl===base),[]);
+      discoveryFixtures.set(header,res=>res.writeHead(401).end(raw));
+      const rejected=await admin('POST',route,payload,422);
+      assert.equal(rejected.error.code,'source_credential_rejected');
+      assert.equal(JSON.stringify(rejected).includes(raw),false);
+      discoveryFixtures.set(header,res=>res.writeHead(200,{'Content-Type':'application/json'}).end('{}'));
+      assert.equal((await admin('POST',route,payload,422)).error.code,'source_models_unsupported_schema');
+      const modelIds=['Vendor/Exact-V1','Other/Model'];
+      discoveryFixtures.set(header,res=>res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({
+        object:'list',data:modelIds.map(id=>({object:'model',id})),
+      })));
+      const selection=await admin('POST',route,payload,200);
+      assert.deepEqual(selection,{status:'MODEL_SELECTION_REQUIRED',models:modelIds});
+      assert.equal((await admin('POST',route,{...payload,validationModel:'Invented'},422)).error.code,'source_validation_model_missing');
+      const submitted={...payload,validationModel:modelIds[0]};
+      const calls=[];
+      validationProbes.set(header,(body,res)=>{
+        calls.push(body);
+        res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({status:'completed',id:'resp_empty',output:[],secret:raw}));
+      });
+      const failed=await admin('POST',route,submitted,422);
+      assert.equal(failed.error.code,'source_response_failed');
+      assert.equal(JSON.stringify(failed).includes(raw),false);
+      assert.equal((await db.pool.query('SELECT count(*)::int AS count FROM sources')).rows[0].count,before);
+      assert.deepEqual((await admin('GET','/sources/approved-endpoints')).data.filter(row=>row.baseUrl===base),[]);
+      let arrived,complete;
+      const probing=new Promise(resolve=>{arrived=resolve;});
+      validationProbes.set(header,(body,res)=>{
+        calls.push(body);
+        complete=()=>res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({object:'response',status:'completed',
+          id:'resp_validation',model:modelIds[0],output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'OK'}]}]}));
+        arrived();
+      });
+      const pending=admin('POST',route,submitted,200);
+      await probing;
+      await admin('POST',route,submitted,429);
+      assert.equal((await db.pool.query('SELECT count(*)::int AS count FROM sources')).rows[0].count,before);
+      complete();
+      const saved=await pending;
+      assert.equal(saved.status,'SAVED');
+      assert.equal(saved.validation.testedModel,modelIds[0]);
+      assert.deepEqual(calls,Array.from({length:2},()=>({model:modelIds[0],input:'Reply with OK.',max_output_tokens:32,stream:false,store:false})));
+      const path='/sources/'+saved.id;
+      const detail=await admin('GET',path);
+      assert.equal(detail.base_url,base);
+      assert.equal(detail.importValidation.testedModel,saved.validation.testedModel);
+      assert.equal(Date.parse(detail.importValidation.validatedAt),Date.parse(saved.validation.validatedAt));
+      assert.deepEqual(detail.inventory.discovery.models,modelIds);
+      assert.equal(detail.inventory.allowanceId,null);
+      assert.equal(detail.inventory.publicEligible,false);
+      assert.equal(JSON.stringify(detail).includes(raw),false);
+      const readCredential=async()=>(await db.pool.query(`SELECT s.credential,s.nonce,s.auth_tag,s.key_version,s.fingerprint,
+        r.credential_revision_id,d.revision,d.validated_revision
+        FROM sources s JOIN source_readiness r ON r.source_id=s.id JOIN source_model_observations d ON d.source_id=s.id WHERE s.id=$1`,[saved.id])).rows[0];
+      const stored=await readCredential();
+      assert.equal(stored.credential.includes(raw),false);
+      assert.equal(stored.revision,stored.credential_revision_id);
+      assert.equal(stored.validated_revision,stored.revision);
+      const remaining=discoveryHits;
+      assert.equal((await admin('POST',route,submitted,409)).error.code,'source_already_imported');
+      assert.equal(discoveryHits,remaining);
+      await db.pool.query("UPDATE source_model_observations SET started_at=clock_timestamp()-interval '17 seconds' WHERE source_id=$1",[saved.id]);
+      assert.deepEqual((await admin('POST',path+'/discovery',{},200)).models,modelIds);
+      await admin('PATCH',path,{version:(await admin('GET',path+'/lifecycle')).version,name:'Validated intake renamed'},200);
+      await admin('POST',path+'/disable',{},201);
+      const disabled=await admin('GET',path);
+      const facts=await admin('GET',path+'/lifecycle');
+      assert.equal(facts.enableBlocker,null);
+      assert.deepEqual((await admin('POST',route,submitted,409)).error.source,
+        {id:saved.id,name:'Validated intake renamed',status:'DISABLED',canEnable:true});
+      validationProbes.set(header,(_body,res)=>res.writeHead(200,{'Content-Type':'application/json'})
+        .end(JSON.stringify({status:'completed',id:'resp_empty',output:[]})));
+      const beforeEnable=discoveryHits;
+      const rejectedEnable=await admin('POST',path+'/enable',{version:facts.version},422);
+      assert.equal(rejectedEnable.error.code,'source_response_failed');
+      assert.equal(discoveryHits,beforeEnable+1);
+      const stillDisabled=await admin('GET',path);
+      assert.equal(stillDisabled.status,'DISABLED');
+      assert.equal(stillDisabled.updated_at,disabled.updated_at);
+      assert.deepEqual(stillDisabled.importValidation,disabled.importValidation);
+      assert.deepEqual(stillDisabled.inventory.discovery,disabled.inventory.discovery);
+      assert.deepEqual(await readCredential(),stored);
+      validationProbes.set(header,(body,res)=>{
+        assert.deepEqual(body,{model:modelIds[0],input:'Reply with OK.',max_output_tokens:32,stream:false,store:false});
+        res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({object:'response',status:'completed',
+          id:'resp_revalidation',model:modelIds[0],output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'OK'}]}]}));
+      });
+      const enabled=await admin('POST',path+'/enable',{version:facts.version},200);
+      assert.equal(enabled.id,saved.id);
+      assert.equal(enabled.validation.testedModel,modelIds[0]);
+      assert.equal(discoveryHits,beforeEnable+2);
+      const active=await admin('GET',path);
+      assert.equal(active.status,'ACTIVE');
+      assert.equal(active.base_url,base);
+      assert.deepEqual(active.inventory.discovery.models,modelIds);
+      assert.equal(active.inventory.allowanceId,null);
+      assert.equal(active.inventory.publicEligible,false);
+      assert.deepEqual(await readCredential(),stored);
+      assert.deepEqual((await admin('GET','/sources/approved-endpoints')).data.filter(row=>row.baseUrl===base),[]);
+      await db.pool.query('UPDATE sources SET base_url=$2 WHERE id=$1',[saved.id,base+'/changed']);
+      const changed=await admin('GET',path);
+      assert.equal(changed.importValidation,null);
+      assert.equal(changed.inventory.discovery.status,'INVALIDATED');
+      const hitsAfterRefresh=discoveryHits;
+      await admin('POST',path+'/discovery',{},409);
+      assert.equal(discoveryHits,hitsAfterRefresh);
+      await admin('POST',path+'/disable',{},201);
+      await db.pool.query('UPDATE sources SET base_url=$2 WHERE id=$1',[saved.id,'https://127.0.0.1/v1']);
+      const unsafe=await admin('GET',path+'/lifecycle');
+      assert.equal(unsafe.enableBlocker,'ENDPOINT_UNSAFE');
+      assert.equal((await admin('POST',path+'/enable',{version:unsafe.version},400)).error.code,'source_endpoint_rejected');
+      assert.equal((await admin('GET',path)).status,'DISABLED');
+      assert.equal(discoveryHits,hitsAfterRefresh);
+      await admin('DELETE',path,{version:unsafe.version});
+      await admin('GET',path,undefined,404);
+    });
     for (const realm of ['commercial_control','operational_real']) {
       await db.pool.query("INSERT INTO source_provider_policies VALUES ('https_control',$1,'RESOURCE',3600,0,false,true)",[realm]);
       await db.pool.query("INSERT INTO source_adapter_policies VALUES ('https_control',$1,'tls',1,$2,true)",[realm,base]);
@@ -387,8 +611,9 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
     async function prepareHttps(realm,resource,offering=version,review=false,
       {capabilities=['responses'],expiresIn=3900,attestProtocol=true}={}) {
       const inherited=offering.model_access_policy==='INHERIT_SOURCE';
+      const raw='mock-'+randomUUID();
       const source=await admin('POST','/sources',{name:'Controlled HTTPS Source',provider:'https_control',baseUrl:base,
-        apiKey:'mock-'+randomUUID(),sourceType:'MANUAL',expiresAt:iso(expiresIn),
+        apiKey:raw,sourceType:'MANUAL',expiresAt:iso(expiresIn),
         ...(inherited ? {} : {models:[upstreamModel]})});
       const path='/sources/'+source.id;
       await admin('POST',path+'/identity',{provider:'https_control',realm,scopeType:'RESOURCE',
@@ -406,7 +631,7 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
       }
       const revision=(await db.pool.query('SELECT credential_revision_id FROM source_readiness WHERE source_id=$1',
         [source.id])).rows[0].credential_revision_id;
-      return {id:source.id,revision,profileId:profile.id};
+      return {id:source.id,revision,profileId:profile.id,raw};
     }
     const realSource=await prepareHttps('operational_real','Internal-Dedicated');
     const aliasCommercial=await prepareHttps('commercial_control','Internal-Dedicated',version,true);
@@ -448,6 +673,9 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
     assert.equal(jsonUsage?.internal_real,true);
     await start('off',publicBases,tls);
     await invoke(real.apiKey,requestBody,503);
+    await start('internal','[]',tls);
+    await invoke(real.apiKey,requestBody,503);
+    assert.equal(received.length,hitsBefore+1);
     await start('internal',publicBases,tls);
     assert.deepEqual((await models(real.apiKey)).data.map(row=>row.id),[publicModel]);
     const realSse=await request('POST','/v1/responses',real.apiKey,{...requestBody,stream:true,max_output_tokens:400});
@@ -647,6 +875,7 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
       const alias=await prepareHttps('commercial_control','Native-Independent',native,true);
       assert.equal((await reason(source)).capabilityCompatible,true);
       assert.equal((await reason(alias)).capabilityCompatible,true);
+      assert.equal((await admin('GET','/sources/'+source.id)).inventory.publicEligible,true);
       assert.equal((await inventory()).stockQuantity,1);
 
       const customer=winner, stranger=loser;
@@ -658,6 +887,9 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
       await admin('POST','/orders',{...checkout,customerId:stranger},409);
       assert.ok([source.id,alias.id].includes(order.sourceId));
       assert.equal((await inventory()).stockQuantity,0);
+      const reserved=(await admin('GET','/sources/'+order.sourceId)).inventory;
+      assert.equal(reserved.claim.state,'RESERVED');
+      assert.equal(reserved.publicEligible,false);
       const attempt={customerId:customer,claimGeneration:order.claimGeneration,attemptId:randomUUID()};
       await admin('POST','/orders/'+order.orderId+'/payment-attempt',attempt);
       await delay(20);
@@ -685,6 +917,41 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
       }
       assert.ok(!(await models(strangerKey.apiKey)).data.some(item=>item.id==='upstream/new-native-model'));
       assert.equal(discoveryHits,0);
+      const report=async (target,ids)=>{
+        discoveryFixtures.set('Bearer '+target.raw,res=>res.writeHead(200,{'Content-Type':'application/json'}).end(
+          JSON.stringify({object:'list',data:ids.map(id=>({object:'model',id}))})));
+        try {
+          return await admin('POST','/sources/'+target.id+'/discovery',{},200);
+        } finally { discoveryFixtures.delete('Bearer '+target.raw); }
+      };
+      const assigned=order.sourceId===source.id ? source : alias;
+      const unassigned=order.sourceId===source.id ? alias : source;
+      await report(unassigned,['Other/Model']);
+      assert.equal((await models(apiKey,503)).error.code,'source_model_list_unavailable');
+      assert.deepEqual((await report(assigned,['Vendor/Reported:V1'])).models,['Vendor/Reported:V1']);
+      for (const key of [apiKey,universal.apiKey]) {
+        const list=await models(key);
+        assert.deepEqual(list.data.map(item=>item.id),['Vendor/Reported:V1']);
+        assert.equal(JSON.stringify(list).includes(base),false);
+      }
+      assert.ok(!(await models(strangerKey.apiKey)).data.some(item=>item.id==='Vendor/Reported:V1'));
+      assert.equal(discoveryHits,2);
+      const second=await prepareHttps('commercial_control','Native-Second-Independent',native,true);
+      const secondOrder=await admin('POST','/orders',{...checkout,operationReference:'native-alt-entitlement'});
+      assert.equal(secondOrder.sourceId,second.id);
+      const secondAttempt={customerId:customer,claimGeneration:secondOrder.claimGeneration,attemptId:randomUUID()};
+      await admin('POST','/orders/'+secondOrder.orderId+'/payment-attempt',secondAttempt);
+      await delay(20);
+      const secondFact=await admin('POST','/orders/'+secondOrder.orderId+'/verified-payments',
+        {...payment,...secondAttempt,amount:terms.priceAmount,succeededAt:iso(0),eventId:randomUUID(),transactionId:randomUUID()});
+      assert.equal(secondFact.fulfillment.outcome,'FULFILLED');
+      const secondEntitlement=secondFact.fulfillment.entitlementId;
+      await report(second,['Independent/Reported']);
+      assert.deepEqual((await models(universal.apiKey)).data.map(row=>row.id),['Vendor/Reported:V1']);
+      await prefer(secondEntitlement,true);
+      assert.deepEqual((await models(universal.apiKey)).data.map(row=>row.id),['Independent/Reported']);
+      assert.deepEqual((await models(apiKey)).data.map(row=>row.id),['Vendor/Reported:V1']);
+      await prefer(entitlementId,true);
       const body={model:'upstream/new-native-model',input:'Native request'};
       await invoke(strangerKey.apiKey,body,403);
       await invoke(apiKey,{...body,previous_response_id:'resp_cross_source'},400);
@@ -706,9 +973,15 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
       assert.equal(traces[0].total_tokens,'20');
       const reissued=await admin('POST',entPath+'/reissue-key',{expectedGeneration:1,operationId:randomUUID()});
       await invoke(apiKey,body,401);
+      assert.deepEqual((await models(reissued.apiKey)).data.map(row=>row.id),['Vendor/Reported:V1']);
+      await db.pool.query("UPDATE source_model_observations SET success_at=clock_timestamp()-interval '25 hours',started_at=clock_timestamp()-interval '25 hours' WHERE source_id=$1",[assigned.id]);
       assert.equal((await models(reissued.apiKey,503)).error.code,'source_model_list_unavailable');
+      assert.equal((await report(assigned,[])).status,'SUCCESS');
+      assert.deepEqual((await models(reissued.apiKey)).data,[]);
       await admin('POST',entPath+'/revoke',{reason:'Controlled inherited entitlement revocation'});
       assert.equal((await invoke(reissued.apiKey,body,403)).error.code,'entitlement_revoked');
+      assert.deepEqual((await models(reissued.apiKey)).data,[]);
+      await admin('POST','/customers/'+customer+'/entitlements/'+secondEntitlement+'/revoke',{reason:'Controlled secondary entitlement revocation'});
       assert.deepEqual((await models(universal.apiKey)).data.map(row=>row.id),[publicModel]);
       assert.equal(received.length,startPosts+3);
     });
@@ -734,6 +1007,7 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
     assert.equal((await admin('GET','/payments/'+lateFact.paymentId)).fulfillment,'REVIEW');
 
     await sub.test('F02 binds an unknown Source without inventing identity, validity or commercial proof',async()=>{
+      const priorDiscoveryHits=discoveryHits;
       await start('internal',publicBases,tls);
       const raw='mock-'+randomUUID();
       const minimal=await admin('POST','/sources',{baseUrl:base,apiKey:raw});
@@ -764,7 +1038,7 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
         [{baseUrl:'https://unapproved.invalid/v1'},400]]) {
         await admin('POST',grantPath(winner),{...grant,authorization:{...authorization,...overrides}},status);
       }
-      assert.equal(discoveryHits,0);
+      assert.equal(discoveryHits,priorDiscoveryHits);
       const issued=await admin('POST',grantPath(winner),grant);
       const scoped=(await db.pool.query(`SELECT g.*,f.customer_id,f.plan_version_id,f.profile_id,f.allowance_id
         FROM internal_real_grants g JOIN commerce_fulfillments f ON f.id=g.allocation_id WHERE g.allocation_id=$1`,[issued.allocationId])).rows[0];
@@ -783,13 +1057,15 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
       await admin('POST',grantPath(winner),{...grant,authorization:{...authorization,ownerAuthorization:{...ownerAuthorization,reference:'changed'}}},409);
       await admin('POST',grantPath(loser),grant,409);
       const discoveryPath=path+'/internal-model-discovery';
+      await admin('POST',path+'/discovery',{},409);
+      assert.equal((await admin('POST','/sources/validate-and-save',{baseUrl:base,apiKey:raw},409)).error.code,'source_already_imported');
       await admin('POST','/sources/'+untouched.id+'/internal-model-discovery',{allocationId:issued.allocationId},409);
       const observed=await admin('POST',discoveryPath,{allocationId:issued.allocationId},200);
       assert.equal(observed.outcome,'MODEL_OBSERVED');
       assert.ok(observed.lastSuccessfulCheckAt);
       assert.ok(!JSON.stringify(observed).includes(raw));
       await admin('POST',discoveryPath,{allocationId:issued.allocationId},409);
-      assert.equal(discoveryHits,1);
+      assert.equal(discoveryHits,priorDiscoveryHits+1);
       const compatibility=await admin('GET',path+'/compatibility/'+freeVersion.id);
       assert.equal(compatibility.verifiedValidUntil,null);
       assert.equal(compatibility.preliminaryPublicInventoryEligible,false);
@@ -936,8 +1212,8 @@ async function prepareControlledHttps(t,handler) {
     const base=${JSON.stringify(base)};
     const local=new UpstreamPolicy({SOURCE_INTERNAL_ENDPOINTS:JSON.stringify([{baseUrl:base,addresses:['127.0.0.1','::1']}])});
     const destination=UpstreamPolicy.prototype.destination;
-    UpstreamPolicy.prototype.destination=async function (url,signal) {
-      if (url!==base || this.approve(url)!==base) throw new Error('Non-test destination denied');
+    UpstreamPolicy.prototype.destination=async function (url,signal,validation) {
+      if (url!==base || (validation ? this.validationBase(url,false) : this.approve(url))!==base) throw new Error('Non-test destination denied');
       await destination.call(local,url,signal);
       return {address:'127.0.0.1',family:4};
     };

@@ -1,4 +1,4 @@
-# Shop TNS Admin · Catalog Management
+# Shop TNS Admin · Catalog and Source Inventory
 
 Local React / TypeScript / Vite dashboard with Refine v5, Ant Design and React Router. Backend now lives in `../backend/`; shared configuration remains at the repository root. No Tauri, Rust, new service or database.
 
@@ -14,7 +14,7 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-Open **http://127.0.0.1:5173/** and sign in. The updated dashboard requires the Task 2.2R backend and migration 028 for version policy and Source-driven publication. `npm.cmd` avoids PowerShell's script execution restriction on npm.ps1. Vite binds only to 127.0.0.1 with a strict port and proxies only `/admin` to the fixed loopback backend. No CORS changes are required for development. No arbitrary host proxy.
+Open **http://127.0.0.1:5173/** and sign in. The dashboard requires the Task 2.3 backend and migration 031 for Source lifecycle actions. `npm.cmd` avoids PowerShell's script execution restriction on npm.ps1. Vite binds only to 127.0.0.1 with a strict port and proxies only `/admin` to the fixed loopback backend. No CORS changes are required for development. No arbitrary host proxy.
 
 Checks:
 
@@ -56,6 +56,16 @@ Catalog list GETs opt into `includeTotal=true`. Previous/Next uses the filtered 
 
 Inventory shows the public allowance-unit count, evaluation time, evaluated version and purchase state from the API. Zero, unavailable and inapplicable have distinct displays. Historical Credit plans are read-only when opened by ID and excluded from the subscription list.
 
+## Supply workspace
+
+| Dashboard route | Operations |
+| --- | --- |
+| `/sources` | Search and filter Source records, inspect independently evaluated allowance status and import a credential. |
+| `/sources/:sourceId` | Inspect metadata, fetch read-only upstream model IDs, check compatibility for a Plan Version, review profiles and evidence, and see the canonical allowance claim and assigned subscription. |
+| `/suppliers` | Browse externally purchased Sources and filter by exact supplier reference. |
+
+Import uses live Category, Product and Service Tier options and a free-text Base URL. **Validate & Save Source** discovers models and requires one completed Responses test, which may consume upstream allowance. Choose a reported model when prompted. The API key stays masked in the open drawer and clears on successful save. A saved Source can remain under review with zero sellable stock. Fetch Models refreshes upstream observations on demand. Eligibility and history show the separate Owner review and Plan inventory. Disabling a Source requires confirmation and can interrupt customer requests.
+
 ## Owner acceptance
 
-Follow the disposable Catalog acceptance workflow and verification results in [Task 2.2R implementation report](../docs/task-2.2r-source-driven-model-access.md). The wire contract is in [Admin API contract](../docs/admin-api-contract.md#product-catalog). [DESIGN.md](DESIGN.md) describes the UI conventions.
+Follow the [Task 2.3 Owner acceptance workflow](../docs/task-2.3-source-inventory-model-discovery.md#owner-acceptance-for-source-lifecycle). The wire contract is in the [Admin API contract](../docs/admin-api-contract.md#source-inventory-and-compatibility). [DESIGN.md](DESIGN.md) describes the UI conventions.

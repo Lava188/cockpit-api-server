@@ -35,16 +35,23 @@ export function range(q: Input) {
   return {from,to};
 }
 export function priority(value: unknown) { if (value !== undefined && typeof value !== 'number') return invalid(); return integer(value,100,-2147483648,2147483647); }
-export function source(value: unknown) {
-  const b=object(value,['name','provider','baseUrl','apiKey','models','expiresAt','sourceType','inventoryPriority']);
+export function source(value: unknown, validateImport=false) {
+  const b=object(value,['name','provider','baseUrl','apiKey','expiresAt','sourceType','inventoryPriority','productId','serviceTierId','supplierReference',
+    validateImport ? 'validationModel' : 'models']);
   const name=b.name===undefined ? 'Imported Source' : text(b.name),provider=b.provider===undefined ? 'UNKNOWN' : text(b.provider,80),baseUrl=text(b.baseUrl,2048);
   if (/[\u0000-\u001f\u007f]/.test(name) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(provider)) return invalid();
   if (typeof b.apiKey!=='string' || Buffer.byteLength(b.apiKey)>8192) return invalid();
   const models=b.models===undefined ? [] : b.models;
   if (!Array.isArray(models) || models.length>200 || new Set(models).size!==models.length
     || !models.every(m=>typeof m==='string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(m))) return invalid();
-  return {name,provider,baseUrl,models:models as string[],apiKey:b.apiKey,
-    expiresAt:b.expiresAt===undefined ? null : date(b.expiresAt),
+  const productId=b.productId===undefined ? null : uuid(b.productId);
+  const serviceTierId=b.serviceTierId===undefined ? null : uuid(b.serviceTierId);
+  const supplierReference=b.supplierReference===undefined ? null : text(b.supplierReference,160);
+  if ((serviceTierId && !productId) || (supplierReference && /[\u0000-\u001f\u007f]/.test(supplierReference))) return invalid();
+  const validationModel=b.validationModel;
+  if (validationModel!==undefined && (typeof validationModel!=='string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}(?![\s\S])/.test(validationModel))) return invalid();
+  return {name,provider,baseUrl,models:models as string[],apiKey:b.apiKey,productId,serviceTierId,supplierReference,
+    validationModel,expiresAt:b.expiresAt===undefined ? null : date(b.expiresAt,validateImport),
     sourceType:b.sourceType===undefined ? 'MANUAL' : enumeration(b.sourceType,['MANUAL','EXTERNAL_PURCHASED']),
     inventoryPriority:integer(b.inventoryPriority,100,0,1000000)};
 }

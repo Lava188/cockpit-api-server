@@ -2,7 +2,7 @@ import { inventoryAvailability, inventoryState } from '../sources/inventory.js';
 import { ConfigService } from '@nestjs/config';
 import { internalGatewayAllowed } from '../config.js';
 import { randomUUID } from 'node:crypto';
-import { Injectable, NotFoundException, ConflictException, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, BadRequestException, ServiceUnavailableException, HttpException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { auditedMutation, businessError } from './mutation.js';
 import { DatabaseService } from '../database/database.module.js';
@@ -13,7 +13,10 @@ import { SourceAdminService } from '../sources/sources.module.js';
 import { SourceCredentials } from '../sources/credentials.js';
 import { expiryStates } from '../sources/operations.js';
 import { UpstreamPolicy } from '../sources/upstream-policy.js';
+import { observeModels } from '../sources/model-observation.js';
+import { sourceDiscoveryError, SourceImportError, validateSourceCandidate } from '../sources/import-validation.js';
 import { SourceOperations } from './source-operations.js';
+import { SourceLifecycle } from './source-lifecycle.js';
 import * as v from './validation.js';
 const customerColumns='id,name,active,created_at,updated_at';
 const keyColumns='id,client_id,label,active,expires_at,revoked_at,created_at,policy_type,preferred_entitlement_id,auto_switch';
@@ -30,9 +33,11 @@ class Filters {
 }
 @Injectable()
 export class AdminManagement {
+  private activeDiscoveries=0;
+  private readonly activeImports=new Set<string>();
   constructor(private readonly db:AdminDatabase,private readonly keys:ApiKeysRepository,private readonly clients:ClientsRepository,
     private readonly credentials:SourceCredentials,private readonly policy:UpstreamPolicy,private readonly operations:SourceOperations,
-    private readonly config:ConfigService,private readonly gatewayDb:DatabaseService) {}
+    private readonly config:ConfigService,private readonly gatewayDb:DatabaseService,private readonly lifecycle:SourceLifecycle) {}
   private sourceAdmin() { return new SourceAdminService(this.db.pool,this.policy); }
   private async customer(c:PoolClient,id:string,active=false) {
     const row=(await c.query(`SELECT ${customerColumns} FROM public.clients WHERE id=$1 FOR NO KEY UPDATE`,[v.uuid(id)])).rows[0];
@@ -118,7 +123,14 @@ export class AdminManagement {
     });
   }
   approvedEndpoints() { return {data:this.policy.approvedEndpoints()}; }
+  private allowsMockDiscovery() {
+    return this.config.get('GATEWAY_EXECUTION_MODE')!=='commercial' &&
+      internalGatewayAllowed({host:this.config.get('HOST'),nodeEnv:this.config.get('NODE_ENV')});
+  }
   importSource(admin:string,body:unknown) {
+    // Preserve the exact-allowlisted legacy intake used by isolated acceptance tools.
+    if (!internalGatewayAllowed({host:this.config.get('HOST'),nodeEnv:this.config.get('NODE_ENV')}))
+      throw new ServiceUnavailableException();
     const input=v.source(body),id=randomUUID();
     let endpoint: string;
     let encrypted: ReturnType<SourceCredentials['encrypt']>;
@@ -131,15 +143,54 @@ export class AdminManagement {
         id,input.name,input.provider,endpoint,input.sourceType,input.models,input.expiresAt,input.inventoryPriority,
         encrypted.credential,encrypted.nonce,encrypted.auth_tag,encrypted.key_version,encrypted.fingerprint
       ]);
+      if (input.productId || input.serviceTierId || input.supplierReference)
+        await c.query('SELECT public.source_record_intake($1,$2,$3,$4)',[id,input.productId,input.serviceTierId,input.supplierReference]);
       return {id,result:{id,name:input.name,provider:input.provider,baseUrl:endpoint,sourceType:input.sourceType,
         models:input.models,expiresAt:input.expiresAt,inventoryPriority:input.inventoryPriority,
-        status:'ACTIVE',verificationStatus:'IDENTITY_UNRESOLVED',preliminaryPublicInventoryEligible:false}};
+        status:'ACTIVE',verificationStatus:'IDENTITY_UNRESOLVED',preliminaryPublicInventoryEligible:false},
+        metadata:{...(input.productId && {productId:input.productId}),...(input.serviceTierId && {serviceTierId:input.serviceTierId})}};
     });
   }
 
+  async validateAndSaveSource(admin:string,body:unknown) {
+    const input=v.source(body,true),id=randomUUID();
+    let encrypted:ReturnType<SourceCredentials['encrypt']>;
+    try { encrypted=this.credentials.encrypt(input.apiKey,id); }
+    catch { throw new BadRequestException(); }
+    if ([input.baseUrl,input.name,input.provider,input.supplierReference].some(value=>value?.includes(input.apiKey)) ||
+        (input.supplierReference && input.sourceType!=='EXTERNAL_PURCHASED')) throw new BadRequestException();
+    if (this.activeImports.has(encrypted.fingerprint) || this.activeImports.size>=4) throw new HttpException('Validation is busy',429);
+    this.activeImports.add(encrypted.fingerprint);
+    try {
+      await this.lifecycle.assertUnique(encrypted.fingerprint);
+      const allowMock=this.allowsMockDiscovery();
+      let endpoint:string;
+      try { endpoint=this.policy.validationBase(input.baseUrl,allowMock); }
+      catch { throw new SourceImportError('source_endpoint_rejected'); }
+      const discovery=await validateSourceCandidate(this.policy,endpoint,input.apiKey,allowMock,input.validationModel);
+      if (discovery.status==='MODEL_SELECTION_REQUIRED') return discovery;
+      const {testedModel}=discovery;
+      return await this.mutate(admin,'source.import','source',async c=>{
+        const {rows:[row]}=await c.query(`SELECT public.source_import_validated(
+          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) AS validated_at`,[
+          id,input.name,input.provider,endpoint,input.sourceType,input.expiresAt,input.inventoryPriority,
+          encrypted.credential,encrypted.nonce,encrypted.auth_tag,encrypted.key_version,encrypted.fingerprint,
+          input.productId,input.serviceTierId,input.supplierReference,discovery.models,testedModel,
+        ]);
+        const validation={testedModel,validatedAt:row.validated_at};
+        return {id,result:{id,status:'SAVED',validation},metadata:{validation,modelCount:discovery.models.length}};
+      });
+    } catch (error) {
+      if (error instanceof ConflictException) await this.lifecycle.assertUnique(encrypted.fingerprint);
+      throw error;
+    } finally { this.activeImports.delete(encrypted.fingerprint); }
+  }
+
   async listSources(query:unknown) {
-    const q=v.object(query,['name','provider','sourceType','model','status','assigned','available','expiryState','needsReview','limit','offset']);const f=new Filters();
-    f.values.push(this.policy.approvedBaseUrls());
+    const q=v.object(query,['name','provider','sourceType','model','status','assigned','available','expiryState','needsReview',
+      'productId','serviceTierId','supplierReference','includeTotal','limit','offset']);const f=new Filters();
+    const endpoints=this.policy.approvedBaseUrls();
+    f.values.push(endpoints);
     if(q.name!==undefined)f.add('s.name',`%${v.text(q.name)}%`,'ILIKE');
     if(q.provider!==undefined)f.add('s.provider',v.text(q.provider));
     if(q.sourceType!==undefined)f.add('s.source_type',v.enumeration(q.sourceType,['MANUAL','EXTERNAL_PURCHASED']));
@@ -147,13 +198,47 @@ export class AdminManagement {
     if(q.status!==undefined)f.add('s.status',v.enumeration(q.status,['ACTIVE','DISABLED','EXHAUSTED','EXPIRED','INVALID']));
     if(q.assigned!==undefined)f.add('(a.id IS NOT NULL)',v.enumeration(q.assigned,['true','false'])==='true');
     if(q.available!==undefined)f.add(inventoryAvailability('s','clock.as_of'),v.enumeration(q.available,['true','false'])==='true');
+    if(q.productId!==undefined)f.add("(public.source_inventory_facts(s.id,false)->>'productId')::uuid",v.uuid(q.productId));
+    if(q.serviceTierId!==undefined)f.add("(public.source_inventory_facts(s.id,false)->>'tierId')::uuid",v.uuid(q.serviceTierId));
+    if(q.supplierReference!==undefined)f.add("public.source_inventory_facts(s.id,false)->>'supplierReference'",v.text(q.supplierReference,160));
     const expiry=q.expiryState===undefined ? null : v.enumeration(q.expiryState,[...expiryStates]);
     const needsReview=q.needsReview===undefined ? undefined : v.enumeration(q.needsReview,['true','false'])==='true';
-    return this.operations.list({sql:`SELECT ${sourceColumns} ${sourceJoin}${f.sql()}`,values:f.values},v.page(q),expiry,needsReview);
+    const total=q.includeTotal===undefined ? false : v.enumeration(q.includeTotal,['true','false'])==='true';
+    return this.operations.list({sql:`SELECT ${sourceColumns} ${sourceJoin}${f.sql()}`,values:f.values,inventoryEndpoints:endpoints},
+      v.page(q),expiry,needsReview,total);
   }
   async getSource(id:string) {
-    return this.operations.detail({sql:`SELECT ${sourceColumns} ${sourceJoin} WHERE s.id=$2`,
-      values:[this.policy.approvedBaseUrls(),v.uuid(id)]});
+    const endpoints=this.policy.approvedBaseUrls();
+    return this.operations.detail({sql:`SELECT ${sourceColumns},public.source_read_import_validation(s.id) AS "importValidation"
+      ${sourceJoin} WHERE s.id=$2`,
+      values:[endpoints,v.uuid(id)],inventoryEndpoints:endpoints});
+  }
+  async fetchSourceModels(admin:string,session:string,id:string,body:unknown) {
+    v.object(body ?? {},[]);
+    const sourceId=v.uuid(id), attempt=randomUUID();
+    if (this.activeDiscoveries>=4) throw new HttpException('Discovery is busy',429);
+    this.activeDiscoveries++;
+    try {
+      const allowMock=this.allowsMockDiscovery();
+      const endpoints=[...this.policy.approvedPublicHttps(),...(allowMock ? this.policy.approvedMockLoopback() : [])];
+      const {rows:[connection]}=await this.gatewayDb.pool.query('SELECT * FROM public.source_begin_import_model_observation($1,$2,$3,$4)',
+        [sourceId,attempt,session,endpoints]).catch(businessError);
+      if (!connection) throw new HttpException('Wait before refreshing this Source again',429);
+      let result: Awaited<ReturnType<typeof observeModels>>={outcome:'TRANSPORT_UNAVAILABLE',models:null};
+      try {
+        const credential=this.credentials.decrypt(connection);
+        result=await observeModels(this.policy,connection.base_url,credential,allowMock,connection.validation_only);
+      } catch { /* Record a sanitized failure without exposing credential or transport details. */ }
+      return await this.mutate(admin,'source.models.fetch','source',async c=>{
+        const args=[sourceId,connection.revision,attempt,result.outcome,result.models];
+        const {rows:[finished]}=await c.query('SELECT public.source_finish_model_observation($1,$2,$3,$4,$5) AS accepted',args);
+        if (!finished.accepted) throw new ConflictException('Source changed during discovery');
+        const {rows:[observation]}=await c.query("SELECT public.source_inventory_facts($1,true)->'discovery' AS discovery",[sourceId]);
+        const diagnosticCode=sourceDiscoveryError(result);
+        return {id:sourceId,result:{...observation.discovery,...(diagnosticCode && {diagnosticCode})},
+          metadata:{outcome:result.outcome,modelCount:result.models?.length ?? null}};
+      });
+    } finally { this.activeDiscoveries--; }
   }
   remediateSource(admin:string,id:string,body:unknown) {
     const input=v.object(body,['credentialRevisionId','reason']);

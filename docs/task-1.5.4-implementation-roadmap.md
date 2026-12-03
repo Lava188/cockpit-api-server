@@ -1,6 +1,6 @@
 # Task 1.5.4 — Roadmap triển khai đề xuất
 
-> The current Catalog milestone is Task 2.2R. Task 2.3 is the next Source Inventory and discovery milestone. The checkpoint proposals below record the original implementation sequence. [Task 2.2R](task-2.2r-source-driven-model-access.md)
+> Task 2.3 implements Source Inventory and discovery for the Source-driven Catalog introduced in Task 2.2R. The checkpoint proposals below record the original implementation sequence. [Task 2.3](task-2.3-source-inventory-model-discovery.md)
 
 **Tài liệu thiết kế, không lệnh triển khai.** A đã audit code và baseline; A.1/B–G chưa thực hiện. R01–R13 đã được duyệt; lựa chọn schema/security ở technical design và Q01–Q08 còn cần review tương ứng. Mỗi checkpoint cần independent technical review và Owner acceptance trước bước phụ thuộc. Không commit/push/deploy trong A.
 

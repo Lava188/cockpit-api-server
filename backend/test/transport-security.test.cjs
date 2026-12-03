@@ -116,3 +116,111 @@ test('DNS wait ends promptly on request abort without a second resolution',async
     finish([{address:'8.8.8.8',family:4}]);
   } finally {dns.lookup=original;require('node:module').syncBuiltinESMExports();}
 });
+
+test('Source model observations bound the fixed GET route, response and time budget',async t=>{
+  const {UpstreamPolicy}=await import('../dist/sources/upstream-policy.js');
+  const {observeModels}=await import('../dist/sources/model-observation.js');
+  const {sourceDiscoveryError}=await import('../dist/sources/import-validation.js');
+  const {modelListFixture}=require('./shop-tns-e2e-fixtures.cjs');
+  const {gzipSync,deflateSync,brotliCompressSync}=require('node:zlib');
+  const ids=['gpt-6.1-sol','gpt-6.2-sol','gpt-6.2-astra','gpt-6.1-terra','gpt-6-astra','gpt-6-sol','gpt-6-luna',
+    'gpt-5.6-sol','gpt-5.6-terra','gpt-5.6-luna','gpt-image-2.5','codex-auto-review','gpt-reserve','gpt-image-2'];
+  const sample=modelListFixture(ids);
+  const limit=2*1024*1024;
+  const oversized=modelListFixture(ids,limit+128*1024);
+  const compressedOversized=gzipSync(oversized);
+  assert.equal(sample.byteLength,899219);
+  assert.ok(compressedOversized.byteLength < limit);
+  const fixtures={
+    sample,
+    boundary:modelListFixture(ids,limit),
+    gzip:gzipSync(sample),
+    deflate:deflateSync(sample),
+    br:brotliCompressSync(sample),
+    'compressed-length':compressedOversized,
+    optional:Buffer.from(JSON.stringify({data:[{id:'Vendor/Native-v1'},{id:'Vendor/Native-v1'}],models:[{id:'ignored'}]})),
+    empty:Buffer.from('{"object":"list","data":[]}'),
+    schema:Buffer.from('{"models":[{"id":"ignored"}]}'),
+    json:Buffer.from('{"upstream":"synthetic private text"'),
+  };
+  const calls=[];
+  const cancelled=new Map();
+  const provider=http.createServer((req,res)=>{
+    calls.push([req.method,req.url]);
+    const mode=req.url.split('/')[1];
+    if (mode==='timeout') { res.writeHead(200,{'content-type':'application/json'}).write('{');return; }
+    if (mode==='compressed-timeout') {
+      res.writeHead(200,{'content-type':'application/json','content-encoding':'gzip'}).write(fixtures.gzip.subarray(0,20));
+      return;
+    }
+    if (mode==='redirect') { res.writeHead(302,{location:'/must-not-follow'}).end();return; }
+    if (mode==='bad-status') { res.writeHead(600).end();return; }
+    const status={unauthorized:401,denied:403,rate:429}[mode];
+    if (status) {res.writeHead(status,{'content-type':'application/json'}).end('{"private":"synthetic text"}');return;}
+    if (Object.hasOwn(fixtures,mode)) {
+      const body=fixtures[mode];
+      const encoding=mode==='compressed-length' ? 'gzip' : ['gzip','deflate','br'].includes(mode) ? mode : undefined;
+      res.writeHead(200,{'content-type':'application/json','content-length':body.byteLength,
+        ...(encoding && {'content-encoding':encoding})}).end(body);
+      return;
+    }
+    if (['length','chunked','compressed-chunked'].includes(mode)) {
+      cancelled.set(mode,new Promise(resolve=>res.once('close',()=>resolve(res.writableEnded))));
+      res.writeHead(200,{'content-type':'application/json',
+        ...(mode==='length' && {'content-length':limit+1}),
+        ...(mode==='compressed-chunked' && {'content-encoding':'gzip'})});
+      // Keep the response open so success depends on early termination.
+      if (mode==='length') res.flushHeaders();
+      else if (mode==='chunked') {res.write(oversized.subarray(0,limit));res.write(oversized.subarray(limit));}
+      else res.write(compressedOversized);
+      return;
+    }
+    res.writeHead(200,{'content-type':'application/json'});
+    if (mode==='utf8') {res.end(Buffer.from([0xc0,0x80]));return;}
+    const data=mode==='many' ? Array.from({length:501},(_,i)=>({object:'model',id:'m'+i})) : [{object:'model',id:'Invalid\n'}];
+    res.end(JSON.stringify({object:'list',data}));
+  });
+  await new Promise(resolve=>provider.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>{provider.closeAllConnections();provider.close(resolve);}));
+  const root='http://127.0.0.1:'+provider.address().port;
+  const modes=['timeout','compressed-timeout','redirect','bad-status','length','chunked','compressed-chunked','utf8','many','identifier',
+    'unauthorized','denied','rate',...Object.keys(fixtures)];
+  const base=mode=>`${root}/${mode}/v1`;
+  const policy=new UpstreamPolicy({SOURCE_INTERNAL_ENDPOINTS:JSON.stringify(modes.map(mode=>({baseUrl:base(mode),addresses:['127.0.0.1']})))});
+  const observe=(mode,allowMock=true,validation=false)=>observeModels(policy,base(mode),'fixture-upstream-key',allowMock,validation);
+  assert.equal((await observe('timeout',false)).outcome,'TRANSPORT_UNAVAILABLE');
+  assert.equal((await observe('not-approved')).outcome,'TRANSPORT_UNAVAILABLE');
+  assert.equal(calls.length,0);
+  const timeouts=[observe('timeout'),observe('compressed-timeout')];
+  for (const mode of ['sample','boundary','gzip','deflate','br']) assert.deepEqual(await observe(mode,true,true),{outcome:'SUCCESS',models:ids});
+  assert.deepEqual(await observe('optional'),{outcome:'SUCCESS',models:['Vendor/Native-v1']});
+  assert.deepEqual(await observe('empty'),{outcome:'SUCCESS',models:[]});
+  for (const mode of ['length','chunked','compressed-chunked','compressed-length'])
+    assert.equal(sourceDiscoveryError(await observe(mode)),'source_models_too_large',mode);
+  for (const mode of ['length','chunked','compressed-chunked']) assert.equal(await cancelled.get(mode),false,mode);
+  for (const mode of ['utf8','json']) assert.equal(sourceDiscoveryError(await observe(mode)),'source_models_malformed_json');
+  for (const mode of ['schema','many','identifier']) assert.equal(sourceDiscoveryError(await observe(mode)),'source_models_unsupported_schema');
+  assert.equal(sourceDiscoveryError(await observe('unauthorized')),'source_credential_rejected');
+  assert.equal(sourceDiscoveryError(await observe('denied')),'source_model_access_denied');
+  assert.equal(sourceDiscoveryError(await observe('rate')),'source_models_rate_limited');
+  assert.equal((await observe('redirect')).outcome,'TRANSPORT_UNAVAILABLE');
+  assert.equal((await observe('bad-status')).outcome,'TRANSPORT_UNAVAILABLE');
+  for (const result of await Promise.all(timeouts)) assert.equal(sourceDiscoveryError(result),'source_models_timeout');
+  assert.deepEqual(calls.map(([method,url])=>`${method} ${url}`).sort(),modes.map(mode=>`GET /${mode}/v1/models`).sort());
+});
+
+test('new HTTPS validation rejects mixed public and private DNS without authorizing the base',async()=>{
+  const dns=require('node:dns/promises');
+  const lookup=dns.lookup;
+  dns.lookup=async()=>[{address:'8.8.8.8',family:4},{address:'10.0.0.1',family:4}];
+  require('node:module').syncBuiltinESMExports();
+  try {
+    const {UpstreamPolicy}=await import('../dist/sources/upstream-policy.js');
+    const policy=new UpstreamPolicy({SOURCE_PUBLIC_BASE_URLS:'[]'});
+    const base='https://source-fixture.invalid/v1';
+    assert.equal(policy.validationBase(base+'/',false),base);
+    assert.throws(()=>policy.approve(base));
+    await assert.rejects(policy.fetchValidationModels(base,'fixture',AbortSignal.timeout(1000),false,()=>{}),/Unsafe upstream/);
+    assert.deepEqual(policy.approvedBaseUrls(),[]);
+  } finally {dns.lookup=lookup;require('node:module').syncBuiltinESMExports();}
+});

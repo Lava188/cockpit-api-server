@@ -7,6 +7,8 @@ const protectedTables: TablePolicy = {
   internal_real_grants: {},
   source_onboarding_remediations: {},
   internal_source_discoveries: {},
+  source_intake: {},
+  source_model_observations: {},
   checkout_policies: {},
   commerce_orders: {},
   commerce_order_events: {},
@@ -75,6 +77,23 @@ const gatewayPolicy: TablePolicy = {
   request_billing: {'SELECT':['request_id','charged_units']},
 };
 const functions = [
+  ['public.source_lifecycle_history(uuid)',null,false],
+  ['public.source_lifecycle_read(uuid)','admin',true],
+  ['public.source_lifecycle_lock(uuid,text,text)',null,false],
+  ['public.source_edit_metadata(uuid,text,jsonb)','admin',true],
+  ['public.source_lifecycle_connection(uuid,text,uuid,boolean)','gateway',true],
+  ['public.source_finish_lifecycle_validation(uuid,text,boolean,jsonb,text,bytea,bytea,bytea,text,text,text[],text)','admin',true],
+  ['public.source_guard_credential_history()',null,false],
+  ['public.source_delete_disposable(uuid,text)','admin',true],
+  ['public.source_find_duplicate(text,uuid)','admin',true],
+  ['public.source_record_intake(uuid,uuid,uuid,text)','admin',true],
+  ['public.source_inventory_facts(uuid,boolean,text[],timestamptz)','admin',true],
+  ['public.source_import_credential_exists(text)','admin',true],
+  ['public.source_read_import_validation(uuid)','admin',true],
+  ['public.source_import_validated(uuid,text,text,text,text,timestamptz,integer,bytea,bytea,bytea,text,text,uuid,uuid,text,text[],text)','admin',true],
+  ['public.source_begin_import_model_observation(uuid,uuid,uuid,text[])','gateway',true],
+  ['public.source_begin_model_observation(uuid,uuid,uuid,text[])',null,true],
+  ['public.source_finish_model_observation(uuid,uuid,uuid,text,text[])','admin',true],
   ['public.source_internal_real_resource(uuid)',null,false],
   ['public.source_claim_internal_discovery(uuid,uuid,uuid,text[])','gateway',true],
   ['public.source_finish_internal_discovery(uuid,uuid,text,integer)','gateway',true],
@@ -234,11 +253,11 @@ export async function validateGatewayPrivileges(pool: Queryable) {
 }
 
 async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy) {
-  const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql','019_dedicated_allocation_fulfillment.sql','020_fulfillment_safety.sql','021_subscription_execution_admission.sql','022_execution_admission_safety.sql','023_subscription_monitoring.sql','024_subscription_monitoring_safety.sql','025_operational_gateway.sql','026_internal_real_authorization.sql','027_simplified_source_onboarding.sql','028_source_driven_model_access.sql'];
+  const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql','019_dedicated_allocation_fulfillment.sql','020_fulfillment_safety.sql','021_subscription_execution_admission.sql','022_execution_admission_safety.sql','023_subscription_monitoring.sql','024_subscription_monitoring_safety.sql','025_operational_gateway.sql','026_internal_real_authorization.sql','027_simplified_source_onboarding.sql','028_source_driven_model_access.sql','029_source_inventory_discovery.sql','030_validated_source_import.sql','031_source_lifecycle.sql'];
   const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) THEN checksum END AS checksum FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
       '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[])`,[sourceMigrations]);
-  if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 028');
+  if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 031');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
     if (migrations.rows.find(row=>row.version===file)?.checksum!==createHash('sha256').update(bytes).digest('hex'))
@@ -333,7 +352,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
       ('public.source_allowance_units','source_allowance_identity_immutable','public.source_guard_allowance_identity()'),
       ('public.source_upstream_accounts','source_account_immutable','public.catalog_forbid_history_change()'),
       ('public.source_identity_bindings','source_binding_immutable','public.catalog_forbid_history_change()'),
-      ('public.source_credential_revisions','source_credential_revision_immutable','public.catalog_forbid_history_change()'),
+      ('public.source_credential_revisions','source_credential_revision_immutable','public.source_guard_credential_history()'),
       ('public.source_capability_profiles','source_profile_immutable','public.source_guard_profile_shape()'),
       ('public.source_profile_plans','source_profile_plan_at_declaration','public.source_guard_profile_shape()'),
       ('public.source_profile_plans','source_profile_plan_immutable','public.catalog_forbid_history_change()'),

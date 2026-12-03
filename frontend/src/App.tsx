@@ -19,6 +19,8 @@ import { ServiceTiers } from "./features/catalog/Tiers";
 import { PlanDetail, Plans } from "./features/catalog/Plans";
 import { catalogKey } from "./features/catalog/queries";
 import { Overview } from "./features/Overview";
+import { SourceDetail, SourceInventory } from "./features/sources/Inventory";
+import { sourceKey } from "./features/sources/data";
 import { ErrorState } from "./components/shared";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -27,17 +29,18 @@ const sessionRevision = () => api.sessionRevision();
 
 function ProtectedShell() {
   const revision = useSyncExternalStore(subscribeSession, sessionRevision);
+  const hasSession = api.hasSession();
   const auth = useIsAuthenticated({
-    queryOptions: { retry: false, refetchInterval: 60000 },
+    queryOptions: { enabled: hasSession, retry: false, refetchInterval: 60000 },
   });
-  if (!api.hasSession()) return <Navigate to="/login" replace />;
+  if (!hasSession) return <Navigate to="/login" replace />;
   if (auth.isError)
     return (
       <div className="route-loading">
         <ErrorState error={auth.error} retry={() => void auth.refetch()} />
       </div>
     );
-  if (auth.isPending)
+  if (auth.isPending || (auth.isFetching && !auth.data?.authenticated))
     return (
       <div className="route-loading">
         <Spin />
@@ -60,7 +63,7 @@ function SessionBoundary() {
         const revision = api.sessionRevision();
         const previousSession = {
           predicate: ({ queryKey }: { queryKey: readonly unknown[] }) =>
-            (queryKey[0] === catalogKey || queryKey[0] === "admin-identity") &&
+            (queryKey[0] === catalogKey || queryKey[0] === sourceKey || queryKey[0] === "admin-identity") &&
             Number(queryKey[1]) < revision,
         };
         void queryClient.cancelQueries(previousSession);
@@ -114,6 +117,9 @@ export function DashboardApp() {
                 <Route path="catalog/tiers" element={<ServiceTiers />} />
                 <Route path="catalog/plans" element={<Plans />} />
                 <Route path="catalog/plans/:planId" element={<PlanDetail />} />
+                <Route path="sources" element={<SourceInventory />} />
+                <Route path="sources/:sourceId" element={<SourceDetail />} />
+                <Route path="suppliers" element={<SourceInventory suppliers />} />
                 <Route
                   path="*"
                   element={

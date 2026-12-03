@@ -93,6 +93,28 @@ describe("central transport", () => {
     });
   });
   it.each([
+    ["source_credential_rejected", /rejected the API key/],
+    ["source_model_access_denied", /denied model listing/],
+    ["source_models_rate_limited", /Wait before retrying/],
+    ["source_models_timeout", /timed out/],
+    ["source_models_too_large", /2 MiB decoded size limit/],
+    ["source_models_malformed_json", /malformed JSON/],
+    ["source_models_unsupported_schema", /unsupported model-list response/],
+    ["source_models_empty", /empty model list/],
+  ])("shows a sanitized message for %s", async (code, message) => {
+    const client = new ApiClient("", vi.fn().mockResolvedValue(
+      Response.json({ error: { code, message: "synthetic private upstream detail" } }, { status: 422 }),
+    ));
+    client.setSession(session);
+    try {
+      await expect(client.request("/admin/sources/validate-and-save", { method: "POST", body: {} }))
+        .rejects.toMatchObject({ statusCode: 422, code, message: expect.stringMatching(message) });
+      expect(client.hasSession()).toBe(true);
+    } finally {
+      client.clear();
+    }
+  });
+  it.each([
     "http://public.example",
     "https://example.com/path",
     "https://user:password@example.com",

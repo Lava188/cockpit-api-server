@@ -195,3 +195,59 @@ test('028 preserves 027 purchased rights, rejects empty explicit rights and gran
   await assert.rejects(sql("UPDATE plan_versions SET model_access_policy='INHERIT_SOURCE' WHERE id=$1",[old]),{code:'23514'});
   await assert.rejects(sql("UPDATE plan_versions SET model_access_policy='EXPLICIT_MODEL_RIGHTS' WHERE id=$1",[native]),{code:'23514'});
 });
+
+test('029 through 031 preserve populated Sources, observations and disable history with narrow grants',async t=>{
+  const db=await database({migrateSchema:false});
+  t.after(()=>db.close());
+  const {pool}=db;
+  await migrateThrough(t,pool,28);
+  await pool.query('CREATE ROLE source_admin NOINHERIT; CREATE ROLE gateway_runtime NOINHERIT');
+  const source=randomUUID();
+  const {SourceCredentials}=await import('../dist/sources/credentials.js');
+  const encrypted=new SourceCredentials().encrypt('fixture-migration-upstream',source);
+  await pool.query('SELECT public.source_import_unverified($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)',[
+    source,'Retained Source','UNKNOWN','https://fixture.invalid/v1','MANUAL',[],null,100,
+    encrypted.credential,encrypted.nonce,encrypted.auth_tag,encrypted.key_version,encrypted.fingerprint,
+  ]);
+  await migrateThrough(t,pool,29);
+  const {rows:[{facts}]}=await pool.query('SELECT public.source_inventory_facts($1,true) AS facts',[source]);
+  assert.equal(facts.productId,null);
+  assert.equal(facts.discovery.status,'NEVER_DISCOVERED');
+  const priorObservation=`SELECT source_id,revision,attempt,started_at,observed_at,outcome,success_at,models
+    FROM source_model_observations WHERE source_id=$1`;
+  await pool.query(`INSERT INTO source_model_observations(source_id,revision,attempt,started_at,observed_at,outcome,success_at,models)
+    SELECT source_id,credential_revision_id,gen_random_uuid(),now(),now(),'SUCCESS',now(),ARRAY['Historical/Observed']
+    FROM source_readiness WHERE source_id=$1`,[source]);
+  await migrateThrough(t,pool,30);
+  await pool.query('SELECT public.source_disable($1)',[source]);
+  const before=(await pool.query('SELECT * FROM sources WHERE id=$1',[source])).rows[0];
+  const observed=(await pool.query(priorObservation,[source])).rows[0];
+  const history=(await pool.query('SELECT * FROM schema_migrations ORDER BY version')).rows;
+  const {migrate}=await import('../dist/database/migrate.js');
+  await migrate(pool);
+  await migrate(pool);
+  assertCurrentMigrationHistory((await pool.query('SELECT * FROM schema_migrations ORDER BY version')).rows,history);
+  const after=(await pool.query('SELECT * FROM sources WHERE id=$1',[source])).rows[0];
+  assert.ok(require('node:util').isDeepStrictEqual(after,{...before,lifecycle_disabled_from:null}),
+    'Source columns and encrypted byte values must remain unchanged');
+  const {rows:[{lifecycle}]}=await pool.query('SELECT public.source_lifecycle_read($1) AS lifecycle',[source]);
+  assert.equal(lifecycle.enableBlocker,'PROTECTED_STATE');
+  assert.equal(lifecycle.deleteBlocker,'PROTECTED_STATE');
+  assert.deepEqual((await pool.query(priorObservation,[source])).rows[0],observed);
+  assert.equal((await pool.query('SELECT public.source_read_import_validation($1) AS validation',[source])).rows[0].validation,null);
+  const {rows:[privileges]}=await pool.query(`SELECT
+    has_function_privilege('source_admin','public.source_begin_model_observation(uuid,uuid,uuid,text[])','EXECUTE') AS admin_begin,
+    has_function_privilege('gateway_runtime','public.source_begin_import_model_observation(uuid,uuid,uuid,text[])','EXECUTE') AS gateway_begin,
+    has_function_privilege('gateway_runtime','public.source_begin_model_observation(uuid,uuid,uuid,text[])','EXECUTE') AS gateway_old_begin,
+    has_function_privilege('source_admin','public.source_read_import_validation(uuid)','EXECUTE') AS admin_read_validation,
+    has_function_privilege('source_admin','public.source_finish_model_observation(uuid,uuid,uuid,text,text[])','EXECUTE') AS admin_finish,
+    has_function_privilege('gateway_runtime','public.source_finish_model_observation(uuid,uuid,uuid,text,text[])','EXECUTE') AS gateway_finish,
+    has_function_privilege('source_admin','public.source_delete_disposable(uuid,text)','EXECUTE') AS admin_lifecycle_delete,
+    has_function_privilege('gateway_runtime','public.source_delete_disposable(uuid,text)','EXECUTE') AS gateway_lifecycle_delete,
+    has_table_privilege('source_admin','public.sources','DELETE') AS admin_source_delete,
+    has_table_privilege('source_admin','public.source_model_observations','SELECT,INSERT,UPDATE') AS admin_table,
+    has_table_privilege('gateway_runtime','public.source_model_observations','SELECT,INSERT,UPDATE') AS gateway_table`);
+  assert.deepEqual(privileges,{admin_begin:false,gateway_begin:true,gateway_old_begin:false,admin_read_validation:true,
+    admin_finish:true,gateway_finish:false,admin_lifecycle_delete:true,gateway_lifecycle_delete:false,admin_source_delete:false,
+    admin_table:false,gateway_table:false});
+});

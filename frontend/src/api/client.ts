@@ -1,8 +1,31 @@
 import type { Session } from "./contracts";
+const sourceValidationErrors: Record<string, string> = {
+  source_endpoint_rejected: "Enter a public HTTPS API Base URL or an approved local fixture URL.",
+  source_connection_failed: "Could not reach the endpoint securely. Check the Base URL and TLS.",
+  source_credential_rejected: "The upstream rejected the API key or its permissions.",
+  source_model_access_denied: "The upstream denied model listing. Check the API key permissions.",
+  source_models_rate_limited: "The upstream rate-limited model listing. Wait before retrying.",
+  source_models_timeout: "Model discovery timed out. Check upstream availability and retry.",
+  source_models_too_large: "The upstream model list exceeds the 2 MiB decoded size limit. Use an endpoint that returns a smaller list.",
+  source_models_malformed_json: "The upstream returned malformed JSON for model listing. Check the API Base URL or contact the provider.",
+  source_models_unsupported_schema: "The upstream returned an unsupported model-list response. Check that the API Base URL serves a compatible JSON model list.",
+  source_models_empty: "The upstream returned an empty model list. Check which models the API key can access.",
+  source_models_failed: "The upstream refused model listing. Check the API Base URL and upstream availability.",
+  source_validation_model_missing: "The upstream no longer reports that model. Discover models again.",
+  source_response_failed: "The selected model did not complete a text response through the Responses API. You can choose a different reported model if a list is available.",
+  source_already_imported: "This API key is already associated with a Source.",
+};
+export function sourceValidationMessage(code: unknown): string | undefined {
+  return typeof code === "string" && Object.hasOwn(sourceValidationErrors, code) ? sourceValidationErrors[code] : undefined;
+}
+export interface ExistingSource { id:string; name:string; status:string; canEnable:boolean }
+
 export class ApiError extends Error {
   constructor(
     public statusCode: number,
     message: string,
+    public code?: string,
+    public source?: ExistingSource,
   ) {
     super(message);
     this.name = "ApiError";
@@ -118,6 +141,18 @@ export class ApiClient {
       throw new ApiError(0, "The administrator session changed.");
     if (!response.ok) {
       if (response.status === 401 && !options.anonymous) this.clear();
+      if (path.startsWith("/admin/sources/") && ["POST", "PATCH"].includes(options.method ?? "")) {
+        const body = await response.json().catch(() => null);
+        const code = body?.error?.code;
+        const message = sourceValidationMessage(code);
+        if (typeof code === "string" && message) {
+          const source = body.error.source;
+          const existing = code === "source_already_imported" && typeof source?.id === "string" &&
+            /^[0-9a-f-]{36}$/i.test(source.id) && typeof source.name === "string" && typeof source.status === "string"
+            ? { id:source.id, name:source.name, status:source.status, canEnable:source.canEnable === true } : undefined;
+          throw new ApiError(response.status, message, code, existing);
+        }
+      }
       throw new ApiError(
         response.status,
         (

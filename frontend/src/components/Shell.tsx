@@ -42,6 +42,7 @@ export function Shell() {
   };
   const [, section, module, record] = location.pathname.split("/");
   const catalog = section === "catalog" && catalogLabels[module];
+  const supply = section === "sources" ? "Source Inventory" : section === "suppliers" ? "Suppliers" : undefined;
   return (
     <Layout className="app-layout">
       <a className="skip-link" href="#main">
@@ -66,10 +67,10 @@ export function Shell() {
           mode="inline"
           triggerSubMenuAction="click"
           inlineCollapsed={collapsed}
-          selectedKeys={[catalog ? module : "overview"]}
+          selectedKeys={[catalog ? module : supply ? section : "overview"]}
           defaultOpenKeys={["catalog"]}
           onClick={({ key }) =>
-            navigate(key === "overview" ? "/" : `/catalog/${key}`)
+            navigate(key === "overview" ? "/" : ["sources", "suppliers"].includes(key) ? `/${key}` : `/catalog/${key}`)
           }
           items={[
             {
@@ -125,10 +126,10 @@ export function Shell() {
               label: "Supply",
               children: [
                 {
-                  ...planned("sources", "Source Inventory"),
+                  key: "sources", label: "Source Inventory",
                   icon: <CloudServerOutlined aria-hidden="true" />,
                 },
-                planned("suppliers", "Suppliers"),
+                { key: "suppliers", label: "Suppliers" },
               ],
             },
             {
@@ -189,7 +190,8 @@ export function Shell() {
                             : undefined,
                       },
                     ].filter((i) => i.title)
-                  : [{ title: "Workspace" }, { title: "Overview" }]
+                  : supply ? [{ title: "Supply" }, { title: supply }, ...(module ? [{ title: "Detail" }] : [])]
+                    : [{ title: "Workspace" }, { title: "Overview" }]
               }
             />
           </div>

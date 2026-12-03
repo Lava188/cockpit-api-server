@@ -14,6 +14,13 @@ const usage={input_tokens:1200,output_tokens:350,total_tokens:1550};
 const iso=seconds=>new Date(Date.now()+seconds*1000).toISOString();
 const digest=value=>createHash('sha256').update(value).digest('hex');
 
+function modelListFixture(ids, bytes = 899219) {
+  const data = ids.map(id => ({object:'model',id,metadata:{description:'Synthetic provider model'}}));
+  const payload = {object:'list',data,models:[{id:'ignored-other-root-array'}],metadata:''};
+  payload.metadata = 'x'.repeat(bytes-Buffer.byteLength(JSON.stringify(payload)));
+  return Buffer.from(JSON.stringify(payload));
+}
+
 async function waitFor(read,description) {
   const deadline=Date.now()+6000;
   do {
@@ -24,11 +31,12 @@ async function waitFor(read,description) {
   assert.fail('Timed out waiting for '+description);
 }
 
-function localProvider(handleResponse) {
+function localProvider(handleResponse,handleModels) {
   const sources=new Map(),posts=[];
   let heldResponse;
   const server=createServer((req,res)=>void answer(req,res).catch(error=>res.destroy(error)));
   async function answer(req,res) {
+    if (handleModels && req.method==='GET' && req.url==='/v1/models') return handleModels(req,res);
     if(req.method!=='POST'||req.url!=='/v1/responses'){res.writeHead(404).end();return;}
     const source=sources.get(req.headers.authorization);
     let bytes='';
@@ -75,8 +83,8 @@ function localProvider(handleResponse) {
   }};
 }
 
-async function setup(t, { handleResponse, cockpit } = {}) {
-  const mock=cockpit ? null : localProvider(handleResponse);
+async function setup(t, { handleResponse, handleModels, cockpit } = {}) {
+  const mock=cockpit ? null : localProvider(handleResponse,handleModels);
   if (mock) await new Promise(resolve=>mock.server.listen(0,'127.0.0.1',resolve));
   const endpoint=cockpit?.endpoint ?? 'http://127.0.0.1:'+mock.server.address().port+'/v1';
   const mappedModel=cockpit?.model ?? upstreamModel;
@@ -277,4 +285,4 @@ async function setup(t, { handleResponse, cockpit } = {}) {
     closeSetup: async()=>{await closeApps(); await closePools();}};
 }
 
-module.exports={setup,waitFor,upstreamModel,digest,iso};
+module.exports={setup,waitFor,upstreamModel,digest,iso,modelListFixture};

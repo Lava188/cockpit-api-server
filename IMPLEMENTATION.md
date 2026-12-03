@@ -2,7 +2,7 @@
 
 # Task 2.2R ? Source-driven Catalog
 
-The current Catalog publishes subscription versions with immutable `INHERIT_SOURCE` access. The existing approved Source, canonical allowance, purchased term and Gateway scope remain the admission authority. Migration 028 classifies existing versions as explicit rights and preserves purchased terms. See the [implementation and Owner acceptance report](docs/task-2.2r-source-driven-model-access.md).
+The current Catalog publishes subscription versions with immutable `INHERIT_SOURCE` access. The approved Source, canonical allowance, purchased term and Gateway scope remain the admission authority. Migration 028 preserves historical explicit rights. Migration 029 adds Source intake and revision-bound observations for `/v1/models`. Model discovery records upstream-reported identifiers and carries no commercial approval authority. [Implementation and Owner acceptance](docs/task-2.3-source-inventory-model-discovery.md)
 
 # Task 1.7 — Ordinary Gateway closeout
 

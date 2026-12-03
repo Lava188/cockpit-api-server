@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { DashboardApp } from "../../App";
-import { api } from "../../api/client";
+import { api, ApiError } from "../../api/client";
+import { SourceActionError } from "../sources/Lifecycle";
 import { durationLabel, durationSeconds, validPrice } from "./terms";
 
 const id = (value: number) => "00000000-0000-4000-8000-" + String(value).padStart(12, "0");
@@ -34,6 +35,14 @@ let publicationStatus: number;
 let published: boolean;
 let legacy: boolean;
 let renamedProduct: string | undefined;
+const sourcePath = "/admin/sources/" + id(12);
+const sourceName = "Purchased inventory fixture";
+const baseUrl = "https://fixture.invalid/provider/v1";
+let discovery: { status: string; observedAt: string | null; successAt: string | null; modelCount: number | null; models: string[] | null };
+let failRefresh: boolean;
+let lifecycleBlocker: string | null;
+let lifecycleStatus: string;
+let failEnable: boolean;
 
 beforeEach(() => {
   calls = [];
@@ -42,6 +51,11 @@ beforeEach(() => {
   published = false;
   legacy = false;
   renamedProduct = undefined;
+  discovery = { status: "NEVER_DISCOVERED", observedAt: null, successAt: null, modelCount: null, models: null };
+  failRefresh = false;
+  lifecycleBlocker = null;
+  lifecycleStatus = "ACTIVE";
+  failEnable = false;
   vi.stubGlobal("fetch", vi.fn(async (path: string, init: RequestInit) => {
     const { pathname, searchParams: query } = new URL(path, "http://localhost");
     const method = init.method ?? "GET";
@@ -49,6 +63,21 @@ beforeEach(() => {
     calls.push({ pathname, query, method, body });
     if (pathname === "/admin/auth/me")
       return Response.json({ id: id(20), login: "fixture", display_name: "Fixture administrator", role: "ADMIN" });
+    if (pathname === "/admin/sources/validate-and-save" && method === "POST") {
+      if (!body.validationModel) return Response.json({ status: "MODEL_SELECTION_REQUIRED", models: ["Vendor/Native-v1", "Other/Model"] });
+      discovery = { status: "SUCCESS", observedAt: time, successAt: time, modelCount: 2, models: ["Vendor/Native-v1", "Other/Model"] };
+      return Response.json({ status: "SAVED", id: id(12) });
+    }
+    if (pathname === sourcePath + "/discovery" && method === "POST") {
+      discovery = { status: failRefresh ? "INVALID_MODEL_LIST" : "SUCCESS", observedAt: time, successAt: time,
+        modelCount: 1, models: ["Vendor/Native-v1"] };
+      return Response.json({ ...discovery, ...(failRefresh && { diagnosticCode: "source_models_too_large" }) });
+    }
+    if (pathname === sourcePath + "/enable" && method === "POST") {
+      if (failEnable) return Response.json({ error: { code: "source_response_failed" } }, { status: 422 });
+      lifecycleStatus = "ACTIVE";
+      return Response.json({ id: id(12), status: "SAVED" });
+    }
     if (pathname === planApi + "/versions" && method === "POST") {
       if (publicationStatus === 201) published = true;
       return Response.json(published ? inheritedVersion : {}, { status: publicationStatus });
@@ -59,7 +88,18 @@ beforeEach(() => {
       const offset = Number(query.get("offset"));
       return Response.json({ data: rows.slice(offset, offset + limit), limit, offset, total: rows.length });
     };
+    const source = { id: id(12), name: sourceName, base_url: baseUrl, source_type: "EXTERNAL_PURCHASED", status: lifecycleStatus,
+      expires_at: null, allocation_state: "NEVER_ASSIGNED", customer_name: null, inventory: {
+        productId: product.id, productName: product.name, tierId: tier.id, tierName: tier.name, supplierReference: "Invoice fixture",
+        profileId: null, allowanceId: null, reviewRequired: false, internalOnly: false, publicEligible: false, claim: null, discovery,
+      } };
     switch (pathname) {
+      case "/admin/sources": return page(query.has("name") ? [] : [source]);
+      case "/admin/sources/approved-endpoints": return Response.json({ data: [{ baseUrl }] });
+      case sourcePath: return Response.json(source);
+      case sourcePath + "/lifecycle": return Response.json({ version:"831:"+id(12),editBlocker:lifecycleBlocker,
+        connectionBlocker:lifecycleBlocker,enableBlocker:lifecycleBlocker,deleteBlocker:lifecycleBlocker });
+      case sourcePath + "/profiles": return Response.json({ identity: { allowanceId: null, currentProfileId: null, reviewRequired: true }, data: [], limit: 20, offset: 0 });
       case "/admin/categories":
         return page([
           ...Array.from({ length: 100 }, (_, i) => ({ ...category, id: id(100 + i), name: "Earlier category " + i, code: "EARLIER_" + i })),
@@ -100,6 +140,132 @@ function mount(path: string) {
 function change(label: string, value: string, container: Pick<typeof screen, "getByLabelText"> = screen) {
   fireEvent.change(container.getByLabelText(label, { exact: true }), { target: { value } });
 }
+
+it("links a duplicate credential conflict to the existing Source", async () => {
+  const close=vi.fn();
+  const existing={ id:id(12), name:sourceName, status:"DISABLED", canEnable:true };
+  render(<MemoryRouter><Routes>
+    <Route path="/" element={<SourceActionError error={new ApiError(409,"Conflict","source_already_imported",existing)} close={close} />} />
+    <Route path="/sources/:sourceId" element={<h1>Existing Source record</h1>} />
+  </Routes></MemoryRouter>);
+  fireEvent.click(screen.getByRole("link",{name:"View existing Source"}));
+  expect(await screen.findByRole("heading",{name:"Existing Source record"})).toBeTruthy();
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("shows lifecycle blockers and saves descriptive edits to a protected Source",async()=>{
+  lifecycleBlocker="BUSINESS_HISTORY";
+  lifecycleStatus="DISABLED";
+  mount("/sources/"+id(12));
+  const edit=await screen.findByRole("button",{name:"Edit Source"});
+  expect(screen.getByText(/Delete unavailable.*reservation/)).toBeTruthy();
+  expect(screen.queryByRole("button",{name:"Revalidate & Enable"})).toBeNull();
+  fireEvent.click(edit);
+  await screen.findByLabelText("Source name",{exact:true});
+  expect(screen.queryByLabelText("Replacement API key")).toBeNull();
+  change("Source name","Corrected display name");
+  fireEvent.click(screen.getByRole("button",{name:"Save Changes"}));
+  await waitFor(()=>expect(calls.find(call=>call.pathname===sourcePath && call.method==="PATCH")?.body)
+    .toEqual({version:"831:"+id(12),name:"Corrected display name"}));
+});
+
+it("confirms irreversible disposal before deleting an eligible disabled Source",async()=>{
+  lifecycleStatus="DISABLED";
+  mount("/sources/"+id(12));
+  fireEvent.click(await screen.findByRole("button",{name:"Delete Source"}));
+  const dialog=within(await screen.findByRole("dialog"));
+  expect(dialog.getByText(/cannot be undone/)).toBeTruthy();
+  expect(calls.some(call=>call.method==="DELETE")).toBe(false);
+  fireEvent.click(dialog.getByRole("button",{name:"Delete Source"}));
+  expect(await screen.findByRole("heading",{name:"Source Inventory"})).toBeTruthy();
+  expect(calls.find(call=>call.pathname===sourcePath && call.method==="DELETE")?.body).toEqual({version:"831:"+id(12)});
+});
+
+it("revalidates an eligible disabled Source using its saved connection", async () => {
+  lifecycleStatus = "DISABLED";
+  failEnable = true;
+  mount("/sources/" + id(12));
+  fireEvent.click(await screen.findByRole("button", { name: "Revalidate & Enable" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByText(/using its saved Base URL and key/)).toBeTruthy();
+  expect(dialog.getByText(/Customer Gateway approval and commercial eligibility/)).toBeTruthy();
+  expect(dialog.queryByLabelText("Replacement API key")).toBeNull();
+  fireEvent.click(dialog.getByRole("button", { name: "Revalidate & Enable" }));
+  expect(await dialog.findByText(/did not complete a text response/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Disable Source" })).toBeNull();
+  failEnable = false;
+  fireEvent.click(dialog.getByRole("button", { name: "Revalidate & Enable" }));
+  expect(await screen.findByRole("button", { name: "Disable Source" })).toBeTruthy();
+  expect(calls.filter(call => call.pathname === sourcePath + "/enable").map(call => call.body))
+    .toEqual([{ version: "831:" + id(12) }, { version: "831:" + id(12) }]);
+  expect(calls.some(call => call.pathname.endsWith("/approved-endpoints"))).toBe(false);
+});
+
+it("explains how to correct an unsafe saved Source endpoint", async () => {
+  lifecycleStatus = "DISABLED";
+  lifecycleBlocker = "ENDPOINT_UNSAFE";
+  mount("/sources/" + id(12));
+  expect(await screen.findByText(/Enable unavailable.*Edit the saved Base URL/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Revalidate & Enable" })).toBeNull();
+});
+
+it("validates a free-text Source URL and asks which reported model to test before saving", async () => {
+  mount("/sources");
+  expect(await screen.findByRole("link", { name: sourceName })).toBeTruthy();
+  expect(screen.getByText("Identity unresolved")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Import Source" }));
+  await screen.findByLabelText("Category", { exact: true });
+  change("Source name", "Inventory fixture");
+  await choose("Origin", "Externally purchased");
+  fireEvent.change(await screen.findByLabelText("Supplier reference", { exact: true }), { target: { value: "Invoice fixture" } });
+  fireEvent.mouseDown(screen.getByLabelText("Category", { exact: true }));
+  change("Category", category.name);
+  fireEvent.click((await screen.findAllByText(`${category.name} (${category.code})`, { exact: true }))
+    .find(node => node.closest(".ant-select-item-option"))!);
+  await waitFor(() => expect(calls.some(call => call.pathname === "/admin/products" && call.query.get("categoryId") === category.id)).toBe(true));
+  await choose("Product", `${product.name} (${product.code})`);
+  await waitFor(() => expect(calls.some(call => call.pathname === productApi + "/service-tiers")).toBe(true));
+  await choose("Service tier", `${tier.name} (${tier.code})`);
+  change("Base URL", baseUrl);
+  const key = screen.getByLabelText("Upstream API key", { exact: true });
+  expect(key.getAttribute("type")).toBe("password");
+  change("Upstream API key", "synthetic-fixture-key");
+  const submit = screen.getByRole("button", { name: "Validate & Save Source" });
+  fireEvent.click(submit);
+  await screen.findByLabelText("Model for the response test", { exact: true });
+  await choose("Model for the response test", "Vendor/Native-v1");
+  await waitFor(() => expect(submit.classList.contains("ant-btn-loading")).toBe(false));
+  fireEvent.click(submit);
+  expect(await screen.findByRole("button", { name: "Fetch Models" })).toBeTruthy();
+  const submissions=calls.filter(call => call.pathname === "/admin/sources/validate-and-save" && call.method === "POST");
+  expect(submissions).toHaveLength(2);
+  expect(submissions[0].body).toEqual({
+    name: "Inventory fixture", sourceType: "EXTERNAL_PURCHASED", supplierReference: "Invoice fixture", productId: product.id,
+    serviceTierId: tier.id, baseUrl, apiKey: "synthetic-fixture-key",
+  });
+  expect(submissions[1].body).toEqual({ ...(submissions[0].body as object), validationModel:"Vendor/Native-v1" });
+  expect(await screen.findByText("Vendor/Native-v1")).toBeTruthy();
+  expect(calls.some(call => call.pathname.endsWith("/approved-endpoints"))).toBe(false);
+  expect(calls.some(call => call.pathname.endsWith("/discovery"))).toBe(false);
+  expect(screen.queryByLabelText("Upstream API key")).toBeNull();
+}, 60000);
+
+it("shows read-only models and keeps the last successful observation after a failed refresh", async () => {
+  mount("/sources/" + id(12) + "?tab=models");
+  const fetch = await screen.findByRole("button", { name: "Fetch Models" });
+  fireEvent.click(fetch);
+  expect(await screen.findByText("Vendor/Native-v1")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /create model|edit model/i })).toBeNull();
+  await waitFor(() => expect(fetch.classList.contains("ant-btn-loading")).toBe(false));
+  failRefresh = true;
+  fireEvent.click(fetch);
+  expect(await screen.findByText("Previous successful observation")).toBeTruthy();
+  expect(await screen.findByText(/exceeds the 2 MiB decoded size limit/)).toBeTruthy();
+  expect(screen.getByText("Vendor/Native-v1")).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: "Eligibility & history" }));
+  expect(await screen.findByText("Canonical identity unresolved")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Declare identity" })).toBeTruthy();
+}, 60000);
 
 async function choose(label: string, optionName: string) {
   fireEvent.mouseDown(screen.getByLabelText(label, { exact: true }));

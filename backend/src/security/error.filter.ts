@@ -1,5 +1,6 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException } from '@nestjs/common';
 import { NativeAgentCompatibilityError } from '../protocol/native-agent.js';
+import { DuplicateSourceError, SourceImportError } from '../sources/import-validation.js';
 import type { Response } from 'express';
 const accessStatus = {
   internal_scope_request_limit:400, gateway_maintenance:503, source_model_list_unavailable:503, gateway_overloaded:429, payload_too_large:413,
@@ -23,10 +24,11 @@ export class SafeErrorFilter implements ExceptionFilter {
     const admin = host.switchToHttp().getRequest<{url:string}>().url.startsWith('/admin/');
     const messages: Record<number,string> = { 400:'Invalid request', 401:'Invalid API key', 403:'Forbidden', 404:'Not found', 405:'Method not allowed', 413:'Request body too large', 415:'Unsupported content type', 429:'Rate limit exceeded' };
     const safeCode=error instanceof GatewayAccessError ? (error.code==='gateway_maintenance' ? undefined : error.code)
+      : admin && error instanceof SourceImportError ? error.code
       : !admin && error instanceof NativeAgentCompatibilityError ? 'unsupported_responses_request'
       : !admin && status===413 ? 'payload_too_large' : undefined;
     const validation=!admin && error instanceof NativeAgentCompatibilityError ? error : undefined;
-    const detail=validation?.detail;
-    res.status(status).json({error:{...(safeCode && {code:safeCode}),...(validation?.param && {param:validation.param}),message:detail ?? (admin && status===401 ? 'Invalid authentication' : status===409 ? 'Resource conflict' : messages[status] ?? 'Service unavailable'),type:status===429?'rate_limit_error':status===401?'authentication_error':'gateway_error'}});
+    const detail=admin && error instanceof SourceImportError ? error.publicMessage : validation?.detail;
+    res.status(status).json({error:{...(safeCode && {code:safeCode}),...(admin && error instanceof DuplicateSourceError && {source:error.source}),...(validation?.param && {param:validation.param}),message:detail ?? (admin && status===401 ? 'Invalid authentication' : status===409 ? 'Resource conflict' : messages[status] ?? 'Service unavailable'),type:status===429?'rate_limit_error':status===401?'authentication_error':'gateway_error'}});
   }
 }

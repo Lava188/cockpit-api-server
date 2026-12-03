@@ -4,6 +4,8 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { LookupFunction } from 'node:net';
 import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 
 interface InternalEndpoint { baseUrl: string; addresses: string[]; }
 const blocked = new BlockList();
@@ -23,6 +25,17 @@ export interface UpstreamResponseMetadata {
 }
 
 export class UpstreamConnectionTimeout extends Error {}
+export class UnsupportedModelListEncoding extends Error {}
+
+function modelListDecoder(encoding: string | undefined) {
+  switch (encoding?.trim().toLowerCase()) {
+    case undefined: case 'identity': return null;
+    case 'gzip': return createGunzip();
+    case 'deflate': return createInflate();
+    case 'br': return createBrotliDecompress();
+    default: throw new UnsupportedModelListEncoding();
+  }
+}
 
 export class UpstreamPolicy {
   private readonly publicBases: string[];
@@ -79,8 +92,19 @@ export class UpstreamPolicy {
     if (isIP(host) && !publicAddress(host)) throw new Error('Unsafe upstream destination');
     return base;
   }
-  async destination(base: string, signal?: AbortSignal): Promise<{address: string; family: number}> {
-    this.approve(base);
+  validationBase(raw: string, allowMock: boolean): string {
+    if (/[?#\\\p{Cc}]/u.test(raw) || /^https?:\/\/[^/]*@/i.test(raw)) throw new Error('Unsafe source URL');
+    const base = this.normalize(raw);
+    if (allowMock && this.approvedMockLoopback().includes(base)) return base;
+    const url = new URL(base);
+    const host = url.hostname.replace(/^\[|\]$/g,'');
+    if (url.protocol !== 'https:' || this.internal.some(entry => entry.baseUrl === base) ||
+        (isIP(host) && !publicAddress(host))) throw new Error('Unsafe upstream destination');
+    return base;
+  }
+  async destination(base: string, signal?: AbortSignal, publicValidation = false): Promise<{address: string; family: number}> {
+    if (publicValidation) this.validationBase(base, false);
+    else this.approve(base);
     const host = new URL(base).hostname.replace(/^\[|\]$/g,'');
     signal?.throwIfAborted();
     const resolution = isIP(host) ? Promise.resolve([{address:host,family:isIP(host)}]) : lookup(host,{all:true});
@@ -110,15 +134,35 @@ export class UpstreamPolicy {
     if (new URL(this.approve(base)).protocol !== 'https:') throw new Error('Model discovery requires HTTPS');
     return this.send(base, credential, signal, 'models', undefined, undefined, observe, undefined, onFlushed);
   }
+  fetchSourceModels(base: string, credential: string, signal: AbortSignal, allowMock: boolean,
+    observe: (metadata: UpstreamResponseMetadata) => void): Promise<Response> {
+    const approved = this.approvedPublicHttps().includes(base) ||
+      (allowMock && this.approvedMockLoopback().includes(base));
+    if (!approved) throw new Error('Model discovery endpoint is not approved');
+    return this.send(base, credential, signal, 'models', undefined, undefined, observe, undefined, undefined, 2000, false, true);
+  }
+  fetchValidationModels(base: string, credential: string, signal: AbortSignal, allowMock: boolean,
+    observe: (metadata: UpstreamResponseMetadata) => void): Promise<Response> {
+    const normalized = this.validationBase(base, allowMock);
+    return this.send(normalized, credential, signal, 'models', undefined, undefined, observe, undefined, undefined, 2000,
+      !this.approvedMockLoopback().includes(normalized), true);
+  }
+  probeSourceResponses(base: string, credential: string, signal: AbortSignal, allowMock: boolean, model: string): Promise<Response> {
+    const normalized = this.validationBase(base, allowMock);
+    return this.send(normalized, credential, signal, 'responses', {
+      model, input:'Reply with OK.', max_output_tokens:sourceProbeOutputTokens, stream:false, store:false,
+    }, undefined, undefined, undefined, undefined, 2000, !this.approvedMockLoopback().includes(normalized));
+  }
   private async send(base: string, credential: string, signal: AbortSignal, route: 'models' | 'responses',
     body?: object, executionDeadline?: number, observe?: (metadata: UpstreamResponseMetadata) => void,
-    openaiScope?: Readonly<{project: string; organization: string}>, onFlushed?: () => void, connectTimeoutMs?: number): Promise<Response> {
+    openaiScope?: Readonly<{project: string; organization: string}>, onFlushed?: () => void, connectTimeoutMs?: number,
+    publicValidation = false, decodeModelList = false): Promise<Response> {
     const connecting=new AbortController();
     const connectTimer=connectTimeoutMs===undefined ? undefined
       : setTimeout(()=>connecting.abort(new UpstreamConnectionTimeout()),connectTimeoutMs);
     const networkSignal=connectTimer ? AbortSignal.any([signal,connecting.signal]) : signal;
     try {
-      const destination = await this.destination(base, networkSignal);
+      const destination = await this.destination(base, networkSignal, publicValidation);
       signal.throwIfAborted();
       if(executionDeadline!==undefined && Date.now()>=executionDeadline) throw new Error('Upstream execution deadline expired');
       const url = new URL(`${base}/${route}`);
@@ -133,15 +177,20 @@ export class UpstreamPolicy {
           headers:{Authorization:`Bearer ${credential}`,
             ...(route === 'models' ? {Accept:'application/json'} :
               {'Content-Type':'application/json',Accept:'application/json, text/event-stream'}),
+            ...(decodeModelList && {'Accept-Encoding':'gzip, deflate, br'}),
             ...(openaiScope && {'OpenAI-Project':openaiScope.project,'OpenAI-Organization':openaiScope.organization})},
         }, response=>{
           const status = response.statusCode ?? 502;
+          if (status < 200 || status > 599) {
+            response.destroy(); reject(new Error('Invalid upstream HTTP status')); return;
+          }
           if (observe) {
             // Bound this observation to this request's response callback.
             const ids = response.headersDistinct['x-request-id'];
             const requestId = ids?.length === 1 && ids[0].length <= 100 &&
               /^req_[A-Za-z0-9_-]{1,96}$/.test(ids[0]) && !ids[0].includes(credential) ? ids[0] : null;
-            const length = response.headers['content-length'];
+            const encoding = response.headers['content-encoding']?.trim().toLowerCase();
+            const length = decodeModelList && encoding && encoding !== 'identity' ? undefined : response.headers['content-length'];
             const declaredContentLength = length && /^\d+$/.test(length) && Number.isSafeInteger(Number(length))
               ? Number(length) : null;
             try { observe({ status, requestId, ...(route === 'models' && { declaredContentLength }) }); }
@@ -152,7 +201,22 @@ export class UpstreamPolicy {
           if (response.headers['content-type']) headers.set('content-type',response.headers['content-type']);
           const retryAfter=response.headers['retry-after'];
           if (typeof retryAfter==='string' && /^\d{1,8}$/.test(retryAfter)) headers.set('retry-after',retryAfter);
-          resolve(new Response([204,205,304].includes(status) ? null : Readable.toWeb(response) as ReadableStream<Uint8Array>,{status,headers}));
+          let stream: Readable = response;
+          if (decodeModelList && status === 200) {
+            try {
+              const decoder = modelListDecoder(response.headers['content-encoding']);
+              if (decoder) {
+                void pipeline(response, decoder, {signal}).catch(() => { /* The reader sees the stream failure. */ });
+                stream = decoder;
+              }
+            } catch (error) {
+              response.destroy(); reject(error); return;
+            }
+          }
+          const bodyStream = [204,205,304].includes(status) ? null : Readable.toWeb(stream, decodeModelList ? {
+            strategy: { highWaterMark: stream.readableHighWaterMark, size: (chunk: Uint8Array) => chunk.byteLength },
+          } : undefined) as ReadableStream<Uint8Array>;
+          resolve(new Response(bodyStream,{status,headers}));
         });
         if (connectTimer) request.once('socket',socket=>{
           socket.once(url.protocol==='https:' ? 'secureConnect' : 'connect',()=>clearTimeout(connectTimer));
@@ -169,3 +233,5 @@ export class UpstreamPolicy {
     }
   }
 }
+
+export const sourceProbeOutputTokens = 32;

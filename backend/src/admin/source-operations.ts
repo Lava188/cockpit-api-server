@@ -30,10 +30,14 @@ const auditEvidence = `jsonb_build_object('id',e.id,'adminId',e.admin_id,'record
   'publicModel',e.metadata->'publicModel','reason',e.metadata#>'{request,reason}',
   'upstreamHttpStatus',e.metadata#>'{request,upstreamHttpStatus}')`;
 
-type Selection = { sql: string; values: unknown[] };
+type Selection = { sql: string; values: unknown[]; inventoryEndpoints?: string[] };
 type SourceRow = SourceOperationsFacts & { cursor: string; created_at: Date };
 type Projected = ReturnType<typeof projectOperations>;
 type SourceCursor = Pick<SourceRow, 'cursor' | 'id'>;
+const expiryCase = `CASE WHEN s.expires_at IS NULL THEN 'UNSPECIFIED'
+  WHEN s.expires_at<=clock.as_of THEN 'EXPIRED'
+  WHEN s.expires_at<=clock.as_of+interval '${EXPIRY_WARNING_HOURS} hours' THEN 'EXPIRING_SOON'
+  ELSE 'CURRENT' END`;
 
 function uuid(value: unknown) { return v.uuid(value).toLowerCase(); }
 
@@ -88,7 +92,8 @@ function publicSource(row: SourceRow, projection: Projected) {
 export class SourceOperations {
   constructor(private readonly db: AdminDatabase) {}
 
-  list(selection: Selection, page: { limit: number; offset: number }, expiryState: string | null, needsReview: boolean | undefined) {
+  list(selection: Selection, page: { limit: number; offset: number }, expiryState: string | null,
+    needsReview: boolean | undefined, includeTotal = false) {
     return this.readSnapshot(async (c, asOf) => {
       const data = [];
       let cursor: SourceCursor | null = null;
@@ -101,13 +106,19 @@ export class SourceOperations {
           const projection = projections[index];
           if (needsReview !== undefined && projection.operations.needsReview !== needsReview) continue;
           if (needsReview !== undefined && matched++ < page.offset) continue;
-          data.push(publicSource(row, projection));
-          if (data.length === page.limit) break;
+          if (data.length < page.limit) data.push(publicSource(row, projection));
+          if (data.length === page.limit && (!includeTotal || needsReview === undefined)) break;
         }
         if (needsReview === undefined || rows.length < batchSize) break;
         cursor = rows[rows.length - 1];
-      } while (data.length < page.limit);
-      return { data, ...page };
+      } while (data.length < page.limit || includeTotal);
+      if (!includeTotal) return { data, ...page };
+      if (needsReview !== undefined) return { data, ...page, total: matched };
+      const n=selection.values.length;
+      const {rows:[count]}=await c.query<{total:number}>(`WITH clock AS (SELECT $${n+1}::timestamptz AS as_of)
+        SELECT count(*)::integer AS total FROM (${selection.sql}) s CROSS JOIN clock
+        WHERE $${n+2}::text IS NULL OR (${expiryCase})=$${n+2}`, [...selection.values,asOf,expiryState]);
+      return { data, ...page, total: count.total };
     });
   }
 
@@ -203,23 +214,22 @@ export class SourceOperations {
 
   private async batch(c: PoolClient, selection: Selection, asOf: string, expiry: string | null, limit: number,
     cursor: SourceCursor | null, offset: number, detail = false) {
-    const values = [...selection.values, asOf, expiry, limit, cursor?.cursor ?? null, cursor?.id ?? null, offset, detail];
+    const values = [...selection.values, asOf, expiry, limit, cursor?.cursor ?? null, cursor?.id ?? null, offset, detail,
+      selection.inventoryEndpoints ?? null];
     const args = selection.values.length;
     return (await c.query<SourceRow>(`
       WITH clock AS (SELECT $${args+1}::timestamptz AS as_of),
       candidates AS MATERIALIZED (
         SELECT s.*,s.created_at::text AS cursor,extract(epoch FROM s.expires_at)::text AS expiry_basis,expiry.state AS expiry_state
         FROM (${selection.sql}) s CROSS JOIN clock
-        CROSS JOIN LATERAL (SELECT CASE
-          WHEN s.expires_at IS NULL THEN 'UNSPECIFIED'
-          WHEN s.expires_at<=clock.as_of THEN 'EXPIRED'
-          WHEN s.expires_at<=clock.as_of+interval '${EXPIRY_WARNING_HOURS} hours' THEN 'EXPIRING_SOON'
-          ELSE 'CURRENT' END AS state) expiry
+        CROSS JOIN LATERAL (SELECT ${expiryCase} AS state) expiry
         WHERE ($${args+2}::text IS NULL OR expiry.state=$${args+2})
           AND ($${args+4}::timestamptz IS NULL OR (s.created_at,s.id)<($${args+4},$${args+5}::uuid))
         ORDER BY s.created_at DESC,s.id DESC LIMIT $${args+3} OFFSET $${args+6}
       )
-      SELECT s.*,revision.id AS revision,obs.data AS observation,
+      SELECT s.*,CASE WHEN $${args+8}::text[] IS NOT NULL THEN
+        public.source_inventory_facts(s.id,$${args+7}::boolean,$${args+8},$${args+1}) END AS inventory,
+        revision.id AS revision,obs.data AS observation,
         CASE WHEN fault.action='source.health.confirm' THEN fault.data END AS fault,latest.data AS latest_decision
       FROM candidates s
       LEFT JOIN LATERAL (

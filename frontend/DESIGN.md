@@ -37,6 +37,8 @@ Desktop targets: 1440 × 900 and 1280 × 720. Sidebar 228px expanded / 60px coll
 
 Catalog lists request filtered totals and use Previous/Next with real limit/offset requests. Search and supported filters apply to the server collection. Product detail uses route-addressable General, Service Tiers and Plans tabs. Service Tiers and Plans & Pricing use a Product selector for product-scoped collections. Plan creation asks for a service tier and duration. Plan publication uses a drawer with a terms review before confirmation. The review shows the Product, Service Tier, exact price and duration, and the Source inheritance policy. Version detail shows any historical explicit model rights read-only. Inventory displays the evaluated stock and purchase state returned by the API.
 
+Source Inventory follows the Stitch table, filter and import patterns. The table gives Source status and allowance separate columns. The import drawer retains visible labels and inline validation while the detail route groups connection, discovery, eligibility and allocation. The Models view uses a read-only identifier table and preserves a labeled previous observation after an unsuccessful refresh. Compatibility reasons and existing evidence actions sit in the Eligibility & history tab. The Suppliers view uses actual recorded references from externally purchased Sources.
+
 ## UI/UX Pro Max review
 
 Read installed `.agents/skills/ui-ux-pro-max/SKILL.md` and accompanying search/core/design-system scripts before running local Python searches. No installers or external design packages used.

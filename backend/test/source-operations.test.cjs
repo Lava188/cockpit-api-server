@@ -2,10 +2,21 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { test } = require('node:test');
 const { Pool } = require('pg');
-const { setup, waitFor, upstreamModel, digest, iso } = require('./shop-tns-e2e-fixtures.cjs');
+const { setup, waitFor, upstreamModel, digest, iso, modelListFixture } = require('./shop-tns-e2e-fixtures.cjs');
 
 test('Source operations through the ordinary Admin graph and disposable PostgreSQL', async t => {
-  const h = await setup(t, { handleResponse(body, res) {
+  let modelRequests=0, failProbe=false, probeBarrier;
+  let modelBody=Buffer.from(JSON.stringify({object:'list',data:[{object:'model',id:upstreamModel}]}));
+  const h = await setup(t, { handleModels(_req,res) {
+    modelRequests++;
+    res.writeHead(200,{'content-type':'application/json','content-length':modelBody.byteLength}).end(modelBody);
+  }, async handleResponse(body, res) {
+    if (body.input==='Reply with OK.') {
+      if (probeBarrier) await probeBarrier();
+      const output=failProbe ? [] : [{type:'message',role:'assistant',content:[{type:'output_text',text:'OK'}]}];
+      return res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({object:'response',id:'resp_lifecycle',
+        status:'completed',model:upstreamModel,output}));
+    }
     const HTTP = /^http-(\d{3})$/.exec(body.input);
     const status = HTTP ? Number(HTTP[1]) : 200;
     const data = HTTP ? { error: { message: 'synthetic private upstream text' } } :
@@ -39,6 +50,128 @@ test('Source operations through the ordinary Admin graph and disposable PostgreS
     apiKey: 'synthetic-operations-' + randomUUID(), models: [upstreamModel], sourceType: 'MANUAL',
     ...(expiresAt ? { expiresAt } : {}) })).id;
 
+  await t.test('unused Source can be edited, revalidated and safely removed with duplicate guidance',async scenario=>{
+    const small=modelBody;
+    scenario.after(()=>{modelBody=small;});
+    const models=[upstreamModel,...Array.from({length:13},(_,i)=>'Fixture/Model-'+i)];
+    const large=modelListFixture(models);
+    const oversized=modelListFixture(models,2*1024*1024+1);
+    const raw='synthetic-lifecycle-'+randomUUID(), next='synthetic-lifecycle-'+randomUUID();
+    mock.register(raw,'original');mock.register(next,'replacement');
+    const input={name:'Disposable lifecycle Source',baseUrl:h.endpoint,apiKey:raw,validationModel:upstreamModel};
+    const countSources=async()=>(await owner.query('SELECT count(*) FROM sources')).rows[0].count;
+    const beforeImport=await countSources(), posts=mock.posts.length;
+    modelBody=oversized;
+    const tooLarge=await admin('POST','/sources/validate-and-save',input,422);
+    assert.equal(tooLarge.error.code,'source_models_too_large');
+    assert.doesNotMatch(JSON.stringify(tooLarge),/synthetic-lifecycle|ignored-other-root-array/);
+    assert.equal(mock.posts.length,posts);
+    modelBody=large;
+    const selection=await admin('POST','/sources/validate-and-save',{...input,validationModel:undefined},200);
+    assert.deepEqual(selection,{status:'MODEL_SELECTION_REQUIRED',models});
+    assert.equal(mock.posts.length,posts);
+    failProbe=true;
+    const failedImport=await admin('POST','/sources/validate-and-save',input,422);
+    assert.equal(failedImport.error.code,'source_response_failed');
+    assert.equal(await countSources(),beforeImport);
+    failProbe=false;
+    const imported=await admin('POST','/sources/validate-and-save',input,200);
+    const path='/sources/'+imported.id;
+    assert.equal(imported.status,'SAVED');
+    assert.deepEqual((await detail(imported.id)).inventory.discovery.models,models);
+    // Advance the disposable fixture's refresh timestamp through the same cooldown fence.
+    const clearRefreshCooldown=()=>owner.query("UPDATE source_model_observations SET started_at=clock_timestamp()-interval '16 seconds' WHERE source_id=$1",[imported.id]);
+    await clearRefreshCooldown();
+    assert.deepEqual((await admin('POST',path+'/discovery',{},200)).models,models);
+    modelBody=oversized;
+    await clearRefreshCooldown();
+    const failedRefresh=await admin('POST',path+'/discovery',{},200);
+    assert.equal(failedRefresh.status,'INVALID_MODEL_LIST');
+    assert.equal(failedRefresh.diagnosticCode,'source_models_too_large');
+    assert.deepEqual(failedRefresh.models,models);
+    modelBody=large;
+    const facts=()=>admin('GET',path+'/lifecycle');
+    const current=async()=>({version:(await facts()).version});
+    const requests=modelRequests;
+    const duplicate=await admin('POST','/sources/validate-and-save',{...input,baseUrl:'http://invalid.example'},409);
+    assert.equal(duplicate.error.source.id,imported.id);
+    assert.equal(duplicate.error.source.status,'ACTIVE');
+    assert.equal(JSON.stringify(duplicate).includes(raw),false);
+    const firstRevision=await revision(imported.id);
+    const category=await admin('POST','/categories',{code:'LIFE_FIXTURE',name:'Lifecycle fixture'});
+    const product=await admin('POST','/products',{code:'LIFE_FIXTURE',name:'Lifecycle fixture',categoryId:category.id});
+    const tier=await admin('POST',`/products/${product.id}/service-tiers`,{code:'LIFE_FIXTURE',name:'Lifecycle fixture'});
+    await admin('PATCH',path,{...await current(),name:'Lifecycle renamed',sourceType:'EXTERNAL_PURCHASED',supplierReference:'Fixture invoice',
+      expiresAt:iso(7200),productId:product.id,serviceTierId:tier.id},200);
+    assert.equal(modelRequests,requests);
+    assert.equal((await detail(imported.id)).inventory.supplierReference,'Fixture invoice');
+    assert.equal((await detail(imported.id)).inventory.tierId,tier.id);
+    assert.equal(await revision(imported.id),firstRevision);
+    await admin('DELETE',path,await current(),409);
+    modelBody=oversized;
+    const failedEdit=await admin('PATCH',path,{...await current(),apiKey:next,name:'Keep original'},422);
+    assert.equal(failedEdit.error.code,'source_models_too_large');
+    assert.equal((await detail(imported.id)).name,'Lifecycle renamed');
+    assert.equal(await revision(imported.id),firstRevision);
+    modelBody=large;
+    failProbe=true;
+    await admin('PATCH',path,{...await current(),apiKey:next,name:'Keep original',validationModel:upstreamModel},422);
+    assert.equal((await detail(imported.id)).name,'Lifecycle renamed');
+    assert.equal(await revision(imported.id),firstRevision);
+    failProbe=false;
+    await admin('PATCH',path,{...await current(),apiKey:next,validationModel:upstreamModel},200);
+    const secondRevision=await revision(imported.id);
+    assert.notEqual(secondRevision,firstRevision);
+    assert.equal((await detail(imported.id)).importValidation.testedModel,upstreamModel);
+    await admin('POST',path+'/disable',{});
+    const disabled=await admin('POST','/sources/validate-and-save',{...input,apiKey:next},409);
+    assert.deepEqual(disabled.error.source,{id:imported.id,name:'Lifecycle renamed',status:'DISABLED',canEnable:true});
+    modelBody=oversized;
+    const failedEnable=await admin('POST',path+'/enable',await current(),422);
+    assert.equal(failedEnable.error.code,'source_models_too_large');
+    assert.equal((await detail(imported.id)).status,'DISABLED');
+    modelBody=large;
+    failProbe=true;
+    await admin('POST',path+'/enable',await current(),422);
+    assert.equal((await detail(imported.id)).status,'DISABLED');
+    failProbe=false;
+    let arrived,resume;
+    const probing=new Promise(resolve=>{arrived=resolve;});
+    probeBarrier=()=>new Promise(resolve=>{resume=resolve;arrived();});
+    const late=admin('POST',path+'/enable',await current(),409);
+    await probing;
+    await admin('PATCH',path,{...await current(),name:'Concurrent rename'},200);
+    probeBarrier=undefined;resume();
+    await late;
+    assert.equal((await detail(imported.id)).status,'DISABLED');
+    const validating=new Promise(resolve=>{arrived=resolve;});
+    probeBarrier=()=>new Promise(resolve=>{resume=resolve;arrived();});
+    const obsolete=admin('POST',path+'/enable',await current(),409);
+    await validating;
+    const {rows:[{id:changedRevision}]}=await owner.query('INSERT INTO source_credential_revisions(source_id) VALUES($1) RETURNING id',[imported.id]);
+    await owner.query('UPDATE source_readiness SET credential_revision_id=$2 WHERE source_id=$1',[imported.id,changedRevision]);
+    probeBarrier=undefined;resume();
+    await obsolete;
+    assert.equal((await detail(imported.id)).status,'DISABLED');
+    await admin('POST',path+'/enable',{...await current(),validationModel:upstreamModel},200);
+    assert.equal((await detail(imported.id)).status,'ACTIVE');
+    assert.equal(await revision(imported.id),changedRevision);
+    assert.equal((await detail(imported.id)).inventory.publicEligible,false);
+    await admin('POST',path+'/disable',{});
+    const revalidating=new Promise(resolve=>{arrived=resolve;});
+    probeBarrier=()=>new Promise(resolve=>{resume=resolve;arrived();});
+    const duringDeletion=admin('POST',path+'/enable',await current(),404);
+    await revalidating;
+    await admin('DELETE',path,await current(),200);
+    probeBarrier=undefined;resume();
+    await duringDeletion;
+    await admin('GET',path,undefined,404);
+    assert.ok((await audits(imported.id)).data.some(row=>row.action==='source.delete'));
+    const reimport=await admin('POST','/sources/validate-and-save',{...input,apiKey:next},200);
+    assert.notEqual(reimport.id,imported.id);
+    assert.equal(JSON.stringify(await detail(reimport.id)).includes(next),false);
+  });
+
   await t.test('expiry boundaries use the DB clock and preserve filters, fields and pagination', async () => {
     const ids = await Promise.all(['NULL', 'Expired', 'Soon', 'Current'].map(value => newSource('Expiry ' + value)));
     const fixed = await sql(`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS result`);
@@ -67,6 +200,57 @@ test('Source operations through the ordinary Admin graph and disposable PostgreS
   const pack = await h.buy('SH_HEALTH');
   const id = pack.order.sourceId;
   const originalRevision = await revision(id);
+
+  await t.test('allocated Source keeps history and descriptive edits remain available',async()=>{
+    const path='/sources/'+id;
+    const facts=()=>admin('GET',path+'/lifecycle');
+    assert.equal((await facts()).editBlocker,'BUSINESS_HISTORY');
+    await admin('PATCH',path,{version:(await facts()).version,expiresAt:iso(7200)},409);
+    await admin('DELETE',path,{version:(await facts()).version},409);
+    await admin('PATCH',path,{version:(await facts()).version,name:'Allocated health fixture'},200);
+    assert.equal(await revision(id),originalRevision);
+    assert.equal((await detail(id)).inventory.claim.state,'ALLOCATED');
+  });
+
+  await t.test('reservation fences deletion and terminal or historical disables cannot be recycled',async()=>{
+    const offer=await h.offering('SH_KEEP');
+    const source=await h.source(offer,'protected-reservation');
+    const customer=await h.createCustomer('Protected reservation fixture');
+    const before=(await admin('GET',`/sources/${source.id}/lifecycle`)).version;
+    const [order]=await Promise.all([h.checkout(customer,offer.plans[0],'protected-lifecycle'),
+      admin('DELETE',`/sources/${source.id}`,{version:before},409)]);
+    assert.equal(order.outcome,'RESERVED');
+    await admin('POST',`/sources/${source.id}/disable`,{});
+    const reserved=await admin('GET',`/sources/${source.id}/lifecycle`);
+    assert.equal(reserved.deleteBlocker,'BUSINESS_HISTORY');
+    await admin('DELETE',`/sources/${source.id}`,{version:before},409);
+    await admin('DELETE',`/sources/${source.id}`,{version:reserved.version},409);
+    await admin('POST',`/sources/${source.id}/enable`,{version:reserved.version},409);
+    assert.equal((await detail(source.id)).inventory.claim.state,'RESERVED');
+    await h.cancel(order);
+    assert.equal((await admin('GET',`/sources/${source.id}/lifecycle`)).deleteBlocker,'BUSINESS_HISTORY');
+
+    const terminal=await newSource('Terminal fixture');
+    await owner.query("UPDATE sources SET status='EXHAUSTED' WHERE id=$1",[terminal]);
+    await admin('POST',`/sources/${terminal}/disable`,{});
+    const exhausted=await admin('GET',`/sources/${terminal}/lifecycle`);
+    assert.equal(exhausted.enableBlocker,'PROTECTED_STATE');
+    await admin('DELETE',`/sources/${terminal}`,{version:exhausted.version},409);
+    await admin('POST',`/sources/${terminal}/enable`,{version:exhausted.version},409);
+    assert.equal((await detail(terminal)).status,'DISABLED');
+
+    const internal=await newSource('Protected internal fixture');
+    await owner.query(`INSERT INTO source_onboarding_remediations(source_id,credential_revision_id,superseded_identity,remediated_by)
+      SELECT source_id,credential_revision_id,false,(SELECT id FROM admin_users ORDER BY created_at LIMIT 1)
+      FROM source_readiness WHERE source_id=$1`,[internal]);
+    await admin('POST',`/sources/${internal}/disable`,{});
+    const protectedInternal=await admin('GET',`/sources/${internal}/lifecycle`);
+    assert.equal(protectedInternal.enableBlocker,'INTERNAL_HISTORY');
+    assert.equal(protectedInternal.deleteBlocker,'INTERNAL_HISTORY');
+    await admin('POST',`/sources/${internal}/enable`,{version:protectedInternal.version},409);
+    await admin('DELETE',`/sources/${internal}`,{version:protectedInternal.version},409);
+    assert.equal((await detail(internal)).status,'DISABLED');
+  });
 
   await t.test('upstream HTTP classification stays distinct from downstream and Usage quality', async () => {
     const expected = [[401, 502, 'UPSTREAM_AUTHENTICATION'], [403, 502, 'UPSTREAM_AUTHORIZATION'],

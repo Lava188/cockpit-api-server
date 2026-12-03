@@ -478,3 +478,16 @@ textarea {
     scroll-behavior: auto !important;
   }
 }
+.source-panel {
+  padding: 16px;
+  overflow-wrap: anywhere;
+}
+
+.source-panel h2 {
+  font-size: 16px;
+  margin: 16px 0 8px;
+}
+
+.source-panel > h2:first-child {
+  margin-top: 0;
+}

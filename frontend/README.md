@@ -14,7 +14,7 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-Open **http://127.0.0.1:5173/** and sign in. The dashboard requires the Task 2.3 backend and migration 031 for Source lifecycle actions. `npm.cmd` avoids PowerShell's script execution restriction on npm.ps1. Vite binds only to 127.0.0.1 with a strict port and proxies only `/admin` to the fixed loopback backend. No CORS changes are required for development. No arbitrary host proxy.
+Open **http://127.0.0.1:5173/** and sign in. The dashboard requires the Task 2.4 backend and migration 034. `npm.cmd` avoids PowerShell's script execution restriction on npm.ps1. Vite binds only to 127.0.0.1 with a strict port and proxies only `/admin` to the fixed loopback backend. No CORS changes are required for development. No arbitrary host proxy.
 
 Checks:
 
@@ -52,7 +52,7 @@ Catalog uses the shared data provider and TanStack Query inside Refine. Keys sco
 | `/catalog/tiers` | Choose a Product to read, create or edit tiers and configure required capabilities and allowance/reset references. |
 | `/catalog/plans` and `/catalog/plans/:planId` | Choose a Product, optionally filter by tier/status, create a Subscription plan from its service tier and exact duration, edit name/status, view inventory and publish or retire versions. |
 
-Catalog list GETs opt into `includeTotal=true`. Previous/Next uses the filtered total and the API offset bound. Selectors read successive pages for their scope. Duration accepts whole days, hours, minutes or seconds, up to 315360000 seconds inclusive. For a mixed duration, enter the total in seconds. The dashboard generates the plan code and derives its initial name from the tier and duration. The name remains editable. Publication reviews the Product, Service Tier, exact duration and whole XTR amount. Eligible model access is inherited from the assigned Source. The API publishes directly and retires the prior version. Existing subscriptions retain their original terms.
+Catalog list GETs opt into `includeTotal=true`. Previous/Next uses the filtered total and the API offset bound. Selectors read successive pages for their scope. Duration accepts whole days, hours, minutes or seconds, up to 315360000 seconds inclusive. For a mixed duration, enter the total in seconds. The dashboard generates the Plan Code and suggests an editable name from the tier and duration. Create Plan offers immediate initial publication with the exact XTR price, enabled by default. Publish new version reviews the Product, Service Tier, exact duration and XTR amount for later changes. Copy Plan ID from the first Plan detail row or Plan Version ID from the first row of the exact Version drawer. Eligible model access is inherited from the assigned Source. The API publishes directly and retires the prior version. Existing subscriptions retain their original terms.
 
 Inventory shows the public allowance-unit count, evaluation time, evaluated version and purchase state from the API. Zero, unavailable and inapplicable have distinct displays. Historical Credit plans are read-only when opened by ID and excluded from the subscription list.
 
@@ -66,6 +66,17 @@ Inventory shows the public allowance-unit count, evaluation time, evaluated vers
 
 Import uses live Category, Product and Service Tier options and a free-text Base URL. **Validate & Save Source** discovers models and requires one completed Responses test, which may consume upstream allowance. Choose a reported model when prompted. The API key stays masked in the open drawer and clears on successful save. A saved Source can remain under review with zero sellable stock. Fetch Models refreshes upstream observations on demand. Eligibility and history show the separate Owner review and Plan inventory. Disabling a Source requires confirmation and can interrupt customer requests.
 
+## Customers and commerce
+
+| Dashboard route | Operations |
+| --- | --- |
+| `/customers` and `/customers/:customerId` | Search, filter and page the account list. Create by name, edit the name, enable or disable access, and open customer-scoped package, key, commerce and Source tabs. |
+| `/subscriptions` | Filter and open purchased versions, model access, dedicated allocations and package relationships. Revoke with a reason. |
+| `/keys` | Browse by customer or lifecycle state. Customer detail supports additional Universal issuance, one-time copy and advanced routing settings where supported. The package key scope is fixed. |
+| `/orders` | Follow orders, verified payments, delivered allocations, obligations and reservation claims. Synthetic and internal acceptance badges identify fixture records. |
+
+Key plaintext is held only in the issuance view and cleared on dismissal. After an ambiguous outcome, key metadata refreshes and the dashboard waits for an operator decision. The local Vite runtime shows the loopback Gateway URL. For a deployed build, set the public `VITE_CUSTOMER_GATEWAY_BASE_URL` when it differs from the local endpoint or when Vite is built for preview. The Admin origin and customer Gateway URL can differ. No credential belongs in a `VITE_*` variable.
+
 ## Owner acceptance
 
-Follow the [Task 2.3 Owner acceptance workflow](../docs/task-2.3-source-inventory-model-discovery.md#owner-acceptance-for-source-lifecycle). The wire contract is in the [Admin API contract](../docs/admin-api-contract.md#source-inventory-and-compatibility). [DESIGN.md](DESIGN.md) describes the UI conventions.
+Follow the [Task 2.4 Owner rollout and acceptance workflow](../docs/task-2.4-customers-commerce-management.md#owner-rollout-and-startup). The wire contract is in the [Admin API contract](../docs/admin-api-contract.md#source-inventory-and-compatibility). [DESIGN.md](DESIGN.md) describes the UI conventions.

@@ -251,3 +251,66 @@ test('029 through 031 preserve populated Sources, observations and disable histo
     admin_finish:true,gateway_finish:false,admin_lifecycle_delete:true,gateway_lifecycle_delete:false,admin_source_delete:false,
     admin_table:false,gateway_table:false});
 });
+
+test('032 upgrades an existing 031 database with only scoped Admin read authority',async t=>{
+  const db=await database({migrateSchema:false});
+  t.after(()=>db.close());
+  const {pool}=db;
+  await migrateThrough(t,pool,31);
+  await pool.query('CREATE ROLE source_admin NOINHERIT; CREATE ROLE gateway_runtime NOINHERIT; CREATE ROLE dashboard_probe');
+  const read=async sql=>(await pool.query(sql)).rows;
+  const history=await read('SELECT * FROM schema_migrations ORDER BY version');
+  const tableAcl=()=>read(`SELECT relname,relacl FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid
+    WHERE n.nspname='public' AND relkind IN ('r','v') ORDER BY relname`);
+  const priorAcl=await tableAcl();
+  const previous=(await pool.query("INSERT INTO clients(id,name) VALUES(gen_random_uuid(),'Existing customer') RETURNING *")).rows;
+  await migrateThrough(t,pool,32);
+  await migrateThrough(t,pool,32);
+  const upgraded=await read('SELECT * FROM schema_migrations ORDER BY version');
+  assert.equal(upgraded.at(-1).version,'032_commerce_dashboard_reads.sql');
+  assert.equal(upgraded.length,32);
+  assert.deepEqual(upgraded.slice(0,history.length),history);
+  assert.deepEqual(await read('SELECT * FROM clients'),previous);
+  assert.deepEqual(await tableAcl(),priorAcl);
+  const functions=await read(`SELECT has_function_privilege('source_admin',p.oid,'EXECUTE') AS staff,
+    has_function_privilege('gateway_runtime',p.oid,'EXECUTE') AS gateway,
+    has_function_privilege('dashboard_probe',p.oid,'EXECUTE') AS other,
+    has_function_privilege('source_admin',p.oid,'EXECUTE WITH GRANT OPTION') AS grantable
+    FROM pg_proc p JOIN pg_namespace n ON p.pronamespace=n.oid
+    WHERE n.nspname='public' AND proname IN ('commerce_dashboard_orders','commerce_dashboard_fulfillment',
+      'commerce_subscription_allocation','commerce_is_package_key')`);
+  assert.equal(functions.length,4);
+  assert.ok(functions.every(entry=>entry.staff && !entry.gateway && !entry.other && !entry.grantable));
+});
+
+test('033 upgrades 032 in place and retains the existing HTTPS authority ACLs',async t=>{
+  const db=await database({migrateSchema:false});
+  t.after(()=>db.close());
+  const {pool}=db;
+  await pool.query('CREATE ROLE source_admin NOINHERIT; CREATE ROLE gateway_runtime NOINHERIT');
+  await migrateThrough(t,pool,32);
+  const read=async sql=>(await pool.query(sql)).rows;
+  const history=await read('SELECT * FROM schema_migrations ORDER BY version');
+  const functionAcl=()=>read(`SELECT oid::regprocedure::text AS signature,proacl,prosecdef,proowner,proconfig
+    FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname IN (
+    'commerce_grant_internal_real','commerce_grant_internal_scoped','internal_owner_source','internal_real_profile',
+    'subscription_execution_guard','subscription_execution_candidate_scoped','subscription_admit_scoped',
+    'subscription_models_operational','source_claim_internal_discovery') ORDER BY signature`);
+  const tableAcl=()=>read("SELECT relacl,relowner FROM pg_class WHERE oid='public.internal_real_grants'::regclass");
+  const modelColumn=()=>read(`SELECT attnotnull FROM pg_attribute
+    WHERE attrelid='public.internal_real_grants'::regclass AND attname='model_id'`);
+  const beforeFunctions=await functionAcl(), beforeTable=await tableAcl();
+  assert.equal(beforeFunctions.length,9);
+  assert.deepEqual(await modelColumn(),[{attnotnull:true}]);
+
+  const {migrate}=await import('../dist/database/migrate.js');
+  await migrate(pool);
+  await migrate(pool);
+  assertCurrentMigrationHistory(await read('SELECT * FROM schema_migrations ORDER BY version'),history);
+  assert.deepEqual(await functionAcl(),beforeFunctions);
+  assert.deepEqual(await tableAcl(),beforeTable);
+  assert.deepEqual(await modelColumn(),[{attnotnull:false}]);
+  assert.deepEqual(await read(`SELECT convalidated FROM pg_constraint
+    WHERE conrelid='public.internal_real_grants'::regclass AND contype='f'
+      AND confrelid='public.product_models'::regclass`),[{convalidated:true}]);
+});

@@ -534,6 +534,36 @@ test('subscription catalog, historical owner fixtures and deactivated commercial
     await assert.rejects(runtime.query('SELECT credential FROM sources'),{code:'42501'});
   });
 
+  await t.test('an initial-only publication races safely and plans resolve by their exact generated Code',async()=>{
+    const planList=productPath(product.id)+'/plans';
+    const input={...planInput(tier.id,'PLAN_VERIFY_RECOVERY'),name:'Owner HTTPS acceptance'};
+    const saved=await http('POST',planList,input);
+    await http('POST',planList,input,409);
+    assert.deepEqual((await http('GET',planList+'?code='+input.code+'&limit=1')).data.map(row=>row.id),[saved.id]);
+    assert.deepEqual((await http('GET',planList+'?code=PLAN_VERIFY')).data,[]);
+    await http('GET',planList+'?code=invalid%20code',undefined,400);
+
+    const initial={serviceTierId:tier.id,durationSeconds:saved.duration_seconds,priceAmount:'0',currency:'XTR',initialOnly:true};
+    const endpoint=versions(saved.id);
+    const attempts=await Promise.all([request('POST',endpoint,initial),request('POST',endpoint,initial)]);
+    assert.deepEqual(attempts.map(result=>result.status).sort(),[201,409]);
+    const first=attempts.find(result=>result.status===201).data;
+    assert.equal(first.version,1);
+    assert.equal(first.model_access_policy,'INHERIT_SOURCE');
+    assert.deepEqual((await http('GET',endpoint)).data.map(row=>row.id),[first.id]);
+    const {initialOnly,...terms}=initial;
+    const second=await http('POST',endpoint,{...terms,priceAmount:'123'});
+    assert.equal(second.version,2);
+    await http('PATCH',plans+'/'+saved.id,{status:'RETIRED'});
+    const detail=await http('GET',plans+'/'+saved.id);
+    assert.equal(detail.published_version_id,second.id);
+    assert.equal(detail.current_version_id,null);
+    await http('POST',endpoint,initial,409);
+    const original=await http('GET',endpoint+'/'+first.id);
+    assert.equal(original.price_amount,'0');
+    assert.equal(original.publication_status,'RETIRED');
+  });
+
   await t.test('disable and re-enable Admin cannot revive revoked sessions',async()=>{
     const revokedToken=token;
     await sql('UPDATE admin_users SET active=false WHERE id=$1',[actor]);

@@ -1,0 +1,52 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { App } from "antd";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router";
+import { api, ApiError } from "../../api/client";
+import { KeysPanel } from "./Keys";
+
+const customer = { id: "fixture-customer", name: "Fixture customer", active: true, created_at: "", updated_at: "" };
+const draftKey = "fixture-one-time-value";
+
+function showKeys() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={queryClient}><App><MemoryRouter>
+    <KeysPanel customer={customer} />
+  </MemoryRouter></App></QueryClientProvider>);
+  return queryClient;
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+it("shows issuance once and keeps plaintext out of both TanStack Query caches", async () => {
+  const request = vi.spyOn(api, "request").mockImplementation(async (_, options) => options?.method === "POST"
+    ? { id: "created", apiKey: draftKey } : { data: [], limit: 20, offset: 0 });
+  const client = showKeys();
+  await screen.findByText("No API keys match this view.");
+  fireEvent.click(screen.getByRole("button", { name: "Issue additional Universal key" }));
+  fireEvent.change(await screen.findByLabelText("Label"), { target: { value: "For acceptance" } });
+  fireEvent.click(screen.getByRole("button", { name: "Issue key" }));
+  expect(await screen.findByText(draftKey)).toBeTruthy();
+  expect(request).toHaveBeenCalledWith("/admin/customers/fixture-customer/api-keys", {
+    method: "POST", body: { label: "For acceptance", expiresAt: undefined },
+  });
+  expect(JSON.stringify(client.getQueryCache().getAll().map(query => query.state))).not.toContain(draftKey);
+  expect(client.getMutationCache().getAll()).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(screen.queryByText(draftKey)).toBeNull());
+});
+
+it("refreshes the key list after an ambiguous issuance without retrying the POST", async () => {
+  const request = vi.spyOn(api, "request").mockImplementation(async (_, options) => {
+    if (options?.method === "POST") throw new ApiError(0, "Connection interrupted");
+    return { data: [], limit: 20, offset: 0 };
+  });
+  showKeys();
+  await screen.findByText("No API keys match this view.");
+  fireEvent.click(screen.getByRole("button", { name: "Issue additional Universal key" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Issue key" }));
+  expect(await screen.findByText("Key issuance could not be confirmed. Refresh and check the existing keys before issuing another.")).toBeTruthy();
+  await waitFor(() => expect(request.mock.calls.filter(([, options]) => !options?.method)).toHaveLength(2));
+  expect(request.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(1);
+});

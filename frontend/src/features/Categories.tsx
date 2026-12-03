@@ -1,3 +1,4 @@
+import { identifierItem } from "../components/IdentifierValue";
 import {
   Alert,
   App,
@@ -311,7 +312,7 @@ function CategoryDetail({
   const category = detail.data;
   const rows = products.data?.data || [];
   return (
-    <Drawer open title="Category details" size={620} onClose={close}>
+    <Drawer open title="Category details" size="min(620px, 100vw)" onClose={close}>
       {detail.isError ? (
         <ErrorState
           error={detail.error}
@@ -328,16 +329,12 @@ function CategoryDetail({
               bordered
               size="small"
               items={[
+                identifierItem("Category ID", category.id),
                 { key: "name", label: "Name", children: category.name },
                 {
                   key: "code",
                   label: "Code",
                   children: <code>{category.code}</code>,
-                },
-                {
-                  key: "id",
-                  label: "ID",
-                  children: <code>{category.id}</code>,
                 },
                 {
                   key: "description",

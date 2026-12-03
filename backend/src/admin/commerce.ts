@@ -118,9 +118,11 @@ export class CommerceReads {
     const upstreamModelId=v.text(input.upstreamModelId,200);
     if (!this.commercialEndpoints().includes(baseUrl) || (evidenceDigest!==undefined && !/^[a-f0-9]{64}$/.test(evidenceDigest)) ||
         !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(upstreamModelId)) return v.invalid();
+    // Only the Owner-attested path can omit a Product Model. SQL checks the immutable version policy.
+    const productModelId=input.productModelId===undefined && ownerAuthorization ? undefined : v.uuid(input.productModelId);
     return {
       purpose:v.enumeration(input.purpose,['OWNER_INTEGRATION_ACCEPTANCE']),baseUrl,evidenceDigest,ownerAuthorization,upstreamModelId,
-      credentialRevisionId:v.uuid(input.credentialRevisionId),productModelId:v.uuid(input.productModelId),
+      credentialRevisionId:v.uuid(input.credentialRevisionId),productModelId,
       expiresAt:v.date(input.expiresAt),
       maxPosts:v.integer(input.maxPosts,0,1,32),requestBytes:v.integer(input.requestBytes,0,1024,1048576),
       maxOutputTokens:v.integer(input.maxOutputTokens,0,1,8192),
@@ -166,22 +168,24 @@ export class CommerceReads {
   }
 
   orders(query: unknown, blockingOnly=false) {
-    const {limit,offset}=v.page(v.object(query,['limit','offset']));
-    return this.read(null,limit,offset,blockingOnly);
+    const input=v.object(query,['limit','offset','customerId']);
+    const {limit,offset}=v.page(input);
+    return this.read(null,limit,offset,blockingOnly,input.customerId===undefined ? null : v.uuid(input.customerId));
   }
 
   order(id: string, query: unknown) {
     v.object(query,[]);
-    return this.read(v.uuid(id),1,0,false);
+    return this.read(v.uuid(id),1,0,false,null);
   }
 
   async fulfillment(kind: 'payments'|'obligations'|'allocations', query: unknown, id?: string) {
     const detail=id!==undefined;
-    const parsed=v.object(query,detail?[]:['limit','offset']);
+    const parsed=v.object(query,detail?[]:['limit','offset','customerId','orderId']);
     const {limit,offset}=detail?{limit:1,offset:0}:v.page(parsed);
     try {
-      return (await this.db.pool.query('SELECT public.commerce_fulfillment_read($1,$2,$3,$4) AS result',
-        [kind,detail?v.uuid(id):null,limit,offset])).rows[0].result;
+      return (await this.db.pool.query('SELECT public.commerce_dashboard_fulfillment($1,$2,$3,$4,$5,$6) AS result',
+        [kind,detail?v.uuid(id):null,limit,offset,
+          parsed.customerId===undefined ? null : v.uuid(parsed.customerId),parsed.orderId===undefined ? null : v.uuid(parsed.orderId)])).rows[0].result;
     } catch (error) { businessError(error); }
   }
 
@@ -192,10 +196,20 @@ export class CommerceReads {
     } catch (error) { businessError(error); }
   }
 
-  private async read(id: string|null, limit:number, offset:number, blockingOnly:boolean) {
+  async sourceAllocations(id: string, query: unknown) {
+    const sourceId=v.uuid(id);
+    const {limit,offset}=v.page(v.object(query,['limit','offset']));
     try {
-      return (await this.db.pool.query('SELECT public.commerce_orders_read($1,$2,$3,$4) AS result',
-        [id,limit,offset,blockingOnly])).rows[0].result;
+      const {rows}=await this.db.pool.query('SELECT public.commerce_source_allocations($1,$2,$3) AS result',
+        [sourceId,limit,offset]);
+      return {...rows[0].result,gatewayExecutionOff:(this.config.get('GATEWAY_EXECUTION_MODE') ?? 'off')==='off'};
+    } catch (error) { businessError(error); }
+  }
+
+  private async read(id: string|null, limit:number, offset:number, blockingOnly:boolean,customerId:string|null) {
+    try {
+      return (await this.db.pool.query('SELECT public.commerce_dashboard_orders($1,$2,$3,$4,$5) AS result',
+        [id,limit,offset,blockingOnly,customerId])).rows[0].result;
     } catch (error) { businessError(error); }
   }
 }
@@ -258,6 +272,9 @@ export class CommerceReadController {
 
   @Get('allocations')
   allocations(@Query() query:unknown) { return this.commerce.fulfillment('allocations',query); }
+
+  @Get('sources/:sourceId/allocations')
+  sourceAllocations(@Param('sourceId') id:string,@Query() query:unknown) { return this.commerce.sourceAllocations(id,query); }
 
   @Get('orders/:orderId/allocation')
   allocation(@Param('orderId') id:string,@Query() query:unknown) { return this.commerce.fulfillment('allocations',query,id); }

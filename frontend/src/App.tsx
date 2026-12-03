@@ -18,6 +18,11 @@ import { ProductDetail, Products } from "./features/catalog/Products";
 import { ServiceTiers } from "./features/catalog/Tiers";
 import { PlanDetail, Plans } from "./features/catalog/Plans";
 import { catalogKey } from "./features/catalog/queries";
+import { CustomerDetail, Customers } from "./features/commerce/Customers";
+import { SubscriptionDetail, Subscriptions } from "./features/commerce/Subscriptions";
+import { ApiKeys, KeyDetail } from "./features/commerce/Keys";
+import { OrderDetail, OrdersAndPayments, PaymentDetail } from "./features/commerce/Orders";
+import { commerceKey } from "./features/commerce/data";
 import { Overview } from "./features/Overview";
 import { SourceDetail, SourceInventory } from "./features/sources/Inventory";
 import { sourceKey } from "./features/sources/data";
@@ -63,7 +68,7 @@ function SessionBoundary() {
         const revision = api.sessionRevision();
         const previousSession = {
           predicate: ({ queryKey }: { queryKey: readonly unknown[] }) =>
-            (queryKey[0] === catalogKey || queryKey[0] === sourceKey || queryKey[0] === "admin-identity") &&
+            (queryKey[0] === catalogKey || queryKey[0] === sourceKey || queryKey[0] === commerceKey || queryKey[0] === "admin-identity") &&
             Number(queryKey[1]) < revision,
         };
         void queryClient.cancelQueries(previousSession);
@@ -117,6 +122,15 @@ export function DashboardApp() {
                 <Route path="catalog/tiers" element={<ServiceTiers />} />
                 <Route path="catalog/plans" element={<Plans />} />
                 <Route path="catalog/plans/:planId" element={<PlanDetail />} />
+                <Route path="customers" element={<Customers />} />
+                <Route path="customers/:customerId" element={<CustomerDetail />} />
+                <Route path="subscriptions" element={<Subscriptions />} />
+                <Route path="subscriptions/:customerId/:subscriptionId" element={<SubscriptionDetail />} />
+                <Route path="keys" element={<ApiKeys />} />
+                <Route path="keys/:customerId/:keyId" element={<KeyDetail />} />
+                <Route path="orders" element={<OrdersAndPayments />} />
+                <Route path="orders/:orderId" element={<OrderDetail />} />
+                <Route path="orders/payments/:paymentId" element={<PaymentDetail />} />
                 <Route path="sources" element={<SourceInventory />} />
                 <Route path="sources/:sourceId" element={<SourceDetail />} />
                 <Route path="suppliers" element={<SourceInventory suppliers />} />

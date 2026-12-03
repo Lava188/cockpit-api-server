@@ -28,6 +28,12 @@ const inheritedVersion = {
 const productApi = "/admin/products/" + product.id;
 const planApi = "/admin/plans/" + plan.id;
 const planRoute = "/catalog/plans/" + plan.id;
+const newPlanId = id(8), newVersionId = id(9);
+const newPlanApi = "/admin/plans/" + newPlanId;
+let savedPlan: { id: string; code: string; name: string; duration_seconds: number } | undefined;
+let savedVersion: typeof inheritedVersion | undefined;
+let createStatus: "success" | "lost" | "committed-but-lost";
+let initialStatus: "success" | "rejected" | "committed-but-lost";
 type Call = { pathname: string; query: URLSearchParams; method: string; body: unknown };
 let calls: Call[];
 let inventory: number | "failed" | "not-applicable";
@@ -51,6 +57,10 @@ beforeEach(() => {
   published = false;
   legacy = false;
   renamedProduct = undefined;
+  savedPlan = undefined;
+  savedVersion = undefined;
+  createStatus = "success";
+  initialStatus = "success";
   discovery = { status: "NEVER_DISCOVERED", observedAt: null, successAt: null, modelCount: null, models: null };
   failRefresh = false;
   lifecycleBlocker = null;
@@ -78,6 +88,18 @@ beforeEach(() => {
       lifecycleStatus = "ACTIVE";
       return Response.json({ id: id(12), status: "SAVED" });
     }
+    if (pathname === productApi + "/plans" && method === "POST") {
+      if (createStatus !== "lost") savedPlan = { ...plan, id: newPlanId, name: body.name, code: body.code, duration_seconds: body.durationSeconds };
+      if (createStatus !== "success") throw new Error("Connection lost");
+      return Response.json(savedPlan, { status: 201 });
+    }
+    if (pathname === newPlanApi + "/versions" && method === "POST") {
+      if (initialStatus === "rejected") return Response.json({}, { status: 409 });
+      savedVersion = { ...inheritedVersion, id: newVersionId, plan_id: newPlanId, version: 1,
+        price_amount: body.priceAmount, duration_seconds: body.durationSeconds };
+      if (initialStatus === "committed-but-lost") throw new Error("Connection lost");
+      return Response.json(savedVersion, { status: 201 });
+    }
     if (pathname === planApi + "/versions" && method === "POST") {
       if (publicationStatus === 201) published = true;
       return Response.json(published ? inheritedVersion : {}, { status: publicationStatus });
@@ -99,7 +121,7 @@ beforeEach(() => {
       case sourcePath: return Response.json(source);
       case sourcePath + "/lifecycle": return Response.json({ version:"831:"+id(12),editBlocker:lifecycleBlocker,
         connectionBlocker:lifecycleBlocker,enableBlocker:lifecycleBlocker,deleteBlocker:lifecycleBlocker });
-      case sourcePath + "/profiles": return Response.json({ identity: { allowanceId: null, currentProfileId: null, reviewRequired: true }, data: [], limit: 20, offset: 0 });
+      case sourcePath + "/profiles": return Response.json({ identity: { credentialRevisionId: id(13), allowanceId: null, currentProfileId: null, reviewRequired: true }, data: [], limit: 20, offset: 0 });
       case "/admin/categories":
         return page([
           ...Array.from({ length: 100 }, (_, i) => ({ ...category, id: id(100 + i), name: "Earlier category " + i, code: "EARLIER_" + i })),
@@ -110,8 +132,14 @@ beforeEach(() => {
       case productApi: return Response.json(product);
       case productApi + "/service-tiers": return page([tier]);
       case productApi + "/service-tiers/" + tier.id: return Response.json(tier);
-      case productApi + "/plans": return page([plan]);
-      case planApi: return Response.json({ ...plan, commercial_kind: legacy ? "LEGACY_CREDIT" : plan.commercial_kind });
+      case productApi + "/plans": return page(query.has("code")
+        ? [plan, savedPlan].filter(row => row?.code === query.get("code")) : savedPlan ? [savedPlan, plan] : [plan]);
+      case newPlanApi: return Response.json({ ...savedPlan, published_version_id: savedVersion?.id ?? null, current_version_id: null });
+      case newPlanApi + "/versions": return page(savedVersion ? [savedVersion] : []);
+      case newPlanApi + "/versions/" + newVersionId: return Response.json(savedVersion);
+      case newPlanApi + "/inventory": return Response.json({ planId: newPlanId, planVersionId: null, stockQuantity: 0,
+        stockScope: "PUBLIC", evaluatedAt: time, purchaseEnabled: false, unavailableReason: "CATALOG_NOT_FOR_NEW_SALE" });
+      case planApi: return Response.json({ ...plan, published_version_id: published ? inheritedVersion.id : version.id, commercial_kind: legacy ? "LEGACY_CREDIT" : plan.commercial_kind });
       case planApi + "/versions": return page(published ? [inheritedVersion, { ...version, publication_status: "RETIRED" }] : [version]);
       case planApi + "/versions/" + inheritedVersion.id: return Response.json(inheritedVersion);
       case planApi + "/versions/" + version.id: return Response.json(version);
@@ -301,19 +329,152 @@ it("loads later category options, preserves hierarchy and sends a scoped product
   expect(calls.some(call => call.pathname === productApi + "/plans" && call.query.get("serviceTierId") === tier.id)).toBe(true);
 });
 
-it("creates a plan using exact seconds and the selected service tier", async () => {
+async function createDrawer() {
   mount(`/catalog/plans?productId=${product.id}&serviceTierId=${tier.id}`);
   fireEvent.click(await screen.findByRole("button", { name: "Create plan" }));
-  const dialog = within(await screen.findByRole("dialog"));
-  expect(dialog.queryByLabelText("Code")).toBeNull();
-  expect(dialog.queryByLabelText("Name")).toBeNull();
+  const duration = await screen.findByLabelText("Duration", { exact: true });
+  const dialog = within(duration.closest<HTMLElement>('[role="dialog"]')!);
   await choose("Duration unit", "Seconds");
   change("Duration", "86401", dialog);
+  return dialog;
+}
+
+const planPosts = () => calls.filter(call => call.method === "POST" && call.pathname === productApi + "/plans");
+const initialPosts = () => calls.filter(call => call.method === "POST" && call.pathname === newPlanApi + "/versions");
+
+it("suggests a name, preserves an edit, and publishes the exact initial XTR price", async () => {
+  const dialog = await createDrawer();
+  expect(dialog.queryByLabelText("Code")).toBeNull();
+  expect(dialog.getByLabelText("Name")).toHaveProperty("value", "Standard tier - 1 day 1 second");
+  change("Name", "Owner HTTPS acceptance", dialog);
+  change("Duration", "86402", dialog);
+  expect(dialog.getByLabelText("Name")).toHaveProperty("value", "Owner HTTPS acceptance");
+  change("Initial price (XTR)", version.price_amount, dialog);
+  fireEvent.click(dialog.getByRole("button", { name: "Create and publish plan" }));
+  const detail = within(await screen.findByRole("dialog", { name: "Plan version details" }));
+  expect(await detail.findByText(`${version.price_amount} XTR`)).toBeTruthy();
+  expect(planPosts().map(call => call.body)).toEqual([{
+    code: expect.stringMatching(/^PLAN_[0-9A-F]{32}$/), name: "Owner HTTPS acceptance", serviceTierId: tier.id, durationSeconds: 86402,
+  }]);
+  expect(initialPosts().map(call => call.body)).toEqual([{
+    serviceTierId: tier.id, durationSeconds: 86402, priceAmount: version.price_amount, currency: "XTR", initialOnly: true,
+  }]);
+});
+
+it("creates a Plan without a Version when initial publication is switched off", async () => {
+  const dialog = await createDrawer();
+  fireEvent.click(dialog.getByRole("switch", { name: "Publish initial version" }));
+  await waitFor(() => expect(dialog.queryByLabelText("Initial price (XTR)")).toBeNull());
   fireEvent.click(dialog.getByRole("button", { name: "Create plan" }));
-  await waitFor(() => expect(calls.find(call => call.method === "POST")?.body).toEqual({
-    code: expect.stringMatching(/^PLAN_[0-9A-F]{32}$/), name: "Standard tier - 1 day 1 second",
-    serviceTierId: tier.id, durationSeconds: 86401,
-  }));
+  expect(await screen.findByRole("heading", { name: "Standard tier - 1 day 1 second" })).toBeTruthy();
+  expect(planPosts()).toHaveLength(1);
+  expect(initialPosts()).toHaveLength(0);
+});
+
+it("keeps the saved Plan and retries only initial publication after a rejected write", async () => {
+  initialStatus = "rejected";
+  const dialog = await createDrawer();
+  change("Initial price (XTR)", "0", dialog);
+  fireEvent.click(dialog.getByRole("button", { name: "Create and publish plan" }));
+  expect(await dialog.findByText("Plan created. Initial publication is pending.")).toBeTruthy();
+  expect(dialog.getByRole("link", { name: "Open saved Plan" }).getAttribute("href")).toBe("/catalog/plans/" + newPlanId);
+  initialStatus = "success";
+  fireEvent.click(dialog.getByRole("button", { name: "Publish initial version" }));
+  expect(await screen.findByRole("dialog", { name: "Plan version details" })).toBeTruthy();
+  expect(planPosts()).toHaveLength(1);
+  expect(initialPosts()).toHaveLength(2);
+});
+
+it("recovers a committed creation by Code without retrying either write", async () => {
+  createStatus = "committed-but-lost";
+  const dialog = await createDrawer();
+  change("Initial price (XTR)", "0", dialog);
+  fireEvent.click(dialog.getByRole("button", { name: "Create and publish plan" }));
+  fireEvent.click(await dialog.findByRole("button", { name: "Check for created Plan" }));
+  expect(await dialog.findByText("The Plan was found. Check its version history before publishing.")).toBeTruthy();
+  expect(planPosts()).toHaveLength(1);
+  expect(initialPosts()).toHaveLength(0);
+  const body = planPosts()[0].body as { code: string };
+  expect(calls.some(call => call.query.get("code") === body.code)).toBe(true);
+});
+
+it("retries an unconfirmed creation only on request and with the original Code and terms", async () => {
+  createStatus = "lost";
+  const dialog = await createDrawer();
+  change("Initial price (XTR)", "0", dialog);
+  fireEvent.click(dialog.getByRole("button", { name: "Create and publish plan" }));
+  fireEvent.click(await dialog.findByRole("button", { name: "Check for created Plan" }));
+  const retry = await dialog.findByRole("button", { name: "Retry same creation" });
+  expect(planPosts()).toHaveLength(1);
+  createStatus = "success";
+  fireEvent.click(retry);
+  await dialog.findByText("Plan created. Initial publication is pending.");
+  expect(planPosts()).toHaveLength(2);
+  expect(planPosts()[0].body).toEqual(planPosts()[1].body);
+  expect(initialPosts()).toHaveLength(0);
+});
+
+it("finds an initial Version after an ambiguous response without publishing twice", async () => {
+  initialStatus = "committed-but-lost";
+  const dialog = await createDrawer();
+  change("Initial price (XTR)", "0", dialog);
+  fireEvent.click(dialog.getByRole("button", { name: "Create and publish plan" }));
+  expect(await dialog.findByText("Plan created. Publication could not be confirmed.")).toBeTruthy();
+  expect(dialog.queryByRole("button", { name: "Publish initial version" })).toBeNull();
+  fireEvent.click(dialog.getByRole("button", { name: "Check version history" }));
+  expect(await screen.findByRole("dialog", { name: "Plan version details" })).toBeTruthy();
+  expect(planPosts()).toHaveLength(1);
+  expect(initialPosts()).toHaveLength(1);
+});
+
+it.each([
+  ["/catalog/categories/" + category.id, [["Category ID", category.id]]],
+  ["/catalog/products/" + product.id, [["Product ID", product.id], ["Category ID", category.id]]],
+  [`/catalog/tiers?productId=${product.id}&tierId=${tier.id}`, [["Service Tier ID", tier.id], ["Product ID", product.id]]],
+  [planRoute, [["Plan ID", plan.id], ["Product ID", product.id], ["Service Tier ID", tier.id], ["Published Plan Version ID", version.id]]],
+  ["/sources/" + id(12), [["Source ID", id(12)], ["Current Credential Revision ID", id(13)]]],
+])("copies authoritative identifiers for %s", async (path, identifiers) => {
+  const copy = vi.fn(async (_value: string) => {});
+  const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: copy } });
+  try {
+    mount(path);
+    for (const [name, value] of identifiers) {
+      const button = await screen.findByRole("button", { name: `Copy ${name}` });
+      const row = (await screen.findByText(name, { selector: ".ant-descriptions-item-label, .ant-descriptions-item-label > span" })).closest("tr")!;
+      expect(within(row).getByText(value, { selector: "code" })).toBeTruthy();
+      expect(row.contains(button)).toBe(true);
+      fireEvent.click(button);
+      await waitFor(() => expect(copy).toHaveBeenLastCalledWith(value));
+    }
+    expect(screen.queryByText("Technical details", { selector: "summary" })).toBeNull();
+    if (path.startsWith("/sources/")) expect(calls.filter(call => call.pathname.endsWith("/profiles"))).toHaveLength(1);
+  } finally {
+    if (previous) Object.defineProperty(navigator, "clipboard", previous);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
+it("loads Source credential revision only when entering Overview from Models", async () => {
+  mount(`/sources/${id(12)}?tab=models`);
+  expect(await screen.findByRole("button", { name: "Fetch Models" })).toBeTruthy();
+  expect(calls.some(call => call.pathname.endsWith("/profiles"))).toBe(false);
+  fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+  expect(await screen.findByRole("button", { name: "Copy Current Credential Revision ID" })).toBeTruthy();
+  expect(calls.filter(call => call.pathname.endsWith("/profiles"))).toHaveLength(1);
+});
+
+it("distinguishes the exact historical Plan Version ID from its parent and published version", async () => {
+  published = true;
+  mount(planRoute + "?versionId=" + version.id);
+  const detail = within(await screen.findByRole("dialog", { name: "Plan version details" }));
+  expect(await detail.findByRole("button", { name: "Copy Plan Version ID" })).toBeTruthy();
+  expect(detail.getAllByText(version.id, { selector: "code" })).toHaveLength(1);
+  expect(detail.getAllByText(plan.id, { selector: "code" })).toHaveLength(1);
+  expect(detail.queryByText(inheritedVersion.id, { selector: "code" })).toBeNull();
+  const first = detail.getByText("Plan Version ID", { selector: ".ant-descriptions-item-label > span" });
+  expect(Array.from(first.closest("table")!.querySelectorAll(".ant-descriptions-item-label"), node => node.textContent).slice(0, 6))
+    .toEqual(["Plan Version ID", "Parent Plan ID", "Version", "Status", "Price", "Duration"]);
 });
 
 it("shows historical model rights in a read-only version detail", async () => {

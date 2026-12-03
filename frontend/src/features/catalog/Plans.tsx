@@ -1,4 +1,5 @@
-import { Alert, Button, Form, Input, Select, Space } from "antd";
+import { identifierItem } from "../../components/IdentifierValue";
+import { Button, Select, Space } from "antd";
 import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import type { Plan, Product, ServiceTier } from "../../api/contracts";
@@ -8,8 +9,9 @@ import {
   AvailabilityNote, CatalogEditor, CatalogTable, CodeField, EditorData, NamedDetails, NameField, option,
   planStatuses, ProductScope, QueryContent, StatusField,
 } from "./shared";
-import { durationLabel, durationSeconds, maxDuration, units, type DurationUnit } from "./terms";
+import { durationLabel } from "./terms";
 import { Inventory, PlanVersions } from "./Versions";
+import { CreatePlan } from "./CreatePlan";
 
 export function Plans() {
   const [params, setParams] = useSearchParams();
@@ -68,48 +70,6 @@ export function PlanList({ productId, serviceTierId, setServiceTierId }: {
   </>;
 }
 
-interface CreateFields {
-  serviceTierId?: string;
-  unit: DurationUnit;
-  duration: string;
-}
-
-function CreatePlan({ productId, tiers, tier, close }: { productId: string; tiers: ServiceTier[]; tier?: string; close: () => void }) {
-  const [code] = useState(() => "PLAN_" + crypto.randomUUID().replaceAll("-", "").toUpperCase());
-  return <CatalogEditor<CreateFields> title="Create plan" submitLabel="Create plan" ready={tiers.length > 0}
-    initial={{ serviceTierId: tiers.some(row => row.id === tier) ? tier : undefined, unit: "days", duration: "" }}
-    close={close} request={values => {
-      const seconds = durationSeconds(values.duration, values.unit);
-      const serviceTier = tiers.find(row => row.id === values.serviceTierId);
-      if (!seconds || !serviceTier) throw new Error("Plan terms are unavailable.");
-      const label = durationLabel(seconds);
-      const name = serviceTier.name.slice(0, 200 - label.length - 3).trimEnd() + " - " + label;
-      return {
-        resource: "plans", parent: productId,
-        values: { code, name, serviceTierId: serviceTier.id, durationSeconds: seconds },
-      };
-    }}>
-    {!tiers.length && <Alert type="info" showIcon title="An active service tier is required." />}
-    <Form.Item name="serviceTierId" label="Service tier" rules={[{ required: true }]}>
-      <Select showSearch optionFilterProp="label" options={tiers.map(option)} />
-    </Form.Item>
-    <Form.Item name="unit" label="Duration unit" rules={[{ required: true }]}>
-      <Select options={Object.keys(units).map(value => ({ value, label: value[0].toUpperCase() + value.slice(1) }))} />
-    </Form.Item>
-    <Form.Item name="duration" label="Duration" dependencies={["unit"]}
-      extra="Use whole units. Choose seconds for an exact mixed duration."
-      rules={[{ required: true }, ({ getFieldValue }) => ({
-        validator: async (_, value: string) => {
-          if (!value) return;
-          if (durationSeconds(value, getFieldValue("unit")) === null)
-            throw new Error(`Enter a whole number between 1 and ${maxDuration / units[getFieldValue("unit") as DurationUnit]} in the selected unit.`);
-        },
-      })]}>
-      <Input inputMode="numeric" maxLength={9} />
-    </Form.Item>
-  </CatalogEditor>;
-}
-
 export function PlanDetail() {
   const { planId } = useParams();
   const query = useCatalogRecord<Plan>("plans", planId);
@@ -127,11 +87,16 @@ function PlanWorkspace({ plan }: { plan: Plan }) {
         <Link to={`/catalog/plans?productId=${plan.product_id}`}>Plans for this product</Link>
         {!legacy && <Button onClick={() => setEditing(true)}>Edit plan</Button>}
       </Space>} />
-    <NamedDetails record={plan} extra={[
+    <NamedDetails record={plan} primaryIdLabel="Plan ID" extra={[
       { key: "product", label: "Product", children: <Link to={`/catalog/products/${plan.product_id}?tab=plans`}>{product.data?.name ?? "View product"}</Link> },
+      identifierItem("Product ID", plan.product_id),
       { key: "tier", label: "Service tier", children: plan.service_tier_id
         ? <Link to={`/catalog/tiers?productId=${plan.product_id}&tierId=${plan.service_tier_id}`}>{tier.data?.name ?? "View service tier"}</Link> : "—" },
+        identifierItem("Service Tier ID", plan.service_tier_id),
       { key: "duration", label: "Duration", children: durationLabel(plan.duration_seconds) },
+      { key: "published", label: "Published version", children: plan.published_version_id
+        ? <Link to={`/catalog/plans/${plan.id}?versionId=${plan.published_version_id}`}>View published version</Link> : "None" },
+      identifierItem("Published Plan Version ID", plan.published_version_id, "No currently published version"),
       { key: "current", label: "Current catalog-eligible version", children: plan.current_version_id
         ? <Link to={`/catalog/plans/${plan.id}?versionId=${plan.current_version_id}`}>View version</Link> : "None" },
     ]} />

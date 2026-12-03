@@ -16,9 +16,9 @@ const profile = 'shop-tns-workspace';
 const cliVersion = 'codex-cli 0.169.0';
 const ensure = (value, code) => { if (!value) throw new Error(code); };
 
-function configText(baseUrl, workdir) {
+function configText(baseUrl, workdir, model=acceptedModel) {
   return [
-    'model = "gpt-6.2-sol"', 'model_provider = "shop-tns"', 'approval_policy = "never"',
+    'model = ' + JSON.stringify(model), 'model_provider = "shop-tns"', 'approval_policy = "never"',
     'web_search = "disabled"', 'default_permissions = "' + profile + '"',
     'project_doc_max_bytes = 0', 'allow_login_shell = false',
     '[windows]', 'sandbox = "mxc"',

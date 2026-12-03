@@ -221,7 +221,7 @@ test('real NestJS startup enforces Gateway ACLs with or without the Admin pool',
         const restricted=new Pool({connectionString:adminUrl.href});
         try {
           const { validateAdminPrivileges }=await import('../dist/admin/privileges.js');
-          await assert.rejects(validateAdminPrivileges(restricted),{message:'Application privilege validation requires migrations 011 through 031'});
+          await assert.rejects(validateAdminPrivileges(restricted),{message:'Application privilege validation requires migrations 011 through 034'});
         } finally { await restricted.end(); }
         await db.pool.query("UPDATE schema_migrations SET version=$1,checksum='fixture-stale' WHERE version='fixture-016-withheld'",[version]);
         await denied(adminEnv);

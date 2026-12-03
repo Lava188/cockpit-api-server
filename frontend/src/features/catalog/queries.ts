@@ -63,6 +63,7 @@ export function useCatalogMutation<T extends BaseRecord = BaseRecord>() {
   const client = useQueryClient();
   const revision = api.sessionRevision();
   return useMutation({
+    retry: false,
     mutationFn: async (request: {
       resource: CatalogResource;
       id?: string;

@@ -11,6 +11,9 @@ function createMockServer({intervalMs = 250} = {}) {
     };
     try {
       if (req.method === 'GET' && req.url === '/health') return json(200, {status: 'ok', provider: 'synthetic-mock'});
+      if (req.method === 'GET' && req.url === '/v1/models') {
+        return json(200, {object: 'list', data: [{object: 'model', id: 'staging-mock'}]});
+      }
       if (req.method !== 'POST' || req.url !== '/v1/responses') return json(404, {error: 'Not found'});
       const chunks = []; let size = 0;
       for await (const chunk of req) {

@@ -30,6 +30,9 @@ const planned = (key: string, label: string) => ({
     </span>
   ),
 });
+const commerceLabels: Record<string, string> = {
+  orders: "Orders & Payments", customers: "Customers", subscriptions: "Subscriptions", keys: "API Keys",
+};
 export function Shell() {
   const [collapsed, setCollapsed] = useState(false);
   const location = useLocation(),
@@ -43,6 +46,7 @@ export function Shell() {
   const [, section, module, record] = location.pathname.split("/");
   const catalog = section === "catalog" && catalogLabels[module];
   const supply = section === "sources" ? "Source Inventory" : section === "suppliers" ? "Suppliers" : undefined;
+  const commerce = commerceLabels[section];
   return (
     <Layout className="app-layout">
       <a className="skip-link" href="#main">
@@ -67,10 +71,10 @@ export function Shell() {
           mode="inline"
           triggerSubMenuAction="click"
           inlineCollapsed={collapsed}
-          selectedKeys={[catalog ? module : supply ? section : "overview"]}
+          selectedKeys={[catalog ? module : supply || commerce ? section : "overview"]}
           defaultOpenKeys={["catalog"]}
           onClick={({ key }) =>
-            navigate(key === "overview" ? "/" : ["sources", "suppliers"].includes(key) ? `/${key}` : `/catalog/${key}`)
+            navigate(key === "overview" ? "/" : (["sources", "suppliers"].includes(key) || Object.hasOwn(commerceLabels, key)) ? `/${key}` : `/catalog/${key}`)
           }
           items={[
             {
@@ -104,7 +108,7 @@ export function Shell() {
                   ],
                 },
                 {
-                  ...planned("orders", "Orders & Payments"),
+                  key: "orders", label: "Orders & Payments",
                   icon: <ShoppingOutlined aria-hidden="true" />,
                 },
               ],
@@ -114,11 +118,11 @@ export function Shell() {
               label: "Customers",
               children: [
                 {
-                  ...planned("customers", "Customers"),
+                  key: "customers", label: "Customers",
                   icon: <TeamOutlined aria-hidden="true" />,
                 },
-                planned("subscriptions", "Subscriptions"),
-                planned("keys", "API Keys"),
+                { key: "subscriptions", label: "Subscriptions" },
+                { key: "keys", label: "API Keys" },
               ],
             },
             {
@@ -191,7 +195,10 @@ export function Shell() {
                       },
                     ].filter((i) => i.title)
                   : supply ? [{ title: "Supply" }, { title: supply }, ...(module ? [{ title: "Detail" }] : [])]
-                    : [{ title: "Workspace" }, { title: "Overview" }]
+                    : commerce ? [
+                      ...(section === "customers" ? [] : [{ title: section === "orders" ? "Commerce" : "Customers" }]),
+                      { title: commerce }, ...(module ? [{ title: "Detail" }] : []),
+                    ] : [{ title: "Workspace" }, { title: "Overview" }]
               }
             />
           </div>

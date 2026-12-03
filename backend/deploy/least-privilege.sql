@@ -1,4 +1,4 @@
--- Apply as the database owner after migration 031, with old applications and workers stopped.
+-- Apply as the database owner after migration 034, with old applications and workers stopped.
 BEGIN;
 
 DO $migration$ BEGIN
@@ -61,6 +61,15 @@ DO $migration$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='031_source_lifecycle.sql'
       AND checksum='cb627de68f1f644624784de85f8baa649d02076fe530bb6b242cfe84dbc2e9ba')
     THEN RAISE EXCEPTION 'Matching Source lifecycle migration 031 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='032_commerce_dashboard_reads.sql'
+    AND checksum='c84fea95ad66017847b835d87b952b0a5ac7fb518a1e62225f3792d2e7f95f7d')
+    THEN RAISE EXCEPTION 'Matching commerce dashboard migration 032 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='033_inherited_https_acceptance.sql'
+    AND checksum='9e326ca51809c3e9305f81b3dc623be4543e45c69707eaac4eb65457955e98ec')
+    THEN RAISE EXCEPTION 'Matching inherited HTTPS migration 033 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='034_source_allocation_read.sql'
+      AND checksum='06137d46ac0c82d128be5bb3d228c91007ce31e5c8f49b85aab773a952bac590')
+    THEN RAISE EXCEPTION 'Matching Source allocation read migration 034 required'; END IF;
 END $migration$;
 
 DO $$
@@ -484,4 +493,10 @@ BEGIN
         OR NOT EXISTS (SELECT 1 FROM unnest(p.proconfig) s WHERE replace(s,' ','')='search_path=pg_catalog,pg_temp'))
   THEN RAISE EXCEPTION 'Unexpected application privileges remain; review grantors and ACLs'; END IF;
 END $$;
+REVOKE ALL ON FUNCTION public.commerce_dashboard_orders(uuid,integer,integer,boolean,uuid),
+  public.commerce_dashboard_fulfillment(text,uuid,integer,integer,uuid,uuid),
+  public.commerce_subscription_allocation(uuid,uuid),public.commerce_is_package_key(uuid,uuid) FROM PUBLIC, gateway_runtime;
+
+REVOKE ALL ON FUNCTION public.commerce_source_allocations(uuid,integer,integer) FROM PUBLIC, gateway_runtime;
+
 COMMIT;

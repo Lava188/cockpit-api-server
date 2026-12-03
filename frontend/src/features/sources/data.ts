@@ -12,6 +12,7 @@ export interface SourceRow {
   status: string;
   expires_at: string | null;
   allocation_state: string;
+  customer_id?: string | null;
   customer_name: string | null;
   importValidation?: { testedModel: string; validatedAt: string } | null;
   inventory: {
@@ -43,9 +44,13 @@ export function label(value: string) {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-export function useSourceRead<T>(path: string, enabled = true) {
-  return useQuery({ queryKey: [sourceKey, api.sessionRevision(), path], enabled,
+export function useSourceRead<T>(path: string, enabled = true, staleTime?: number) {
+  return useQuery({ queryKey: [sourceKey, api.sessionRevision(), path], enabled, staleTime,
     queryFn: ({ signal }) => api.request<T>(path, { signal }) });
+}
+
+export function useSourceProfiles<T>(path: string, page = 1, enabled = true) {
+  return useSourceRead<T>(`${path}/profiles?limit=20&offset=${(page - 1) * 20}`, enabled, 30_000);
 }
 
 export function useSourceRefresh() {

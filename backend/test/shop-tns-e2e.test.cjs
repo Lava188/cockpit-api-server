@@ -147,7 +147,19 @@ test('Task G isolated Shop TNS end-to-end acceptance',async t=>{
     assert.deepEqual(await fingerprint(),stable);
     const usage=(await customerUsage(pack.key)).data;
     assert.ok(ids.every(id=>usage.some(r=>r.id===id&&r.total_tokens==='1550'&&r.charged_units===null)));
-    assert.equal((await admin('GET','/payments/'+pack.payment.paymentId)).orderId,reserved.orderId);
+    const payment=await admin('GET','/payments/'+pack.payment.paymentId);
+    const other=await createCustomer('Separate synthetic customer');
+    const scope='?customerId='+who;
+    assert.equal(payment.orderId,reserved.orderId);
+    assert.equal(payment.syntheticOnly,true);
+    assert.equal(payment.fulfillment,'FULFILLED');
+    assert.equal((await order(reserved.orderId)).syntheticOnly,true);
+    assert.deepEqual((await admin('GET','/payments'+scope+'&orderId='+reserved.orderId)).data,[payment]);
+    assert.deepEqual((await admin('GET','/payments?customerId='+other+'&orderId='+reserved.orderId)).data,[]);
+    const allocations=(await admin('GET','/allocations'+scope)).data;
+    assert.equal(allocations[0].sourceId,s.id);
+    assert.equal(allocations[0].keyId,pack.fulfillment.keyId);
+    assert.equal(keys[0].package_key,true);
     assert.equal((await admin('GET','/orders/'+reserved.orderId+'/allocation')).allocationId,pack.fulfillment.allocationId);
     assert.equal((await adminExecution(ids[0])).source_id,s.id);
     assert.ok((await admin('GET','/customers/'+who+'/usage')).data.some(r=>r.id===ids[0]));
@@ -345,6 +357,9 @@ test('Task G isolated Shop TNS end-to-end acceptance',async t=>{
     assert.equal(late.payment.exception,'CLAIM_RELEASED');
     assert.equal(late.fulfillment,null);
     assert.equal((await admin('GET','/payments/'+late.payment.paymentId)).reason,'CLAIM_RELEASED');
+    const scope='?customerId='+delayed.customerId+'&orderId='+delayed.orderId;
+    const obligations=(await admin('GET','/fulfillment/obligations'+scope)).data;
+    assert.ok(obligations.some(row=>row.paymentId===late.payment.paymentId && row.fulfillment==='REVIEW' && row.syntheticOnly));
     assert.deepEqual(await admin('GET','/orders/'+fresh.order.orderId+'/allocation'),allocation);
     await report('G06',{fulfillments:1,anchored:true,additional:'ADDITIONAL_PAYMENT'},
       {fulfillments:rows,anchored,additional:extra.payment.exception},

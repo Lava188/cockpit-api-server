@@ -1,6 +1,6 @@
 # Admin API contract · Task 1.5.7
 
-The original contract covers the ordinary NestJS application at Git `d911003feef1d35d65a60688adef390a053d459f` (migrations 001–024). The Product Catalog section includes the Task 2.2 read extensions against migrations 001–027. Routes come from the controllers registered in [AdminModule](../backend/src/admin/admin.module.ts).
+The original contract covers the ordinary NestJS application at Git `d911003feef1d35d65a60688adef390a053d459f` (migrations 001–024). The Product Catalog section includes the Task 2.2 read extensions against migrations 001–027. The Customers, API Keys, Subscriptions and commerce sections include the Task 2.4 reads against migration 032 and the existing Task 1.7 operational routes. Routes come from the controllers registered in [AdminModule](../backend/src/admin/admin.module.ts).
 
 ## Shared HTTP contract
 
@@ -27,27 +27,30 @@ For the first frontend implementation, hold the bearer in memory and require log
 Shapes below use field names as sent on the wire.
 
 - **Customer** `id, name:string, active:boolean, created_at, updated_at`.
-- **Key policy** `policy_type:'UNIVERSAL'|'RESTRICTED', preferred_entitlement_id:UUID|null, auto_switch:boolean, live_gateway_policy_enforced:false`.
-- **Key row** policy plus `id, client_id, label:string|null, active:boolean, expires_at:timestamp|null, revoked_at:timestamp|null, created_at`.
+- **Key policy** `policy_type:'UNIVERSAL'|'RESTRICTED', preferred_entitlement_id:UUID|null, auto_switch:boolean, live_gateway_policy_enforced:boolean`.
+- **Key row** policy plus `id, client_id, label:string|null, active:boolean, expires_at:timestamp|null, revoked_at:timestamp|null, created_at, customer_name:string, customer_active:boolean, package_key:boolean, lifecycle_condition, gateway_mode`. Lifecycle is ACTIVE, EXPIRED, DISABLED or REVOKED. Package membership reflects a committed delivery generation. Gateway mode is off, internal or commercial.
 - **Assignment history** `id, client_id, source_id, priority:number, created_at, created_by:string, ended_at:timestamp|null, ended_by:string|null, source_name:string, supported_models:string[], source_status:string`.
 
 | Method and path | Request | Success, errors and UI |
 | --- | --- | --- |
-| GET `/customers` | Page, optional `search` (name ILIKE substring), `active` | Page of Customers, 400 invalid. |
+| GET `/customers` | Page, optional `search` (name ILIKE substring), `active`, `includeTotal=true` | Page of Customers, 400 invalid. Opt-in `total:number` counts all matches in the same snapshot as the page. |
 | POST `/customers` | `name` nonblank ≤200 | Customer, 400 invalid. |
 | GET `/customers/:customerId` | None | Customer, 400/404. |
 | PATCH `/customers/:customerId` | Nonempty subset of `name`, `active:boolean` | Customer, 400/404. Disabling blocks customer key auth. Repeated writes can update timestamps and audit. |
-| GET `/customers/:customerId/api-keys` | Page | Page of Key rows, 400/404. |
+| GET `/api-keys` | Page, optional `customerId`, `status`, `keyId` | Page of Key rows, 400. |
+| GET `/customers/:customerId/api-keys` | Page, optional `status`, `keyId` | Page of Key rows scoped to this Customer, 400/404. |
 | POST `/customers/:customerId/api-keys` | `label?:string` ≤200, `expiresAt?:timestamp` in future | Policy plus `{id,customerId,apiKey:string,label:string\|null,expiresAt:timestamp\|null}`. Issues an additional Universal key with auto-switch true. 400/404/409 (disabled customer). Show plaintext only in immediate response, with explicit copy and discard on dismissal. Each success generates a new key. No retry on timeout and no reveal after refresh. |
 | POST `/customers/:customerId/api-keys/:apiKeyId/revoke` | Empty object or omitted | `{ok:true}`, 400/404. Original revocation timestamp preserved on repeat. Audit can repeat. |
-| PATCH `/customers/:customerId/api-keys/:apiKeyId/policy` | `policyType` UNIVERSAL/RESTRICTED, `autoSwitch:boolean`, `preferredEntitlementId?:UUID\|null`. Restricted requires a preferred Entitlement and `autoSwitch:false`. Any locked key requires a preferred Entitlement. | `{id,client_id}` plus Key policy. 400/404/409 (preferred Entitlement outside Customer scope or DB invariant such as a default package key). Saved configuration has live enforcement false. |
+| PATCH `/customers/:customerId/api-keys/:apiKeyId/policy` | `policyType` UNIVERSAL/RESTRICTED, `autoSwitch:boolean`, `preferredEntitlementId?:UUID\|null`. Restricted requires a preferred Entitlement and `autoSwitch:false`. Any locked key requires a preferred Entitlement. | `{id,client_id}` plus Key policy. 400/404/409 (preferred Entitlement outside Customer scope or DB invariant such as a default package key). Live enforcement is false in off mode. In internal mode, eligible restricted keys can use their internal allocation. Commercial mode evaluates the policy for eligible commercial allocations. |
 | GET `/customers/:customerId/sources` | Page | Assignment history, 400/404. Read-only. |
 | POST `/customers/:customerId/sources` | — | Maintenance 503. Legacy assign. |
 | POST `/customers/:customerId/sources/import-and-assign` | — | Maintenance 503. Legacy combined mutation. |
 | POST `/customers/:customerId/sources/:assignmentId/replace` | — | Maintenance 503. Legacy replacement. |
 | POST `/customers/:customerId/sources/:assignmentId/end` | — | Maintenance 503. Legacy end. |
 
-Use separate actions for additional Universal key issuance and revocation. Package key delivery and reissue exist only in isolated fulfillment fixtures, with transient plaintext after commit and generation tracking. There is no ordinary HTTP reissue, delivery acknowledgement or plaintext recovery route.
+The Dashboard issues additional Universal keys. The existing Owner API also accepts `entitlementId` without `expiresAt` to issue an independent restricted key for an eligible allocation, which inherits the package expiry. Protected package delivery is tied to a fulfilled allocation and generation. The Owner-only reissue route accepts `expectedGeneration` and `operationId`, revokes the prior generation atomically, and returns plaintext on successful new issuance. Replays return metadata. These operations remain subject to the existing environment and allocation checks. There is no plaintext recovery route. The dashboard exposes neither package reissue nor additional restricted issuance.
+
+Customer action conflicts can include sanitized codes `customer_disabled`, `entitlement_outside_customer` or `package_key_scope`. Key rows and other reads omit hashes and plaintext.
 
 ## Product Catalog
 
@@ -86,12 +89,12 @@ Text inputs are nonblank ≤200 unless noted. `code` is uppercase, up to 64 char
 | PATCH `/sources/:sourceId/model-mappings/:modelId` | — | Maintenance 503. |
 | GET `/products/:productId/models/:modelId/tariffs` | Page | Historical Tariff page, `version DESC`, 400/404. |
 | POST `/products/:productId/models/:modelId/tariffs` | — | Maintenance 503. |
-| GET `/products/:productId/plans` | Page, `serviceTierId?`, `status?`, `commercialKind?`, `includeTotal=true` optional | Plan page, 400/404. Opt-in rows add `published_version_id`, `published_version` and `published_currency` (nullable). These describe the published version independently of `current_version_id` or stock. |
+| GET `/products/:productId/plans` | Page, exact `code?`, `serviceTierId?`, `status?`, `commercialKind?`, `includeTotal=true` optional | Plan page, 400/404. Opt-in rows add `published_version_id`, `published_version` and `published_currency` (nullable). These describe the published version independently of `current_version_id` or stock. |
 | POST `/products/:productId/plans` | `serviceTierId,durationSeconds,code,name`. Duration integer 1–315360000. | Plan without `current_version_id`, 400/404/409. |
-| GET `/plans/:planId` | None | Plan, 400/404. |
+| GET `/plans/:planId` | None | Plan, 400/404. Adds the nullable published version fields independently of catalog eligibility. |
 | PATCH `/plans/:planId` | `name?,status?` (ACTIVE/RETIRED) | Plan without `current_version_id`, 400/404/409. |
 | GET `/plans/:planId/versions` | Page, `includeTotal=true` optional | Version page, `version DESC`, excludes drafts, 400/404. |
-| POST `/plans/:planId/versions` | `serviceTierId,durationSeconds,priceAmount,currency:'XTR',modelAccessPolicy?,modelRights?`. Price is a nonnegative decimal string in bigint range. Tier and duration match the Plan. | Published Version, 400/404/409. Omitting policy and rights inherits Source access. Publishing atomically retires the prior version. Purchased terms remain tied to their version. |
+| POST `/plans/:planId/versions` | `serviceTierId,durationSeconds,priceAmount,currency:'XTR',modelAccessPolicy?,modelRights?,initialOnly?:boolean`. Price is a nonnegative decimal string in bigint range. Tier and duration match the Plan. | Published Version, 400/404/409. Omitting policy and rights inherits Source access. Publishing atomically retires the prior version. Purchased terms remain tied to their version. With `initialOnly:true`, a Plan with version history returns 409 under the publication lock. |
 | GET `/plans/:planId/versions/:versionId` | None | Version, 400/404 including drafts. |
 | POST `/plans/:planId/versions/:versionId/retire` | Empty object or omitted | Version, 400/404/409. Repeating retirement returns the retired version without another transition or audit. |
 
@@ -159,16 +162,18 @@ Health writes are audit-backed owner decisions. Keep provider verification, cata
 ## Subscriptions, stock, orders and payments
 
 - **Entitlement** `id,client_id,plan_version_id,commercial_kind,status,starts_at:timestamp|null,expires_at:timestamp|null,activated_at:timestamp|null,revoked_at:timestamp|null,credit_applicable:boolean,source_allocation_status:'ALLOCATED'|'NOT_IMPLEMENTED'|null,balance_units:decimal|null,reserved_units:decimal|null,available_units:decimal|null,duration_seconds:number,service_tier_id:UUID|null,model_access_policy:'INHERIT_SOURCE'|'EXPLICIT_MODEL_RIGHTS',currency:string,grant_reference:string,created_at,lifecycle_condition:string,credit_availability:string|null`. Status PENDING_ACTIVATION/ACTIVE/REVOKED. Lifecycle can also show EXPIRED or legacy EXHAUSTED. Detail adds `product_id,plan_id,version:number,credit_units:decimal|null,tier_snapshot:object|null,price_amount:decimal,model_rights:[{productModelId,publicModelId:string,tariffId:UUID|null,hasSourceCoverage:boolean|null}]`.
+- **Task 2.4 Entitlement projection** adds `customer_name,customer_active,product_name,plan_name,tier_name` and nullable `allocation`. Both list and detail expose `product_id,plan_id,version,price_amount` from the purchased version. `tier_name` comes from the immutable tier snapshot. `allocation` is the authoritative fulfillment relationship and includes `FulfillmentSummary` plus `sourceId,sourceName,sourceStatus,sourceExpiresAt,assignmentId,assignmentEndedAt,allowanceId,claimState,syntheticOnly,internalGrant`. Some historical internal records have a null canonical allowance. The historical `source_allocation_status` field remains for earlier callers.
 - **Ledger row** `id,entitlement_id,event_type:string,delta_units:decimal,balance_after_units:decimal,operation_reference:string,actor_type:string,actor_id:UUID|null,reason:string,created_at,entry_no:decimal`.
 - **Stock** `planId,planVersionId:UUID|null,stockQuantity:number,stockScope:'PUBLIC',evaluatedAt,checkoutPolicyRevision:number,holdSeconds:number,purchaseEnabled:false,unavailableReason:'COMMERCE_MAINTENANCE'|'CATALOG_NOT_FOR_NEW_SALE'`. Point-in-time count excludes synthetic allowance. Overlapping Plan stock is not additive. Use `purchaseEnabled` for sale UI.
-- **Order** `orderId,customerId,planId,planVersionId,productId,tierId,priceAmount:decimal,currency:string,durationSeconds:number,checkoutPolicyRevision:number,holdSeconds:number,safetyMarginSeconds:number,createdAt,paymentDeadline,sourceId,allowanceId,profileId,claimGeneration,status,claimState,paymentExposure,paymentClosedAt:timestamp|null,paymentFactCount:number,outstandingPaymentCount:number,fulfillment:FulfillmentSummary|null,reason:string|null,syntheticOnly:true,reviewRequired:boolean`. Status PENDING_PAYMENT/PAYMENT_RECONCILIATION/PAID_PENDING_FULFILLMENT/FULFILLED/EXPIRED/CANCELLED. Claim RESERVED/QUARANTINED/ALLOCATED/RELEASED. Exposure NEVER/POSSIBLE/SYNTHETIC_UNPAID.
-- **Payment/obligation** `paymentId,orderId,customerId,automaticFulfillment:boolean,exception:string|null,syntheticOnly:true,provider:string,merchantRealm:string,amount:decimal,currency:string,succeededAt,receivedAt,verifiedAt,fulfillment:'FULFILLED'|'REVIEW'|'OUTSTANDING',reason:string|null,nextRetryAt:timestamp|null`. Automatic fulfillment field describes the recorded eligibility, while `fulfillment` describes current disposition.
+- **Order** `orderId,customerId,planId,planVersionId,productId,tierId,priceAmount:decimal,currency:string,durationSeconds:number,checkoutPolicyRevision:number,holdSeconds:number,safetyMarginSeconds:number,createdAt,paymentDeadline,sourceId,allowanceId,profileId,claimGeneration,status,claimState,paymentExposure,paymentClosedAt:timestamp|null,paymentFactCount:number,outstandingPaymentCount:number,fulfillment:FulfillmentSummary|null,reason:string|null,syntheticOnly:boolean,internalGrant:boolean,reviewRequired:boolean,customerName,planName,version:number`. Status PENDING_PAYMENT/PAYMENT_RECONCILIATION/PAID_PENDING_FULFILLMENT/FULFILLED/EXPIRED/CANCELLED. Claim RESERVED/QUARANTINED/ALLOCATED/RELEASED. Exposure NEVER/POSSIBLE/SYNTHETIC_UNPAID.
+- **Payment/obligation** `paymentId,orderId,customerId,automaticFulfillment:boolean,exception:string|null,syntheticOnly:boolean,customerName,provider:string,merchantRealm:string,amount:decimal,currency:string,succeededAt,receivedAt,verifiedAt,verificationMethod,verifyingAdminId:UUID|null,fulfillment:'FULFILLED'|'REVIEW'|'OUTSTANDING',reason:string|null,nextRetryAt:timestamp|null`. Automatic fulfillment field describes the recorded eligibility, while `fulfillment` describes current disposition.
 - **FulfillmentSummary** `outcome:'FULFILLED',created:false,orderId,customerId,paymentId,allocationId,entitlementId,fulfilledAt,keyId,generation:number,delivery:'ACKNOWLEDGED'|'UNCERTAIN'|'REQUIRED'`. Shows the latest delivery generation, without plaintext.
-- **Allocation** FulfillmentSummary plus `sourceId,allowanceId,claimGeneration,planVersionId,assignmentId,syntheticOnly:true`.
+- **Allocation** FulfillmentSummary plus `sourceId,allowanceId,claimGeneration,planVersionId,assignmentId,syntheticOnly:boolean,internalGrant:boolean,customerName,sourceName`.
 
 | Method and path | Request | Success, errors and UI |
 | --- | --- | --- |
-| GET `/customers/:customerId/entitlements` | Page | Entitlement summary page, 400/404. |
+| GET `/entitlements` | Page and optional `customerId,productId,tierId,lifecycle,validAt` | Entitlement summary page, 400. |
+| GET `/customers/:customerId/entitlements` | Page and optional `productId,tierId,lifecycle,validAt` | Entitlement summary page scoped by path, 400/404. |
 | GET `/customers/:customerId/entitlements/:entitlementId` | None | Entitlement detail, 400/404. |
 | POST `/customers/:customerId/entitlements` | — | Maintenance 503. Legacy manual grant. |
 | POST `/customers/:customerId/entitlements/:entitlementId/activate` | — | Maintenance 503. Standalone activation. |
@@ -176,16 +181,23 @@ Health writes are audit-backed owner decisions. Keep provider verification, cata
 | GET `/customers/:customerId/entitlements/:entitlementId/ledger` | Page | Ledger page, `entry_no DESC`, 400/404. Legacy history only. |
 | POST `/customers/:customerId/entitlements/:entitlementId/adjustments` | — | Maintenance 503. Credit adjustment. |
 | GET `/plans/:planId/inventory` | Empty query | Stock, 400/404/409. Read-only. |
-| GET `/orders` | Page | Order page, 400/409. Read-only. |
+| GET `/orders` | Page and optional `customerId` | Order page, 400/409. Read-only. |
 | GET `/orders/:orderId` | Empty query | Order, 400/404/409. Read-only. |
-| GET `/inventory/reservations` | Page | Order page restricted to RESERVED and QUARANTINED claims, 400/409. Read-only. |
-| GET `/payments` | Page | Payment page, `verifiedAt DESC,paymentId DESC`, 400/409. Read-only. |
+| GET `/inventory/reservations` | Page and optional `customerId` | Order page restricted to RESERVED and QUARANTINED claims, 400/409. Read-only. |
+| GET `/payments` | Page and optional `customerId,orderId` | Payment page, `verifiedAt DESC,paymentId DESC`, 400/409. Read-only. |
 | GET `/payments/:paymentId` | Empty query | Payment, 400/404/409. Read-only. |
-| GET `/fulfillment/obligations` | Page | Payment page limited to unfulfilled facts, same payment sort, 400/409. Read-only. |
-| GET `/allocations` | Page | Allocation page, `fulfilledAt DESC,allocationId DESC`, 400/409. Read-only. |
+| GET `/fulfillment/obligations` | Page and optional `customerId,orderId` | Payment page limited to unfulfilled facts, same payment sort, 400/409. Read-only. |
+| GET `/allocations` | Page and optional `customerId,orderId` | Allocation page, `fulfilledAt DESC,allocationId DESC`, 400/409. Read-only. |
+| GET `/sources/:sourceId/allocations` | `limit,offset` | Exact Source allocation page, `fulfilledAt DESC,allocationId DESC`, including ended assignments. Returns 400 for invalid parameters and 404 for an unknown Source. Read-only. |
 | GET `/orders/:orderId/allocation` | Empty query | Allocation, 400/404/409. A valid order without an allocation yields 404. Read-only. |
 
-Ordinary HTTP exposes no checkout/reserve, order cancel, invoice creation, payment callback/verification, refund, obligation resolution, fulfillment trigger/retry or allocation mutation. The isolated fixture services and SQL authority implement synthetic transitions with separate permissions. Use honest empty states and mark synthetic records.
+Entitlement `lifecycle` accepts ACTIVE, PENDING_ACTIVATION, REVOKED, EXPIRED and historical EXHAUSTED. `validAt` selects packages whose recorded validity interval contains that instant, before any revocation. Commerce filters are exact UUIDs and apply before the page. Source, key, Customer and payment status remain separate.
+
+The Task 1.7 Owner API implements checkout, payment-attempt authorization, durable recording of Owner-verified payment evidence, fulfillment, internal grants and generation-checked reissue. Checkout, exposure and explicit fulfillment require commercial readiness. Valid Owner verification can record a fact outside commercial readiness under its existing SQL authority. Internal grants require a non-production loopback deployment and an approved mock or explicitly authorized HTTPS Source with an eligible plan scope. None are dashboard write actions. Ordinary HTTP has no Telegram invoice or callback integration, arbitrary cancellation, refund or obligation resolution. Synthetic transitions remain isolated in the fixture principal. `syntheticOnly` and `internalGrant` carry record provenance.
+
+The existing `POST /customers/:customerId/internal-subscription-grants` also supports inherited native access after migration 033. For a published zero-price `INHERIT_SOURCE` Plan Version, supply the Owner authorization and omit `productModelId`. The scope must permit model discovery. `upstreamModelId` must match the exact native ID from the successful Responses probe and successful current Source observation for `credentialRevisionId`. The snapshot must remain fresh through the package interval. The Source must be an unused validated HTTPS Source with no binding, profile or remediation. The endpoint must be approved for dispatch. The digest-and-profile and historical explicit Owner flows keep their Product Model requirement. The inherited key lists and executes only the authorized native ID in `internal` mode. Key delivery remains one-time. [Owner procedure](task-2.4-customers-commerce-management.md#owner-operated-real-https-walkthrough) [Operational procedure](task-1.7-operational-gateway-windows-runbook.md) ? [Task 2.4 operator guide](task-2.4-customers-commerce-management.md)
+
+The Source allocation response is `{data,limit,offset,total,gatewayExecutionOff}`. Rows include `allocationId,allocationState,fulfilledAt,assignmentEndedAt,orderId,internalGrant,syntheticOnly,customerId,customerName,subscriptionId,subscriptionLifecycle,startsAt,expiresAt,productId,productName,serviceTierName,planId,planName,planVersionId,version,keyId,keyLifecycle,accessBlocker`. The key is the latest delivered package key for that allocation. `accessBlocker` is nullable and describes recorded blockers on the Subscription, customer, assignment or package key. A null blocker leaves eligibility to Gateway admission. Canonical identity and commercial claims remain part of Source detail. Migration 034 grants only function execution to `source_admin`.
 
 ## Usage, execution, audit and legacy reconciliation
 

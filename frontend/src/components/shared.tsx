@@ -63,7 +63,7 @@ export function Pager({
   return (
     <div className="pager">
       <span>
-        Page {page} · {total === undefined ? `${count} records loaded · Total unavailable` : `${total} matching ${total === 1 ? "record" : "records"}`}
+        Page {page} · {total === undefined ? `${count} ${count === 1 ? "record" : "records"} loaded · Total unavailable` : `${total} matching ${total === 1 ? "record" : "records"}`}
       </span>
       <Space>
         <Button disabled={page === 1 || loading} onClick={previous}>

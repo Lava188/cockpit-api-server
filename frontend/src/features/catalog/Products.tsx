@@ -1,3 +1,4 @@
+import { identifierItem } from "../../components/IdentifierValue";
 import { Button, Form, Input, Select, Space, Tabs } from "antd";
 import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
@@ -102,12 +103,15 @@ export function ProductDetail() {
       action={<Space><Link to="/catalog/products">All products</Link><Button onClick={() => setEditing(true)}>Edit product</Button></Space>} />
     <Tabs activeKey={tab} onChange={key => setParams(key === "general" ? {} : { tab: key })}
       items={[
-        { key: "general", label: "General", children: <NamedDetails record={row} extra={[
-          { key: "category", label: "Category", children: row.category_id
-            ? <Link to={`/catalog/categories/${row.category_id}`}>{category.data?.name ?? "View category"}</Link> : "Unclassified" },
-          { key: "created", label: "Created", children: utc(row.created_at) },
-          { key: "updated", label: "Updated", children: utc(row.updated_at) },
-        ]} /> },
+        { key: "general", label: "General", children: <>
+          <NamedDetails record={row} primaryIdLabel="Product ID" extra={[
+            { key: "category", label: "Category", children: row.category_id
+              ? <Link to={`/catalog/categories/${row.category_id}`}>{category.data?.name ?? "View category"}</Link> : "Unclassified" },
+              identifierItem("Category ID", row.category_id),
+            { key: "created", label: "Created", children: utc(row.created_at) },
+            { key: "updated", label: "Updated", children: utc(row.updated_at) },
+          ]} />
+        </> },
         { key: "tiers", label: "Service Tiers", children: <TierList key={row.id} productId={row.id} /> },
         { key: "plans", label: "Plans", children: <PlanList key={row.id} productId={row.id} /> },
       ]} />

@@ -1,6 +1,7 @@
 const assert=require('node:assert/strict');
 const {createHash,randomBytes,randomUUID}=require('node:crypto');
-const {readFile,readdir,mkdtemp,rm}=require('node:fs/promises');
+const {readFile,readdir,mkdtemp,writeFile,rm}=require('node:fs/promises');
+const {tmpdir}=require('node:os');
 const {createServer}=require('node:http');
 const {spawn,execFile}=require('node:child_process');
 const {once}=require('node:events');
@@ -26,6 +27,7 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
   const received=[];
   const discoveryFixtures=new Map();
   const validationProbes=new Map();
+  const agentFixtures=new Map();
   let discoveryHits=0;
   async function handleUpstream(req,res) {
     assert.match(req.headers.authorization,/^Bearer mock-/);
@@ -43,12 +45,14 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
     const probe=validationProbes.get(req.headers.authorization);
     if (probe) return probe(body,res);
     received.push(body);
+    const agent=agentFixtures.get(req.headers.authorization);
+    if (agent && Array.isArray(body.input)) return agent(body,res);
     if (body.input==='drop') return res.destroy();
     if (body.input==='deny-model') return res.writeHead(404,{'Content-Type':'application/json'})
       .end(JSON.stringify({error:{code:'model_not_found',message:'private supplier detail'}}));
     if (body.input==='limit') return res.writeHead(429,{'Content-Type':'application/json','Retry-After':'6'})
       .end(JSON.stringify({error:{code:'insufficient_quota',message:'private supplier detail'}}));
-    const envelope={object:'response',id:'resp_local',status:'completed',model:upstreamModel,usage,output:[]};
+    const envelope={object:'response',id:'resp_local',status:'completed',model:body.model,usage,output:[]};
     if (body.stream) {
       res.writeHead(200,{'Content-Type':'text/event-stream'});
       res.write('event: response.output_item.added\ndata: '+JSON.stringify({type:'response.output_item.added',
@@ -228,22 +232,24 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
     discoveryHits=0;
   });
 
-  async function prepareSource(resource, approve=true) {
+  async function prepareSource(resource, approve=true, target=version) {
+    const inherited=target.model_access_policy==='INHERIT_SOURCE';
+    const raw='mock-'+randomUUID();
     const source=await admin('POST','/sources',{name:'Loopback integration Source',provider:'test',baseUrl,
-      apiKey:'mock-'+randomUUID(),models:[upstreamModel],sourceType:'MANUAL',expiresAt:iso(4000)});
+      apiKey:raw,...(inherited ? {} : {models:[upstreamModel]}),sourceType:'MANUAL',expiresAt:iso(4000)});
     const path='/sources/'+source.id;
     const identity=await admin('POST',path+'/identity',{provider:'test',realm:'operational_test',scopeType:'RESOURCE',
       accountExternalId:'Controlled-Mock',resourceExternalId:resource,adapter:'loopback',adapterVersion:1},200);
-    const profile=await admin('POST',path+'/profiles',{productId:product.id,planVersionIds:[version.id],
+    const profile=await admin('POST',path+'/profiles',{productId:product.id,planVersionIds:[target.id],
       capabilities:['responses'],validUntil:iso(3600),
-      mappings:[{productModelId:model.id,upstreamModelId:upstreamModel,protocol:'OPENAI_RESPONSES'}]});
+      ...(inherited ? {} : {mappings:[{productModelId:model.id,upstreamModelId:upstreamModel,protocol:'OPENAI_RESPONSES'}]})});
     if (approve) {
       const profilePath=path+'/profiles/'+profile.id;
-      for (const kind of evidenceKinds) await admin('POST',profilePath+'/evidence',{kind,method:'SYNTHETIC_FIXTURE',
+      for (const kind of evidenceKinds.map(kind=>inherited && kind==='MODEL_MAPPINGS' ? 'RESPONSES_PROTOCOL' : kind)) await admin('POST',profilePath+'/evidence',{kind,method:'SYNTHETIC_FIXTURE',
         digest:createHash('sha256').update(resource+kind).digest('hex'),observedAt:iso(-3),validUntil:iso(1200)});
       await admin('POST',profilePath+'/review',{verdict:'APPROVED',reason:'REVIEWED'},200);
     }
-    return {...source,allowanceId:identity.allowanceId,profileId:profile.id};
+    return {...source,raw,allowanceId:identity.allowanceId,profileId:profile.id};
   }
   const source=await prepareSource('Dedicated-Unit');
   const alias=await prepareSource('Dedicated-Unit');
@@ -277,6 +283,85 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
   await assert.rejects(runtime.query('SELECT credential FROM sources'),{code:'42501'});
   await assert.rejects(runtime.query("UPDATE entitlements SET status='ACTIVE' WHERE false"),{code:'42501'});
   await assert.rejects(runtime.query('SELECT public.subscription_models_fixture($1,$2,$3)',[winner,issued.id,[baseUrl]]),{code:'42501'});
+
+  await t.test('commerce dashboard reads enforce ownership, accurate pagination and safe key policies', async () => {
+    await json('GET','/admin/entitlements',null,undefined,401);
+    await json('GET','/admin/api-keys',null,undefined,401);
+    await json('GET','/admin/allocations?customerId='+winner,null,undefined,401);
+    const people='/customers?search=internal%20tester&active=true&includeTotal=true&limit=1';
+    const customers=await admin('GET',people);
+    assert.equal(customers.total,2);
+    assert.equal(customers.data.length,1);
+    const next=await admin('GET',people+'&offset=1');
+    assert.equal(next.total,2);
+    assert.notEqual(next.data[0].id,customers.data[0].id);
+    assert.deepEqual(await admin('GET',people+'&offset=2'),{data:[],limit:1,offset:2,total:2});
+    assert.equal((await admin('GET','/customers?limit=1')).total,undefined);
+    await admin('GET','/customers?limit=101',undefined,400);
+
+    const base='/customers/'+winner;
+    const entPath=base+'/entitlements/'+allocated.entitlementId;
+    const before=await admin('GET',entPath);
+    assert.equal(before.model_rights[0].publicModelId,publicModel);
+    assert.equal(before.price_amount,'100');
+    assert.equal(before.allocation.sourceId,selected.id);
+    assert.equal(before.allocation.keyId,allocated.keyId);
+    assert.equal(before.allocation.paymentId,null);
+    const subscriptions=await admin('GET','/entitlements?customerId='+winner+'&tierId='+tier.id+'&productId='+product.id+'&lifecycle=ACTIVE&validAt='+iso(0));
+    assert.equal(subscriptions.data[0].id,before.id);
+    assert.equal(subscriptions.data[0].tier_name,tier.name);
+    assert.deepEqual((await admin('GET','/entitlements?customerId='+loser)).data,[]);
+    await admin('GET',base+'/entitlements?customerId='+loser,undefined,400);
+    await admin('GET','/entitlements?lifecycle=disabled',undefined,400);
+    await admin('GET','/customers/'+loser+'/entitlements/'+before.id,undefined,404);
+
+    const keys=(await admin('GET','/api-keys?customerId='+winner+'&status=ACTIVE')).data;
+    assert.equal(keys.find(key=>key.id===allocated.keyId).package_key,true);
+    assert.equal(keys.find(key=>key.id===issued.id).package_key,false);
+    assert.ok(keys.every(key=>key.customer_active && !key.live_gateway_policy_enforced && key.gateway_mode==='off'));
+    assert.deepEqual((await admin('GET',base+'/api-keys?keyId='+unrelated.id)).data,[]);
+    const invalid={policyType:'UNIVERSAL',autoSwitch:true,preferredEntitlementId:null};
+    assert.equal((await admin('PATCH',base+'/api-keys/'+allocated.keyId+'/policy',invalid,409)).error.code,'package_key_scope');
+    assert.equal((await admin('PATCH','/customers/'+loser+'/api-keys/'+unrelated.id+'/policy',
+      {...invalid,preferredEntitlementId:before.id},409)).error.code,'entitlement_outside_customer');
+    const extra=await admin('POST',base+'/api-keys',{label:'Temporary settings check'});
+    const policy=await admin('PATCH',base+'/api-keys/'+extra.id+'/policy',
+      {policyType:'UNIVERSAL',autoSwitch:false,preferredEntitlementId:before.id});
+    assert.equal(policy.live_gateway_policy_enforced,false);
+    assert.equal(policy.preferred_entitlement_id,before.id);
+    await admin('POST',base+'/api-keys/'+extra.id+'/revoke',{});
+    assert.equal((await admin('GET',base+'/api-keys?status=REVOKED')).data[0].id,extra.id);
+    assert.equal(JSON.stringify(keys).includes(allocated.apiKey),false);
+
+    const updated=await admin('PATCH',base,{name:'Renamed internal tester',active:false});
+    assert.equal(updated.name,'Renamed internal tester');
+    assert.equal((await admin('GET','/customers?active=false&includeTotal=true')).total,1);
+    assert.equal((await admin('POST',base+'/api-keys',{},409)).error.code,'customer_disabled');
+    assert.equal((await request('GET','/v1/models',allocated.apiKey)).status,401);
+    const disabled=await admin('GET',entPath);
+    assert.equal(disabled.customer_active,false);
+    assert.equal(disabled.expires_at,before.expires_at);
+    assert.equal(disabled.lifecycle_condition,before.lifecycle_condition);
+    await admin('PATCH',base,{active:true});
+    assert.equal((await admin('GET',base+'/sources')).data[0].source_id,selected.id);
+
+    const scope='?customerId='+winner;
+    const order=(await admin('GET','/orders'+scope)).data[0];
+    assert.equal(order.orderId,allocated.orderId);
+    assert.equal(order.customerName,updated.name);
+    assert.equal(order.internalGrant,true);
+    assert.equal(order.paymentFactCount,0);
+    assert.deepEqual((await admin('GET','/orders?customerId='+loser)).data,[]);
+    assert.deepEqual((await admin('GET','/payments'+scope)).data,[]);
+    assert.equal((await admin('GET','/allocations'+scope+'&orderId='+order.orderId)).data[0].allocationId,allocated.allocationId);
+    assert.deepEqual((await admin('GET','/allocations?customerId='+loser+'&orderId='+order.orderId)).data,[]);
+    await admin('GET','/fulfillment/obligations?customerId=invalid',undefined,400);
+    await admin('POST',base+'/entitlements',{planVersionId:version.id},503);
+    await assert.rejects(runtime.query('SELECT public.commerce_subscription_allocation($1,$2)',[winner,before.id]),{code:'42501'});
+    await assert.rejects(runtime.query('SELECT public.commerce_is_package_key($1,$2)',[winner,allocated.keyId]),{code:'42501'});
+    await assert.rejects(runtime.query('SELECT public.commerce_dashboard_orders(NULL,20,0,false,NULL)'),{code:'42501'});
+    await assert.rejects(runtime.query("SELECT public.commerce_dashboard_fulfillment('payments',NULL,20,0,NULL,NULL)"),{code:'42501'});
+  });
 
   const invoke=(key,body=requestBody,status=200)=>json('POST','/v1/responses',key,body,status);
   const models=(key,status=200)=>json('GET','/v1/models',key,undefined,status);
@@ -408,6 +493,57 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
   assert.equal((await invoke(issued.apiKey,requestBody,503)).error.code,'source_unavailable');
   await db.pool.query("UPDATE sources SET status='ACTIVE' WHERE id=$1",[selected.id]);
 
+  await t.test('inherited internal loopback package links the dashboard record to discovery, Responses and Usage', async () => {
+    const acceptance=(await admin('POST','/customers',{name:'Inherited loopback acceptance'})).id;
+    const nativePlan=await admin('POST','/products/'+product.id+'/plans',
+      {serviceTierId:tier.id,code:'INTERNAL_INHERITED',name:'Internal inherited plan',durationSeconds:300});
+    const native=await admin('POST','/plans/'+nativePlan.id+'/versions',
+      {serviceTierId:tier.id,currency:'XTR',priceAmount:'150',durationSeconds:300});
+    const fresh=await prepareSource('Inherited-Dedicated-Unit',true,native);
+    const isolated=await admin('POST',grantPath(acceptance),{
+      planVersionId:native.id,sourceId:fresh.id,operationReference:'inherited-internal-loopback',reason:'Controlled inherited-access acceptance',
+    });
+    assert.equal(isolated.paymentId,null);
+    const scope='/customers/'+acceptance+'/entitlements/'+isolated.entitlementId;
+    const view=await admin('GET',scope);
+    assert.equal(view.model_access_policy,'INHERIT_SOURCE');
+    assert.deepEqual(view.model_rights,[]);
+    assert.equal(view.allocation.sourceId,fresh.id);
+    assert.equal(view.allocation.keyId,isolated.keyId);
+    assert.equal((await models(isolated.apiKey,503)).error.code,'source_model_list_unavailable');
+    const upstreamAuth='Bearer '+fresh.raw;
+    discoveryFixtures.set(upstreamAuth,res=>res.writeHead(200,{'Content-Type':'application/json'})
+      .end(JSON.stringify({object:'list',data:[{id:upstreamModel}]})));
+    try {
+      assert.equal((await admin('POST','/sources/'+fresh.id+'/discovery',{},200)).status,'SUCCESS');
+    } finally {
+      discoveryFixtures.delete(upstreamAuth);
+      discoveryHits=0;
+    }
+    assert.deepEqual((await models(isolated.apiKey)).data.map(row=>row.id),[upstreamModel]);
+    const trace=await request('POST','/v1/responses',isolated.apiKey,{model:upstreamModel,input:'Controlled inherited call'});
+    assert.equal(trace.status,200);
+    assert.equal((await trace.json()).model,upstreamModel);
+    const usagePath='/customers/'+acceptance+'/usage?apiKeyId='+isolated.keyId;
+    for (let attempt=0;attempt<100;attempt++) {
+      const usage=(await admin('GET',usagePath)).data[0];
+      if (usage?.persistence_state==='finalized') {
+        assert.equal(usage.subscription_id,isolated.entitlementId);
+        assert.equal(usage.allocation_id,isolated.allocationId);
+        assert.equal(usage.source_id,fresh.id);
+        assert.equal(usage.total_tokens,'20');
+        assert.equal(usage.charged_units,null);
+        break;
+      }
+      if (attempt===99) assert.fail('Inherited request Usage did not finalize');
+      await delay(30);
+    }
+    await admin('POST',scope+'/revoke',{reason:'Acceptance exercise complete'});
+    assert.equal((await admin('GET',scope)).lifecycle_condition,'REVOKED');
+    assert.equal((await invoke(isolated.apiKey,{model:upstreamModel,input:'Denied after revocation'},403)).error.code,'entitlement_revoked');
+    calls=received.length;
+  });
+
   const originalRevision=(await db.pool.query('SELECT credential_revision_id FROM source_readiness WHERE source_id=$1',
     [selected.id])).rows[0].credential_revision_id;
   const newRevision=(await db.pool.query('INSERT INTO source_credential_revisions(source_id) VALUES($1) RETURNING id',
@@ -430,6 +566,7 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
     await changed.query('ALTER TABLE entitlements ENABLE TRIGGER subscription_entitlement_identity');
     await changed.query('COMMIT');
     assert.equal((await invoke(issued.apiKey,requestBody,403)).error.code,'entitlement_expired');
+    assert.equal((await admin('GET','/entitlements?customerId='+winner+'&lifecycle=EXPIRED')).data[0].id,allocated.entitlementId);
     await changed.query('BEGIN');
     await changed.query('ALTER TABLE entitlements DISABLE TRIGGER subscription_entitlement_identity');
     await changed.query('UPDATE entitlements SET starts_at=$2,activated_at=$3,expires_at=$4 WHERE id=$1',
@@ -1005,6 +1142,230 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
     }
     assert.equal(lateState,'QUARANTINED');
     assert.equal((await admin('GET','/payments/'+lateFact.paymentId)).fulfillment,'REVIEW');
+
+    await sub.test('Owner-authorized inherited HTTPS acceptance uses the validated native model',async inheritedTest=>{
+      const priorDiscoveryHits=discoveryHits;
+      const codex=process.platform==='win32' && process.env.SHOP_TNS_TEST_CODEX;
+      const requestBytes=codex ? 131072 : 2048;
+      const postLimit=codex ? 5 : 3;
+      await start('off',publicBases,tls);
+      const customer=(await admin('POST','/customers',{name:'Inherited HTTPS acceptance'})).id;
+      const plan=await admin('POST','/products/'+product.id+'/plans',
+        {serviceTierId:tier.id,code:'INHERITED_HTTPS',name:'Inherited HTTPS acceptance',durationSeconds:420});
+      const version=await admin('POST','/plans/'+plan.id+'/versions',
+        {serviceTierId:tier.id,currency:'XTR',priceAmount:'0',durationSeconds:420});
+      const raw='mock-'+randomUUID(), nativeModel='Vendor/Native-HTTPS';
+      const header='Bearer '+raw;
+      const listed=[nativeModel,'Other/Unscoped'];
+      discoveryFixtures.set(header,res=>res.writeHead(200,{'Content-Type':'application/json'})
+        .end(JSON.stringify({object:'list',data:listed.map(id=>({id}))})));
+      validationProbes.set(header,(body,res)=>{
+        assert.equal(body.model,nativeModel);
+        res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({object:'response',status:'completed',
+          id:'resp_validation',model:nativeModel,output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'OK'}]}]}));
+      });
+      try {
+        const source=await admin('POST','/sources/validate-and-save',
+          {name:'Controlled inherited HTTPS Source',baseUrl:base,apiKey:raw,productId:product.id,serviceTierId:tier.id,
+            expiresAt:iso(1800),validationModel:nativeModel},200);
+        validationProbes.delete(header);
+        const path='/sources/'+source.id;
+        const {identity}=await admin('GET',path+'/profiles');
+        const ownerAuthorization={basis:'OWNER_CONTROLLED_UPSTREAM',reference:'inherited-controlled-tls',
+          permitsInternalGateway:true,permitsModelDiscovery:true,capabilities:['responses']};
+        const authorization={purpose:'OWNER_INTEGRATION_ACCEPTANCE',baseUrl:base,credentialRevisionId:identity.credentialRevisionId,
+          upstreamModelId:nativeModel,expiresAt:iso(900),maxPosts:postLimit,requestBytes,maxOutputTokens:512,ownerAuthorization};
+        const grant={planVersionId:version.id,sourceId:source.id,operationReference:'inherited-https-controlled',
+          reason:'Controlled inherited HTTPS acceptance',authorization};
+        assert.equal(version.model_access_policy,'INHERIT_SOURCE');
+        assert.deepEqual(version.model_rights,[]);
+        const postsBefore=received.length;
+        const payFacts=async()=>(await db.pool.query('SELECT count(*) FROM commerce_payment_facts')).rows[0].count;
+        const paymentCount=await payFacts();
+        const grantWith=(values,status=409)=>admin('POST',grantPath(customer),
+          {...grant,authorization:{...authorization,...values}},status);
+        await json('POST','/admin'+grantPath(customer),null,grant,401);
+        await admin('POST',grantPath(customer),{...grant,authorization:undefined},409);
+        await grantWith({ownerAuthorization:undefined},400);
+        await grantWith({ownerAuthorization:{...ownerAuthorization,permitsInternalGateway:false}},400);
+        await grantWith({ownerAuthorization:{...ownerAuthorization,permitsModelDiscovery:false}});
+        await grantWith({ownerAuthorization:undefined,evidenceDigest:'a'.repeat(64),productModelId:model.id});
+        await grantWith({productModelId:model.id});
+        await grantWith({credentialRevisionId:randomUUID()});
+        await grantWith({upstreamModelId:listed[1]});
+        await grantWith({upstreamModelId:nativeModel.toLowerCase()});
+        await grantWith({expiresAt:iso(-60)});
+        await grantWith({baseUrl:'https://unapproved.invalid/v1'},400);
+        await admin('POST',grantPath(customer),{...grant,sourceId:realSource.id,
+          authorization:{...authorization,credentialRevisionId:realSource.revision}},409);
+        // A retained successful snapshot cannot justify a grant after the latest attempt fails
+        // or when its freshness will end before the subscription does.
+        await db.pool.query("UPDATE source_model_observations SET outcome='UPSTREAM_REJECTED' WHERE source_id=$1",[source.id]);
+        await grantWith({});
+        await db.pool.query("UPDATE source_model_observations SET outcome='SUCCESS',success_at=clock_timestamp()-interval '23 hours 58 minutes' WHERE source_id=$1",[source.id]);
+        await grantWith({});
+        await db.pool.query("UPDATE source_model_observations SET success_at=validated_at WHERE source_id=$1",[source.id]);
+        assert.equal(received.length,postsBefore);
+
+        const issued=await admin('POST',grantPath(customer),grant);
+        assert.equal(issued.paymentId,null);
+        assert.equal(await payFacts(),paymentCount);
+        assert.equal((await admin('POST',grantPath(customer),grant)).apiKey,undefined);
+        await grantWith({maxPosts:postLimit+1});
+        await admin('POST',grantPath(loser),grant,409);
+        const stored=(await db.pool.query(`SELECT g.model_id,g.upstream_model,g.owner_authorization,g.evidence_digest,
+          f.customer_id,f.source_id,f.plan_version_id,f.credential_revision_id,f.profile_id,f.allowance_id,f.payment_id
+          FROM internal_real_grants g JOIN commerce_fulfillments f ON f.id=g.allocation_id WHERE g.allocation_id=$1`,[issued.allocationId])).rows[0];
+        assert.deepEqual(stored,{model_id:null,upstream_model:nativeModel,owner_authorization:ownerAuthorization,evidence_digest:null,
+          customer_id:customer,source_id:source.id,plan_version_id:version.id,credential_revision_id:identity.credentialRevisionId,
+          profile_id:null,allowance_id:null,payment_id:null});
+        const subPath='/customers/'+customer+'/entitlements/'+issued.entitlementId;
+        const purchased=await admin('GET',subPath);
+        assert.equal(purchased.model_access_policy,'INHERIT_SOURCE');
+        assert.deepEqual(purchased.model_rights,[]);
+        assert.equal(purchased.allocation.sourceId,source.id);
+        assert.equal(purchased.allocation.keyId,issued.keyId);
+        const keyRows=(await admin('GET','/customers/'+customer+'/api-keys')).data;
+        assert.equal(keyRows[0].policy_type,'RESTRICTED');
+        assert.equal(keyRows[0].preferred_entitlement_id,issued.entitlementId);
+        assert.equal(keyRows[0].package_key,true);
+        assert.equal((await admin('GET',path)).inventory.internalOnly,true);
+        assert.equal((await admin('GET',path+'/compatibility/'+version.id)).preliminaryPublicInventoryEligible,false);
+        assert.equal((await admin('GET','/plans/'+plan.id+'/inventory')).stockQuantity,0);
+        await admin('POST',path+'/identity',{provider:'https_control',realm:'commercial_control',scopeType:'RESOURCE',
+          accountExternalId:'Controlled-Https',resourceExternalId:'Already-Internal',adapter:'tls',adapterVersion:1},409);
+
+        const nativeBody={model:nativeModel,input:'Controlled inherited HTTPS request'};
+        await models(issued.apiKey,503);
+        await start('internal','[]',tls);
+        assert.deepEqual((await models(issued.apiKey)).data,[]);
+        await invoke(issued.apiKey,nativeBody,503);
+        await start('internal',publicBases,tls);
+        await admin('POST',path+'/discovery',{},409);
+        await admin('POST',path+'/internal-model-discovery',{allocationId:issued.allocationId},409);
+        assert.deepEqual((await models(issued.apiKey)).data.map(entry=>entry.id),[nativeModel]);
+        assert.equal(discoveryHits,priorDiscoveryHits+1);
+        assert.equal((await invoke(issued.apiKey,{...nativeBody,model:listed[1]},403)).error.code,'model_unauthorized');
+        assert.equal((await invoke(issued.apiKey,{...nativeBody,model:nativeModel.toLowerCase()},403)).error.code,'model_unauthorized');
+        assert.equal((await invoke(issued.apiKey,{...nativeBody,max_output_tokens:513},400)).error.code,'internal_scope_request_limit');
+        assert.equal((await invoke(issued.apiKey,{...nativeBody,input:'x'.repeat(requestBytes+100)},400)).error.code,'internal_scope_request_limit');
+
+        const probe=await invoke(issued.apiKey,nativeBody);
+        assert.equal(probe.model,nativeModel);
+        assert.equal(received.at(-1).model,nativeModel);
+        assert.equal(received.at(-1).max_output_tokens,512);
+        const stream=await request('POST','/v1/responses',issued.apiKey,{...nativeBody,stream:true});
+        assert.equal(stream.status,200);
+        assert.match(await stream.text(),/response\.completed/);
+
+        const usagePath='/customers/'+customer+'/usage?apiKeyId='+issued.keyId;
+        const timeout=Date.now()+5000;
+        let traces;
+        do {
+          traces=(await admin('GET',usagePath)).data;
+          if (traces.length===2 && traces.every(row=>row.persistence_state==='finalized')) break;
+          await delay(30);
+        } while (Date.now()<timeout);
+        assert.equal(traces.length,2);
+        assert.ok(traces.every(row=>row.persistence_state==='finalized' && row.internal_real && row.source_id===source.id &&
+          row.client_id===customer && row.subscription_id===issued.entitlementId && row.allocation_id===issued.allocationId &&
+          row.api_key_id===issued.keyId && row.credential_revision_id===identity.credentialRevisionId &&
+          row.upstream_model===nativeModel && row.reported_model===nativeModel && row.total_tokens==='20' && row.charged_units===null));
+        assert.deepEqual(new Set(traces.map(row=>row.protocol)),new Set(['JSON','SSE']));
+        const modelIds=(await db.pool.query('SELECT model_id FROM subscription_executions WHERE allocation_id=$1',[issued.allocationId])).rows;
+        assert.deepEqual(modelIds,[{model_id:null},{model_id:null}]);
+
+        await db.pool.query("UPDATE source_model_observations SET success_at=clock_timestamp()-interval '25 hours' WHERE source_id=$1",[source.id]);
+        assert.equal((await models(issued.apiKey,503)).error.code,'source_model_list_unavailable');
+        await db.pool.query("UPDATE source_model_observations SET success_at=validated_at WHERE source_id=$1",[source.id]);
+        if (codex) await inheritedTest.test('Installed Codex completes a tool round-trip through the inherited HTTPS allocation',async agentTest=>{
+          const {configText,clientEnv}=require('./upstream-gateway/native-agent.cjs');
+          const directory=await mkdtemp(join(tmpdir(),'tns-inherited-https-'));
+          const workspace=await mkdtemp(join(__dirname,'../.test-data/tns-inherited-workspace-'));
+          agentTest.after(()=>Promise.all([directory,workspace].map(path=>rm(path,{recursive:true,force:true,maxRetries:5}))));
+          await writeFile(join(directory,'config.toml'),configText(origin+'/v1',workspace,nativeModel));
+          const callId='tns_inherited_https_local_tool';
+          const command='if ($env:SHOP_TNS_API_KEY) { throw "unexpected child credential" }; Write-Output TNS_HTTPS_TOOL_PASS';
+          const tool={type:'function_call',status:'completed',call_id:callId,name:'exec_command',
+            arguments:JSON.stringify({cmd:command,max_output_tokens:1000})};
+          let commandResult;
+          agentFixtures.set(header,(body,res)=>{
+            const reply=body.input.find(item=>item.type==='function_call_output' && item.call_id===callId);
+            if (reply) commandResult=reply.output;
+            const item=reply ? {type:'message',id:'msg_inherited',role:'assistant',content:[{type:'output_text',text:'INHERITED_HTTPS_TOOL_OK'}]} : tool;
+            const response={id:'resp_'+randomUUID().replaceAll('-',''),object:'response',status:'completed',model:nativeModel,output:[item],usage,max_output_tokens:body.max_output_tokens};
+            const signal=(type,data)=>'event: '+type+'\ndata: '+JSON.stringify({type,...data})+'\n\n';
+            res.writeHead(200,{'Content-Type':'text/event-stream'});
+            res.end(signal('response.created',{response:{...response,status:'in_progress',output:[]}})
+              +signal('response.output_item.added',{output_index:0,item:{...item,...(reply?{content:[]}:{status:'in_progress'})}})
+              +(reply ? signal('response.output_text.delta',{output_index:0,content_index:0,delta:item.content[0].text})
+                : signal('response.function_call_arguments.delta',{output_index:0,delta:tool.arguments})
+                  +signal('response.function_call_arguments.done',{output_index:0,arguments:tool.arguments}))
+              +signal('response.output_item.done',{output_index:0,item})+signal('response.completed',{response}));
+          });
+          try {
+            const run=promisify(execFile)(codex,['exec','--strict-config','--skip-git-repo-check','--json',
+              'Run the local acceptance test and summarize the result.'],
+              {cwd:workspace,env:clientEnv(directory,issued.apiKey),windowsHide:true,timeout:45000});
+            run.child.stdin.end();
+            const {stdout}=await run.catch(()=>{throw new Error('Controlled Codex execution failed');});
+            const events=stdout.split(/\r?\n/).filter(line=>line.startsWith('{')).map(line=>JSON.parse(line));
+            const tools=events.filter(event=>event.item).map(event=>[event.type,event.item.type,event.item.exit_code]);
+            const commandSummary=JSON.stringify(commandResult) ?? '';
+            const diagnostic=commandSummary.replaceAll(issued.apiKey,'[redacted]').replaceAll(raw,'[redacted]').slice(0,450);
+            assert.ok(events.some(event=>event.item?.type==='command_execution' && event.item?.exit_code===0),
+              JSON.stringify({tools,diagnostic}));
+            assert.ok(events.some(event=>event.item?.text==='INHERITED_HTTPS_TOOL_OK'));
+            assert.ok(commandSummary.includes('TNS_HTTPS_TOOL_PASS'));
+            const deadline=Date.now()+5000;
+            let agentUsage;
+            do {
+              agentUsage=(await admin('GET',usagePath)).data.filter(row=>!traces.some(probe=>probe.id===row.id));
+              if (agentUsage.length===2 && agentUsage.every(row=>row.persistence_state==='finalized')) break;
+              await delay(30);
+            } while (Date.now()<deadline);
+            assert.equal(agentUsage.length,2);
+            assert.ok(agentUsage.every(row=>row.persistence_state==='finalized' && row.protocol==='SSE' &&
+              row.upstream_model===nativeModel && row.reported_model===nativeModel && row.source_id===source.id &&
+              row.subscription_id===issued.entitlementId && row.allocation_id===issued.allocationId &&
+              row.api_key_id===issued.keyId && row.charged_units===null && row.total_tokens==='20'));
+          } finally {
+            agentFixtures.delete(header);
+          }
+        });
+        const changed=(await db.pool.query('INSERT INTO source_credential_revisions(source_id) VALUES($1) RETURNING id',[source.id])).rows[0].id;
+        await db.pool.query('UPDATE source_readiness SET credential_revision_id=$2 WHERE source_id=$1',[source.id,changed]);
+        assert.deepEqual((await models(issued.apiKey)).data,[]);
+        assert.equal((await invoke(issued.apiKey,nativeBody,503)).error.code,'source_revision_changed');
+        await db.pool.query('UPDATE source_readiness SET credential_revision_id=$2 WHERE source_id=$1',[source.id,identity.credentialRevisionId]);
+
+        await start('commercial',publicBases,tls);
+        assert.deepEqual((await models(issued.apiKey)).data,[]);
+        await invoke(issued.apiKey,nativeBody,503);
+        await admin('POST',grantPath(customer),grant,503);
+        await start('internal',publicBases,tls);
+        await db.pool.query("UPDATE sources SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",[source.id]);
+        assert.equal((await invoke(issued.apiKey,nativeBody,503)).error.code,'source_expired');
+        await db.pool.query("UPDATE sources SET expires_at=clock_timestamp()+interval '20 minutes' WHERE id=$1",[source.id]);
+        await invoke(issued.apiKey,nativeBody);
+        await invoke(issued.apiKey,nativeBody,503);
+        await admin('POST',path+'/disable',{});
+        const protectedSource=await admin('GET',path+'/lifecycle');
+        assert.ok(protectedSource.enableBlocker && protectedSource.deleteBlocker);
+        assert.equal((await invoke(issued.apiKey,nativeBody,503)).error.code,'source_unavailable');
+        await admin('POST',subPath+'/revoke',{reason:'Controlled inherited HTTPS exercise complete'});
+        assert.equal((await invoke(issued.apiKey,nativeBody,403)).error.code,'entitlement_revoked');
+        await admin('POST','/customers/'+customer+'/api-keys/'+issued.keyId+'/revoke',{});
+        await invoke(issued.apiKey,nativeBody,401);
+        assert.equal(received.length,postsBefore+postLimit);
+        assert.equal(await payFacts(),paymentCount);
+      } finally {
+        discoveryFixtures.delete(header);
+        validationProbes.delete(header);
+        agentFixtures.delete(header);
+        discoveryHits=priorDiscoveryHits;
+      }
+    });
 
     await sub.test('F02 binds an unknown Source without inventing identity, validity or commercial proof',async()=>{
       const priorDiscoveryHits=discoveryHits;

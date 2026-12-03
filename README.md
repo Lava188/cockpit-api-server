@@ -1,12 +1,12 @@
 # AI API Gateway MVP
 
-The Admin Dashboard lives in [`frontend/`](frontend/README.md) with independent frontend tooling and an API-backed Catalog workspace. See [Task 2.2R](docs/task-2.2r-source-driven-model-access.md) for the current Source-driven Catalog and Owner acceptance. See the [Task 2.2 report](docs/task-2.2-catalog-management.md) for historical Catalog acceptance evidence.
+The Admin Dashboard lives in [`frontend/`](frontend/README.md) with independent frontend tooling and API-backed Catalog, Source Inventory, Customers and Commerce workspaces. See [Task 2.2R](docs/task-2.2r-source-driven-model-access.md) for the current Source-driven Catalog and Owner acceptance. See the [Task 2.2 report](docs/task-2.2-catalog-management.md) for historical Catalog acceptance evidence.
 
 ## Current application layout and Windows startup
 
-This checkout requires migration 031. For staging at 029 or 030, use the [Owner-operated Source lifecycle rollout](docs/task-2.3-source-inventory-model-discovery.md#owner-acceptance-for-source-lifecycle).
+Migration **034** is the final Task 2.4 schema checkpoint. The Owner accepted the real authorized HTTPS workflow on local staging and approved the final Allocation dashboard. The live run finalized four requests totaling **20,720 tokens**, with correct attribution and zero Credit charges. [Owner acceptance record](docs/task-2.4-customers-commerce-management.md#owner-observed-staging-acceptance) · [Windows rollout and startup](docs/task-2.4-customers-commerce-management.md#owner-rollout-and-startup)
 
-The accepted Task 2.1 checkpoint is `57ad19fb1f450a8b49b68ad2440c263a3c9ec4b4`. The Owner reported real Admin login and Catalog acceptance; exact browser viewport checks remain outstanding. The working tree now separates `backend/` and `frontend/` without a root npm workspace. See [reorganization verification](docs/task-2.1-closeout-reorganization.md).
+Task 2.1 separated `backend/` and `frontend/` without a root npm workspace at accepted commit `57ad19fb1f450a8b49b68ad2440c263a3c9ec4b4`. [Reorganization verification](docs/task-2.1-closeout-reorganization.md)
 
 ```text
 cockpit-api-server/
@@ -64,11 +64,20 @@ npm.cmd run build
 npm.cmd test
 ```
 
-For a separately approved database lifecycle only, use `npm.cmd run migrate`, `npm.cmd run bootstrap -- <name>` and `npm.cmd run revoke -- <id>` from `backend/`. Do not run them against existing staging for this reorganization. Privilege SQL is now `backend/deploy/least-privilege.sql` and `backend/deploy/source-admin-privileges.sql`; the preserved setup/verification npm commands run from `backend/`. Release packaging runs from `backend/` and writes new artifacts under `backend/release/`, leaving existing root `release/` untouched. It remains allowlisted and secret-checked. Docker backend build: `docker build -t shop-tns-backend:local ./backend` from the root. Compose currently defines PostgreSQL only; no new backend service was added.
+For a separately approved database lifecycle only, use `npm.cmd run migrate`, `npm.cmd run bootstrap -- <name>` and `npm.cmd run revoke -- <id>` from `backend/`. Use the task-specific Owner rollout before changing staging. Privilege SQL is now `backend/deploy/least-privilege.sql` and `backend/deploy/source-admin-privileges.sql`; the preserved setup/verification npm commands run from `backend/`. Release packaging runs from `backend/` and writes new artifacts under `backend/release/`, leaving existing root `release/` untouched. It remains allowlisted and secret-checked. Docker backend build: `docker build -t shop-tns-backend:local ./backend` from the root. Compose currently defines PostgreSQL only; no new backend service was added.
 
 Root `node_modules/`, `dist/`, `.test-data/`, `release/`, and generated-only `admin-dashboard/` were retained. Root `node_modules/` and `dist/`, plus `admin-dashboard/node_modules/` and `admin-dashboard/dist/`, are obsolete for the new commands and can be removed by the Owner after runtime acceptance. Preserve root `.test-data/` and `release/` unless their evidence/artifacts are separately reviewed. New test evidence is written under `backend/.test-data/`.
 
-Future locations are `frontend/src-tauri/` (Task 2.7), `telegram-bot/` (Task 3), `backend/src/procurement/` (Task 5) and optional `storefront/`. None is scaffolded.
+## Roadmap after Task 2.4
+
+| Task | Scope |
+| --- | --- |
+| 2.5 | Operations & Monitoring |
+| 2.6 | UI/UX refinement, schema and form simplification, removal of unnecessary code fields, technical limits review, and operator guide |
+| 2.7 | Cross-platform desktop application in `frontend/src-tauri/` |
+| 3 | Telegram Shop, payment and fulfillment integration in `telegram-bot/` |
+| 4 | VPS deployment |
+| 5 | Automated Source Procurement in `backend/src/procurement/` |
 
 ## Historical checkpoints and reference instructions
 
@@ -201,7 +210,7 @@ docker compose up -d postgres
 npm run migrate
 ```
 
-As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. For fresh provisioning, apply both current grants scripts after migration **031**. Substitute the configured owner and database names if they differ from the Compose defaults.
+As the owner, create the `gateway_runtime` and `source_admin` roles with `LOGIN NOINHERIT` and password authentication. Give each login its own password and keep owner access in the provisioner. For fresh provisioning, apply both current grants scripts after migration **034**. Substitute the configured owner and database names if they differ from the Compose defaults.
 
 ```powershell
 Get-Content -Raw deploy/least-privilege.sql | docker compose exec -T postgres psql -U gateway -d gateway -v ON_ERROR_STOP=1

@@ -77,7 +77,7 @@ test('013 populated upgrade and real pending/revoked/legacy rejection under rest
     await q("UPDATE schema_migrations SET version='withheld' WHERE version='013_subscription_gateway_foundation.sql'");
     await client.query('SET ROLE gateway_runtime');
     try {
-     await assert.rejects(validateGatewayPrivileges(client),{message:'Application privilege validation requires migrations 011 through 031'});
+     await assert.rejects(validateGatewayPrivileges(client),{message:'Application privilege validation requires migrations 011 through 034'});
     } finally {
      await client.query('RESET ROLE');
      await q("UPDATE schema_migrations SET version='013_subscription_gateway_foundation.sql' WHERE version='withheld'");

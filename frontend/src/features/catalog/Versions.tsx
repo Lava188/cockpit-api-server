@@ -1,3 +1,4 @@
+import { identifierItem } from "../../components/IdentifierValue";
 import { Alert, App, Button, Descriptions, Drawer, Form, Input, Popconfirm, Space } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -33,7 +34,7 @@ export function Inventory({ plan }: { plan: Plan }) {
   </section>;
 }
 
-const inheritedAccess = "Eligible models are inherited from the assigned Source.";
+export const inheritedAccess = "Eligible models are inherited from the assigned Source.";
 
 export function PlanVersions({ plan }: { plan: Plan }) {
   const [params, setParams] = useSearchParams();
@@ -65,12 +66,13 @@ function VersionDetail({ plan, id, close }: { plan: Plan; id: string; close: () 
   const query = useCatalogRecord<PlanVersion>("versions", id, plan.id);
   const retire = useCatalogMutation();
   const { message } = App.useApp();
-  return <Drawer open size={620} title="Plan version details" onClose={() => { if (!retire.isPending) close(); }}
+  return <Drawer open size="min(620px, 100vw)" title="Plan version details" onClose={() => { if (!retire.isPending) close(); }}
     keyboard={!retire.isPending} maskClosable={!retire.isPending}>
     <QueryContent query={query}>{version => <>
       <Descriptions className="catalog-details" column={1} size="small" bordered items={[
+        identifierItem("Plan Version ID", version.id),
+        identifierItem("Parent Plan ID", version.plan_id),
         { key: "version", label: "Version", children: `v${version.version}` },
-        { key: "id", label: "ID", children: <code>{version.id}</code> },
         { key: "status", label: "Status", children: <StatusTag status={version.publication_status} /> },
         { key: "price", label: "Price", children: `${version.price_amount} ${version.currency}` },
         { key: "duration", label: "Duration", children: durationLabel(version.duration_seconds) },
@@ -99,6 +101,15 @@ function VersionDetail({ plan, id, close }: { plan: Plan; id: string; close: () 
         </Popconfirm>}
     </>}</QueryContent>
   </Drawer>;
+}
+
+export function PublicationPriceField({ label = "Price amount (XTR)" }: { label?: string }) {
+  return <Form.Item name="priceAmount" label={label} extra="Enter the whole amount in XTR (Telegram Stars)."
+    rules={[{ required: true }, { validator: async (_, value: string) => {
+      if (value && !validPrice(value)) throw new Error("Enter a whole XTR amount from 0 to 9223372036854775807.");
+    } }]}>
+    <Input inputMode="numeric" maxLength={19} />
+  </Form.Item>;
 }
 
 type PublicationFields = { priceAmount: string };
@@ -140,12 +151,7 @@ function PublishVersion({ plan, close, published }: { plan: Plan; close: () => v
           mutation.reset();
           setSummary(values);
         }}>
-        <Form.Item name="priceAmount" label="Price amount (XTR)" extra="Enter the whole amount in XTR (Telegram Stars)."
-          rules={[{ required: true }, { validator: async (_, value: string) => {
-            if (value && !validPrice(value)) throw new Error("Enter a whole XTR amount from 0 to 9223372036854775807.");
-          } }]}>
-          <Input inputMode="numeric" maxLength={19} />
-        </Form.Item>
+        <PublicationPriceField />
         {!summary && <p>{inheritedAccess}</p>}
         {product.isError && <ErrorState error={product.error} retry={() => void product.refetch()} />}
         {tier.isError && <ErrorState error={tier.error} retry={() => void tier.refetch()} />}

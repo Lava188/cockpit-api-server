@@ -18,6 +18,11 @@ const sourceValidationErrors: Record<string, string> = {
 export function sourceValidationMessage(code: unknown): string | undefined {
   return typeof code === "string" && Object.hasOwn(sourceValidationErrors, code) ? sourceValidationErrors[code] : undefined;
 }
+const customerActionErrors: Record<string, string> = {
+  customer_disabled: "Enable the customer before issuing an API key.",
+  entitlement_outside_customer: "The preferred subscription is outside this customer?s account.",
+  package_key_scope: "The scope of a restricted package key is fixed.",
+};
 export interface ExistingSource { id:string; name:string; status:string; canEnable:boolean }
 
 export class ApiError extends Error {
@@ -152,6 +157,12 @@ export class ApiClient {
             ? { id:source.id, name:source.name, status:source.status, canEnable:source.canEnable === true } : undefined;
           throw new ApiError(response.status, message, code, existing);
         }
+      }
+      if (response.status === 409 && path.startsWith("/admin/customers/")) {
+        const body = await response.json().catch(() => null);
+        const code = body?.error?.code;
+        if (typeof code === "string" && Object.hasOwn(customerActionErrors, code))
+          throw new ApiError(response.status, customerActionErrors[code], code);
       }
       throw new ApiError(
         response.status,

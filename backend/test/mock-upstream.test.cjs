@@ -14,6 +14,9 @@ function request(url, body) {
 test('staging mock returns deterministic JSON usage without reflecting sensitive input', async t => {
   const {url, server} = await fixture(t);
   assert.equal(server.address().address, '127.0.0.1');
+  const models = await fetch(url + '/v1/models');
+  assert.equal(models.status, 200);
+  assert.deepEqual(await models.json(), {object: 'list', data: [{object: 'model', id: 'staging-mock'}]});
   const response = await request(url, {model: 'staging-mock', input: 'synthetic-private-marker'});
   assert.equal(response.status, 200);
   const text = await response.text();

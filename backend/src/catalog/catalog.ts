@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { AdminDatabase } from '../admin/database.js';
 import { auditedMutation } from '../admin/mutation.js';
@@ -267,14 +267,15 @@ export class CatalogManagement {
   }
 
   getPlan(id: string) {
-    return one(this.db.pool,`${planSummary()} WHERE p.id=$1`,[v.uuid(id)]);
+    return one(this.db.pool,`${planSummary(true)} WHERE p.id=$1`,[v.uuid(id)]);
   }
 
   async listPlans(product: string, query: unknown) {
     await this.product(product);
-    const input=v.object(query,['limit','offset','includeTotal','serviceTierId','status','commercialKind']);
+    const input=v.object(query,['limit','offset','includeTotal','serviceTierId','status','commercialKind','code']);
     // Preserve the legacy plan projection unless the caller opts into the dashboard read.
     return catalogPage(this.db.pool,planSummary(input.includeTotal==='true'),['p.product_id=$1'],[product],input,[
+      ['code',p=>`p.code=${p}`,code],
       ['serviceTierId',p=>`p.service_tier_id=${p}`,v.uuid],
       ['status',p=>`p.status=${p}`,value=>v.enumeration(value,['ACTIVE','RETIRED'])],
       ['commercialKind',p=>`p.commercial_kind=${p}`,value=>v.enumeration(value,['SUBSCRIPTION','LEGACY_CREDIT'])],
@@ -312,7 +313,8 @@ export class CatalogManagement {
   }
 
   publishVersion(actor: string, plan: string, input: unknown) {
-    const b=v.object(input,['serviceTierId','durationSeconds','priceAmount','currency','modelRights','modelAccessPolicy']);
+    const b=v.object(input,['serviceTierId','durationSeconds','priceAmount','currency','modelRights','modelAccessPolicy','initialOnly']);
+    const initialOnly=b.initialOnly===undefined ? false : v.boolean(b.initialOnly);
     const price=exactInteger(b.priceAmount).toString();
     const currency=v.enumeration(b.currency,['XTR']);
     const modelAccessPolicy=b.modelAccessPolicy===undefined
@@ -326,6 +328,13 @@ export class CatalogManagement {
     } else if (b.modelRights!==undefined) return v.invalid();
     const params=[v.uuid(plan),v.uuid(b.serviceTierId),duration(b.durationSeconds),price,currency,rights];
     return auditedMutation(this.db,actor,'PLAN_VERSION_PUBLISH','plan_version',async c=>{
+      if (initialOnly) {
+        // Take the publication function's transaction lock before reading version history.
+        // A concurrent publisher cannot slip between the check and the write.
+        await c.query('SELECT pg_catalog.pg_advisory_xact_lock(725190133)');
+        const {rows:[history]}=await c.query('SELECT EXISTS (SELECT 1 FROM public.plan_versions WHERE plan_id=$1) AS exists',[params[0]]);
+        if (history.exists) throw new ConflictException('Plan already has version history');
+      }
       const {id}=await one(c,'SELECT public.subscription_publish_plan($1,$2,$3,$4,$5,$6) AS id',params);
       return {id,result:await this.version(c,plan,id),metadata:{planId:plan,modelAccessPolicy,modelCount:rights?.length ?? 0}};
     });

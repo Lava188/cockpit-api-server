@@ -151,9 +151,12 @@ export class CatalogController {
     throw new ServiceUnavailableException();
   }
 
+  @Get('entitlements')
+  allEntitlements(@Query() query: unknown) { return this.entitlements.list(query); }
+
   @Get('customers/:customerId/entitlements')
   list(@Param('customerId') customerId: string, @Query() query: unknown) {
-    return this.entitlements.list(customerId, query);
+    return this.entitlements.list(query, customerId);
   }
 
   @Get('customers/:customerId/entitlements/:entitlementId')

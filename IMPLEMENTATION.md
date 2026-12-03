@@ -1,5 +1,13 @@
 > Current layout: backend source, migrations, scripts, tests and deployment assets are in `backend/`; the dashboard is in `frontend/`. Root secrets, Compose and shared docs stay at the root. Entries below retain historical evidence; use root README for current commands and `docs/task-2.1-closeout-reorganization.md` for the move verification.
 
+# Task 2.4 — Customers & Commerce Management closeout
+
+The Owner accepted the local staging workflow and approved the final Source Allocation dashboard. Task 2.4 starts from the accepted Task 2.3 commit `2421a360be3876593a47f82363351c786c3c1849` and closes at migration 034. The Admin dashboard now covers Customers, Subscriptions, API Keys, Orders & Payments, and dedicated Source allocations. The allocation tab reads the existing fulfillment ledger and separates persistent assignment, Subscription and package key lifecycle, and canonical allowance. The Owner matched the inline IDs and original validity timestamps against the grant and Usage records.
+
+The Owner reported an authorized HTTPS Internal Grant, Restricted Key generation 1, real JSON Responses, Native Codex CLI connectivity, and three SSE executions. Four requests finalized with 20,720 tokens, matching Subscription, Allocation and Source attribution, and zero Credit charges. The Owner confirmed the key was active before revoking both the Subscription and key. Discovery subsequently returned 401. Maintenance checks returned 200 on `/health` and 503 on `/ready`, and Admin logout succeeded.
+
+Tool output and tool-output continuation were verified in the controlled automated harness. The Owner's live evidence covers Native Codex connectivity and completed executions. Both builds and focused checks passed at their recorded checkpoints. Historical Admin and privilege fixtures and the older migration-027 snapshot retain their baseline failures. See the [Task 2.4 report](docs/task-2.4-customers-commerce-management.md) and [remaining roadmap](README.md#roadmap-after-task-24).
+
 # Task 2.2R ? Source-driven Catalog
 
 The current Catalog publishes subscription versions with immutable `INHERIT_SOURCE` access. The approved Source, canonical allowance, purchased term and Gateway scope remain the admission authority. Migration 028 preserves historical explicit rights. Migration 029 adds Source intake and revision-bound observations for `/v1/models`. Model discovery records upstream-reported identifiers and carries no commercial approval authority. [Implementation and Owner acceptance](docs/task-2.3-source-inventory-model-discovery.md)

@@ -1,3 +1,4 @@
+import { identifierItem } from "../../components/IdentifierValue";
 import { Button, Drawer, Form, Input, Select, Space } from "antd";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -56,10 +57,11 @@ export function TierList({ productId, tierId, onDetail }: {
         { title: "Status", dataIndex: "status", render: value => <StatusTag status={value} /> },
         { title: "Actions", render: (_, row) => <Button size="small" onClick={() => setEditing(row)}>Edit</Button> },
       ]} />
-    {selected && <Drawer open title="Service tier details" onClose={() => choose()} size={620}>
+    {selected && <Drawer open title="Service tier details" onClose={() => choose()} size="min(620px, 100vw)">
       <QueryContent query={tier}>{row => <>
-        <NamedDetails record={row} extra={[
+        <NamedDetails record={row} primaryIdLabel="Service Tier ID" extra={[
           { key: "product", label: "Product", children: <Link to={`/catalog/products/${productId}?tab=tiers`}>View product</Link> },
+          identifierItem("Product ID", row.product_id),
           { key: "updated", label: "Updated", children: utc(row.updated_at) },
         ]} />
         <h2>Requirements</h2>

@@ -491,3 +491,43 @@ textarea {
 .source-panel > h2:first-child {
   margin-top: 0;
 }
+
+.commerce-section,
+.commerce-tabs {
+  margin-block-start: 16px;
+}
+.commerce-segment {
+  margin-block-end: 12px;
+}
+.commerce-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.commerce-date input {
+  width: 146px;
+}
+
+.commerce-selector {
+  width: 200px;
+  max-width: 100%;
+}
+.commerce-section > h2 {
+  font-size: 16px;
+}
+
+.identifier-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+.identifier-value code {
+  font-size: 0.875em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.identifier-value .ant-btn {
+  flex: 0 0 auto;
+}

@@ -1,3 +1,4 @@
+import { identifierItem } from "../../components/IdentifierValue";
 import { useRef, useState } from "react";
 import { Alert, App, Button, Descriptions, Drawer, Form, Input, Select, Space, Table, Tabs } from "antd";
 import { useMutation } from "@tanstack/react-query";
@@ -7,10 +8,11 @@ import type { Category, Page, Product, ServiceTier } from "../../api/contracts";
 import { ErrorState, PageTitle, StatusTag } from "../../components/shared";
 import { useCatalogOptions } from "../catalog/queries";
 import { CatalogTable, option, QueryContent, useDebouncedSearch, utc } from "../catalog/shared";
+import { Allocations } from "./Allocations";
 import { Eligibility } from "./Eligibility";
 import { LifecycleActions, SourceActionError, SourceNameField, SourceValidationModel, sourceOrigins } from "./Lifecycle";
 
-import { label, useSourceRead, useSourceRefresh, type Discovery, type SourceRow } from "./data";
+import { label, useSourceProfiles, useSourceRead, useSourceRefresh, type Discovery, type SourceRow } from "./data";
 const origin = { MANUAL: "Manual", EXTERNAL_PURCHASED: "Externally purchased" };
 const statusOptions = ["ACTIVE", "DISABLED", "EXHAUSTED", "EXPIRED", "INVALID"].map(value => ({ value, label: label(value) }));
 const listSize = 20;
@@ -212,13 +214,18 @@ function SourceRecord({ source, path }: { source: SourceRow; path: string }) {
   const { inventory } = source;
   const [params, setParams] = useSearchParams();
   const requestedTab = params.get("tab");
+  const activeTab = requestedTab && ["models", "eligibility", "allocation"].includes(requestedTab) ? requestedTab : "overview";
+  const profiles = useSourceProfiles<{ identity: { credentialRevisionId: string | null } }>(path, 1, activeTab === "overview");
   return <>
     <PageTitle title={source.name} description="Review the Source connection, discovery and allowance."
       action={<Link to="/sources">Back to Source Inventory</Link>} />
-    <Tabs activeKey={requestedTab && ["models", "eligibility", "allocation"].includes(requestedTab) ? requestedTab : "overview"}
+    <Tabs activeKey={activeTab}
       onChange={tab => setParams(tab === "overview" ? {} : { tab }, { replace: true })} items={[
       { key: "overview", label: "Overview", children: <section className="surface source-panel">
         <Descriptions column={1} items={[
+          identifierItem("Source ID", source.id),
+          identifierItem("Current Credential Revision ID", profiles.isError ? undefined : profiles.data?.identity.credentialRevisionId,
+            profiles.isError ? "Unavailable" : profiles.isPending ? "Loading…" : "Not recorded"),
           { key: "status", label: "Source status", children: <StatusTag status={source.status} /> },
           { key: "origin", label: "Origin", children: origin[source.source_type] },
           { key: "product", label: "Product", children: inventory.productName ?? "Unspecified" },
@@ -226,7 +233,6 @@ function SourceRecord({ source, path }: { source: SourceRow; path: string }) {
           { key: "supplier", label: "Supplier reference", children: inventory.supplierReference ?? "Unspecified" },
           { key: "base", label: "Base URL", children: <code>{source.base_url}</code> },
           { key: "expires", label: "Declared validity", children: source.expires_at ? utc(source.expires_at) : "Unspecified" },
-          { key: "id", label: "Source ID", children: <code>{source.id}</code> },
         ]} />
         <LifecycleActions source={source} path={path} />
         {disable.isError && <ErrorState error={disable.error} />}
@@ -239,18 +245,7 @@ function SourceRecord({ source, path }: { source: SourceRow; path: string }) {
       </section> },
       { key: "models", label: "Models", children: <Models source={source} path={path} /> },
       { key: "eligibility", label: "Eligibility & history", children: <Eligibility source={source} path={path} /> },
-      { key: "allocation", label: "Allocation", children: <section className="surface source-panel">
-        <Descriptions column={1} items={[
-          { key: "allowance", label: "Canonical allowance", children: inventory.allowanceId ? <code>{inventory.allowanceId}</code> : "Identity unresolved" },
-          { key: "claim", label: "Allowance claim", children: inventory.claim ? label(inventory.claim.state) : "No recorded claim" },
-          { key: "assignment", label: "Source assignment", children: label(source.allocation_state) },
-          ...(source.customer_name ? [{ key: "customer", label: "Assigned customer", children: source.customer_name }] : []),
-          ...(inventory.claim?.entitlementId ? [{ key: "subscription", label: "Subscription ID", children: <code>{inventory.claim.entitlementId}</code> }] : []),
-          ...(inventory.claim?.expiresAt ? [{ key: "expiry", label: "Subscription expiry", children: utc(inventory.claim.expiresAt) }] : []),
-          ...(inventory.claim?.revokedAt ? [{ key: "revoked", label: "Subscription revoked", children: utc(inventory.claim.revokedAt) }] : []),
-          ...(inventory.claim && inventory.claim.sourceId !== source.id ? [{ key: "claimed-source", label: "Claimed Source", children: <Link to={`/sources/${inventory.claim.sourceId}`}>View Source sharing this allowance</Link> }] : []),
-        ]} />
-      </section> },
+      { key: "allocation", label: "Allocation", children: <Allocations source={source} active={activeTab === "allocation"} /> },
     ]} />
   </>;
 }

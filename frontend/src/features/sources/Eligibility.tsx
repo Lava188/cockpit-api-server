@@ -6,7 +6,7 @@ import type { Page, Plan, PlanVersion, Product } from "../../api/contracts";
 import { ErrorState, Pager } from "../../components/shared";
 import { useCatalogOptions } from "../catalog/queries";
 import { option, QueryContent, utc } from "../catalog/shared";
-import { label, useSourceRead, useSourceRefresh, type SourceRow } from "./data";
+import { label, useSourceProfiles, useSourceRead, useSourceRefresh, type SourceRow } from "./data";
 
 const evidenceKinds = ["IDENTITY", "INDEPENDENCE", "PRODUCT_TIER", "RESPONSES_PROTOCOL", "AGENT_CAPABILITY",
   "ALLOWANCE_RESET", "SOURCE_VALIDITY", "COMMERCIAL_AUTHORIZATION", "MODEL_MAPPINGS"];
@@ -63,7 +63,7 @@ export function Eligibility({ source, path }: { source: SourceRow; path: string 
   const products = useCatalogOptions<Product>("products");
   const plans = useCatalogOptions<Plan>("plans", { parent: product, enabled: Boolean(product), filters: { commercialKind: "SUBSCRIPTION" } });
   const versions = useCatalogOptions<PlanVersion>("versions", { parent: plan, enabled: Boolean(plan) });
-  const history = useSourceRead<History>(`${path}/profiles?limit=20&offset=${(page - 1) * 20}`);
+  const history = useSourceProfiles<History>(path, page);
   const preview = useSourceRead<Compatibility>(`${path}/compatibility/${version}`, Boolean(version));
   const versionRow = versions.data?.find(row => row.id === version);
   const canDeclare = source.status === "ACTIVE" && history.data && !history.data.identity.internalOnly;

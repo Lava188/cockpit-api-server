@@ -1,3 +1,4 @@
+import { identifierItem } from "../../components/IdentifierValue";
 import { Alert, App, Button, Descriptions, Drawer, Form, Input, Select, Space, Table } from "antd";
 import type { TableColumnsType } from "antd";
 import type { UseQueryResult } from "@tanstack/react-query";
@@ -20,7 +21,7 @@ export function useDebouncedSearch(value: string) {
   return term;
 }
 
-export function CatalogTable<T extends { id: string }>({ query, columns, page, setPage, empty, toolbar, width = 750, filtering = false }: {
+export function CatalogTable<T extends object>({ query, columns, page, setPage, empty, toolbar, width = 750, filtering = false, rowKey = "id" }: {
   query: UseQueryResult<Page<T>>;
   columns: TableColumnsType<T>;
   page: number;
@@ -29,6 +30,7 @@ export function CatalogTable<T extends { id: string }>({ query, columns, page, s
   toolbar?: ReactNode;
   width?: number;
   filtering?: boolean;
+  rowKey?: string;
 }) {
   const loading = query.isFetching || filtering;
   return (
@@ -38,7 +40,7 @@ export function CatalogTable<T extends { id: string }>({ query, columns, page, s
         <Button loading={loading} onClick={() => void query.refetch()}>Refresh</Button>
       </div>
       {query.isError ? <ErrorState error={query.error} retry={() => void query.refetch()} /> :
-        <Table<T> rowKey="id" size="small" pagination={false} scroll={{ x: width }}
+        <Table<T> rowKey={rowKey} size="small" pagination={false} scroll={{ x: width }}
           columns={columns} dataSource={query.data?.data ?? []} loading={loading}
           locale={{ emptyText: empty }} />}
       <Pager page={page} count={query.data?.data.length ?? 0} total={query.data?.total}
@@ -136,14 +138,15 @@ export function StatusField({ plan = false }: { plan?: boolean }) {
   </Form.Item>;
 }
 
-export function NamedDetails({ record, extra = [] }: {
+export function NamedDetails({ record, primaryIdLabel, extra = [] }: {
+  primaryIdLabel: string;
   record: { id: string; name: string; code: string; status: string; description?: string | null };
   extra?: { key: string; label: string; children: ReactNode }[];
 }) {
   return <Descriptions className="catalog-details" size="small" bordered column={1} items={[
+    identifierItem(primaryIdLabel, record.id),
     { key: "name", label: "Name", children: record.name },
     { key: "code", label: "Code", children: <code>{record.code}</code> },
-    { key: "id", label: "ID", children: <code>{record.id}</code> },
     { key: "status", label: "Status", children: <StatusTag status={record.status} /> },
     ...(record.description === undefined ? [] : [{ key: "description", label: "Description", children: record.description || "—" }]),
     ...extra,

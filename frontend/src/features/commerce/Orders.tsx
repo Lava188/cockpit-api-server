@@ -1,0 +1,243 @@
+import { identifierField } from "../../components/IdentifierValue";
+import { useState } from "react";
+import { Alert, Segmented, Tabs } from "antd";
+import { Link, useParams, useSearchParams } from "react-router";
+import { PageTitle } from "../../components/shared";
+import { CatalogTable, QueryContent } from "../catalog/shared";
+import { durationLabel } from "../catalog/terms";
+import { label } from "../sources/data";
+import { keyLink, subscriptionLink, useCommercePage, useCommerceRead, type Allocation, type Fulfillment, type Order, type Payment } from "./data";
+import { CustomerLink, CustomerPicker, RecordDetails, RecordScope, State, when } from "./shared";
+
+function orderPayment(order: Order) {
+  if (order.internalGrant) return "No payment required";
+  if (["FULFILLED", "PAID_PENDING_FULFILLMENT"].includes(order.status)) return "Paid";
+  if (order.paymentFactCount || order.status === "PAYMENT_RECONCILIATION") return "Needs reconciliation";
+  if (order.status === "EXPIRED") return "Expired";
+  return "Unpaid";
+}
+
+function orderFulfillment(order: Order) {
+  if (order.fulfillment) return "Delivered";
+  if (order.reviewRequired || order.status === "PAYMENT_RECONCILIATION") return "Needs attention";
+  if (["CANCELLED", "EXPIRED"].includes(order.status)) return "Cancelled";
+  return "Pending";
+}
+
+const paymentFulfillment = (payment: Payment) => ({
+  FULFILLED: "Delivered", REVIEW: "Needs attention", OUTSTANDING: "Pending",
+})[payment.fulfillment];
+
+const orderLink = (id: string) => `/orders/${id}`;
+const paymentLink = (id: string) => `/orders/payments/${id}`;
+const shortId = (id: string) => id.slice(0, 8);
+
+const reasonLabels: Record<string, string> = {
+  INTERNAL_GRANT: "Owner-authorized internal grant",
+  ADDITIONAL_PAYMENT: "Another verified payment is linked to this order.",
+  PRICE_MISMATCH: "The recorded amount differs from the order.",
+  CURRENCY_MISMATCH: "The recorded currency differs from the order.",
+  PURCHASED_INTERVAL_ELAPSED: "The purchased validity interval has elapsed.",
+  COMPATIBILITY_LOST: "The Source no longer satisfies the fulfillment conditions.",
+};
+const reasonText = (value: string) => reasonLabels[value] ?? label(value);
+
+export function OrdersAndPayments() {
+  const [params, setParams] = useSearchParams();
+  return <>
+    <PageTitle title="Orders & Payments" description="Review reservations, verified payment records and delivery outcomes." />
+    <Alert type="info" showIcon title="Commerce records are read-only in the dashboard." />
+    <CommerceTabs tab={params.get("tab") ?? undefined} changeTab={tab => setParams(tab === "orders" ? {} : { tab }, { replace: true })} />
+  </>;
+}
+
+export function CommerceTabs({ customerId, tab, changeTab }: {
+  customerId?: string; tab?: string; changeTab?: (value: string) => void;
+}) {
+  const [localTab, setLocalTab] = useState("orders");
+  const requested = tab ?? localTab;
+  return <Tabs destroyOnHidden className="commerce-tabs"
+    activeKey={["payments", "fulfillment", "reservations"].includes(requested) ? requested : "orders"}
+    onChange={changeTab ?? setLocalTab} items={[
+      { key: "orders", label: "Orders", children: <OrdersTable customerId={customerId} /> },
+      { key: "payments", label: "Payments", children: <PaymentsTable customerId={customerId} /> },
+      { key: "fulfillment", label: "Fulfillment", children: <FulfillmentTables customerId={customerId} /> },
+      { key: "reservations", label: "Reservations", children: <OrdersTable key="reservations" customerId={customerId} reservations /> },
+    ]} />;
+}
+
+function OrdersTable({ customerId, reservations }: { customerId?: string; reservations?: boolean }) {
+  const [page, setPage] = useState(1);
+  const [customer, setCustomer] = useState<string>();
+  const query = useCommercePage<Order>(reservations ? "/admin/inventory/reservations" : "/admin/orders", page, { customerId: customerId ?? customer });
+  return <CatalogTable query={query} rowKey="orderId" page={page} setPage={setPage} width={customerId ? 785 : 895}
+    empty={reservations ? "No reserved or quarantined claims in this view." : "No orders in this view."}
+    toolbar={!customerId && <CustomerPicker value={customer} change={value => { setCustomer(value); setPage(1); }} />}
+    columns={[
+      { title: "Order", render: (_, row) => <>
+        <Link to={orderLink(row.orderId)}>{row.planName ?? "View order"} · {shortId(row.orderId)}</Link>
+        <div><RecordScope synthetic={row.syntheticOnly} internal={row.internalGrant} /></div>
+      </> },
+      ...(!customerId ? [{ title: "Customer", render: (_: unknown, row: Order) => <CustomerLink id={row.customerId} name={row.customerName} /> }] : []),
+      { title: "Payment", render: (_, row) => <State value={orderPayment(row)} /> },
+      { title: "Fulfillment", render: (_, row) => <State value={orderFulfillment(row)} /> },
+      { title: "Claim", render: (_, row) => <State value={label(row.claimState)} /> },
+      { title: reservations ? "Payment deadline" : "Created", render: (_, row) => when(reservations ? row.paymentDeadline : row.createdAt) },
+    ]} />;
+}
+
+function PaymentsTable({ customerId, orderId, obligations = false }: { customerId?: string; orderId?: string; obligations?: boolean }) {
+  const [page, setPage] = useState(1);
+  const [customer, setCustomer] = useState<string>();
+  const query = useCommercePage<Payment>(obligations ? "/admin/fulfillment/obligations" : "/admin/payments", page, { customerId: customerId ?? customer, orderId });
+  return <CatalogTable query={query} rowKey="paymentId" page={page} setPage={setPage} width={customerId ? 700 : 820}
+    empty={obligations ? "No outstanding payment obligations in this view." : "No verified payment facts in this view."}
+    toolbar={!customerId && !orderId && <CustomerPicker value={customer} change={value => { setCustomer(value); setPage(1); }} />}
+    columns={[
+      { title: "Payment", render: (_, row) => <>
+        <Link to={paymentLink(row.paymentId)}>{row.provider} · {shortId(row.paymentId)}</Link>
+        <div><RecordScope synthetic={row.syntheticOnly} /></div>
+      </> },
+      ...(!customerId ? [{ title: "Customer", render: (_: unknown, row: Payment) => <CustomerLink id={row.customerId} name={row.customerName} /> }] : []),
+      { title: "Recorded amount", render: (_, row) => `${row.amount} ${row.currency}` },
+      { title: "Verified", render: (_, row) => when(row.verifiedAt) },
+      { title: "Fulfillment", render: (_, row) => <>
+        <State value={paymentFulfillment(row)} />
+        {(row.reason || row.exception) && <div className="metadata">{reasonText(row.reason ?? row.exception!)}</div>}
+      </> },
+    ]} />;
+}
+
+function FulfillmentTables({ customerId }: { customerId?: string }) {
+  const [kind, setKind] = useState("delivered");
+  return <>
+    <Segmented aria-label="Fulfillment records" className="commerce-segment"
+      value={kind} onChange={setKind} options={[{ value: "delivered", label: "Delivered packages" }, { value: "obligations", label: "Outstanding obligations" }]} />
+    {kind === "delivered" ? <AllocationsTable customerId={customerId} /> : <PaymentsTable customerId={customerId} obligations />}
+  </>;
+}
+
+function AllocationsTable({ customerId }: { customerId?: string }) {
+  const [page, setPage] = useState(1);
+  const [customer, setCustomer] = useState<string>();
+  const query = useCommercePage<Allocation>("/admin/allocations", page, { customerId: customerId ?? customer });
+  return <CatalogTable query={query} rowKey="allocationId" page={page} setPage={setPage} width={customerId ? 700 : 815}
+    empty="No fulfilled allocations in this view."
+    toolbar={!customerId && <CustomerPicker value={customer} change={value => { setCustomer(value); setPage(1); }} />}
+    columns={[
+      { title: "Order", render: (_, row) => <>
+        <Link to={`${orderLink(row.orderId)}#fulfillment`}>Order {shortId(row.orderId)}</Link>
+        <div><RecordScope synthetic={row.syntheticOnly} internal={row.internalGrant} /></div>
+      </> },
+      ...(!customerId ? [{ title: "Customer", render: (_: unknown, row: Allocation) => <CustomerLink id={row.customerId} name={row.customerName} /> }] : []),
+      { title: "Source", render: (_, row) => <Link to={`/sources/${row.sourceId}?tab=allocation`}>{row.sourceName ?? "View Source"}</Link> },
+      { title: "Subscription", render: (_, row) => <Link to={subscriptionLink(row.customerId, row.entitlementId)}>View subscription</Link> },
+      { title: "Fulfilled", render: (_, row) => when(row.fulfilledAt) },
+      { title: "Key delivery", render: (_, row) => <State value={label(row.delivery)} /> },
+    ]} />;
+}
+
+export function OrderDetail() {
+  const { orderId = "" } = useParams();
+  const query = useCommerceRead<Order>(`/admin/orders/${encodeURIComponent(orderId)}`);
+  return <QueryContent query={query}>{order => <OrderRecord key={order.orderId} order={order} />}</QueryContent>;
+}
+
+function OrderRecord({ order }: { order: Order }) {
+  const allocation = useCommerceRead<Allocation>(`/admin/orders/${order.orderId}/allocation`, Boolean(order.fulfillment));
+  return <>
+    <PageTitle title={`Order ${shortId(order.orderId)}`} description={order.planName ?? "Order records and purchased terms"}
+      action={<Link to="/orders">Back to orders</Link>} />
+    <section className="surface source-panel">
+      <RecordScope synthetic={order.syntheticOnly} internal={order.internalGrant} />
+      {order.outstandingPaymentCount > 0 && <Alert showIcon type="warning"
+        title={`${order.outstandingPaymentCount} verified payment ${order.outstandingPaymentCount === 1 ? "fact requires" : "facts require"} fulfillment or review.`} />}
+      <RecordDetails fields={[
+        identifierField("Order ID", order.orderId),
+        ["Customer", <CustomerLink id={order.customerId} name={order.customerName} />],
+        identifierField("Customer ID", order.customerId),
+        ["Plan version", <Link to={`/catalog/plans/${order.planId}?versionId=${order.planVersionId}`}>{order.planName ?? "Plan"} · v{order.version}</Link>],
+        identifierField("Plan Version ID", order.planVersionId),
+        identifierField("Plan ID", order.planId),
+        identifierField("Product ID", order.productId),
+        identifierField("Service Tier ID", order.tierId),
+        ["Order amount", order.internalGrant ? "Internal grant" : `${order.priceAmount} ${order.currency}`],
+        ["Duration", durationLabel(order.durationSeconds)],
+        ["Created", when(order.createdAt)],
+        ["Payment deadline", order.internalGrant ? "Not applicable" : when(order.paymentDeadline)],
+        ["Payment", <State value={orderPayment(order)} />],
+        ["Payment window closed", order.internalGrant ? "Not applicable" : when(order.paymentClosedAt)],
+        ["Fulfillment", <State value={orderFulfillment(order)} />],
+        ["Reservation claim", <State value={label(order.claimState)} />],
+        identifierField("Canonical Allowance ID", order.allowanceId),
+        ["Claimed Source", <Link to={`/sources/${order.sourceId}?tab=allocation`}>View Source</Link>],
+        identifierField("Source ID", order.sourceId),
+        ["Recorded reason", order.reason ? reasonText(order.reason) : "—"],
+      ]} />
+    </section>
+    <section className="surface source-panel commerce-section" id="fulfillment">
+      <h2>Fulfillment</h2>
+      {order.fulfillment ? <FulfillmentDetails record={order.fulfillment} /> : <p>No completed fulfillment is recorded.</p>}
+      {order.fulfillment && <QueryContent query={allocation}>{row => <RecordDetails fields={[
+        ["Allocated Source", <Link to={`/sources/${row.sourceId}?tab=allocation`}>{row.sourceName ?? "View Source"}</Link>],
+        identifierField("Assignment ID", row.assignmentId),
+      ]} />}</QueryContent>}
+    </section>
+    <div className="commerce-section">
+      <h2>Payment records</h2>
+      <PaymentsTable customerId={order.customerId} orderId={order.orderId} />
+    </div>
+  </>;
+}
+
+function FulfillmentDetails({ record, showPayment = true }: { record: Fulfillment; showPayment?: boolean }) {
+  const delivery = { ACKNOWLEDGED: "Acknowledged", REQUIRED: "Acknowledgement pending", UNCERTAIN: "Delivery uncertain" };
+  return <RecordDetails fields={[
+    identifierField("Allocation ID", record.allocationId),
+    ["Fulfilled at", when(record.fulfilledAt)],
+    ["Subscription", <Link to={subscriptionLink(record.customerId, record.entitlementId)}>View subscription</Link>],
+    identifierField("Entitlement ID", record.entitlementId),
+    ["Payment used for fulfillment", record.paymentId ? <Link to={paymentLink(record.paymentId)}>View payment</Link> : "No payment recorded"],
+    ...(showPayment ? [identifierField("Payment ID used for fulfillment", record.paymentId)] : []),
+    ["Restricted package key", <Link to={keyLink(record.customerId, record.keyId)}>View key · generation {record.generation}</Link>],
+    identifierField("Package Key ID", record.keyId),
+    ["Key delivery", <State value={delivery[record.delivery]} />],
+  ]} />;
+}
+
+export function PaymentDetail() {
+  const { paymentId = "" } = useParams();
+  const query = useCommerceRead<Payment>(`/admin/payments/${encodeURIComponent(paymentId)}`);
+  return <QueryContent query={query}>{payment => <PaymentRecord record={payment} />}</QueryContent>;
+}
+
+function PaymentRecord({ record }: { record: Payment }) {
+  const order = useCommerceRead<Order>(`/admin/orders/${record.orderId}`, record.fulfillment === "FULFILLED");
+  return <>
+    <PageTitle title={`Payment ${shortId(record.paymentId)}`} description="Verified payment fact and fulfillment outcome."
+      action={<Link to="/orders?tab=payments">Back to payments</Link>} />
+    <section className="surface source-panel">
+      {record.syntheticOnly && <Alert type="warning" showIcon title="Synthetic payment fixture. No real money was received." />}
+      <RecordDetails fields={[
+        identifierField("Payment ID", record.paymentId),
+        ["Customer", <CustomerLink id={record.customerId} name={record.customerName} />],
+        ["Order", <Link to={orderLink(record.orderId)}>View order</Link>],
+        identifierField("Order ID", record.orderId),
+        ["Recorded amount", `${record.amount} ${record.currency}`],
+        ["Provider", record.provider],
+        ["Merchant realm", record.merchantRealm],
+        ["Verification", label(record.verificationMethod)],
+        ["Payment succeeded", when(record.succeededAt)],
+        ["Fact received", when(record.receivedAt)],
+        ["Verified", when(record.verifiedAt)],
+        ["Fulfillment", <State value={paymentFulfillment(record)} />],
+        ["Exception", record.exception ? reasonText(record.exception) : "—"],
+        ["Outstanding reason", record.reason ? reasonText(record.reason) : "—"],
+        ["Scheduled retry", when(record.nextRetryAt)],
+      ]} />
+      {record.fulfillment === "FULFILLED" && <QueryContent query={order}>{result =>
+        result.fulfillment?.paymentId === record.paymentId ? <FulfillmentDetails record={result.fulfillment} showPayment={false} /> : null
+      }</QueryContent>}
+    </section>
+  </>;
+}

@@ -4,7 +4,7 @@ import { internalGatewayAllowed } from '../config.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable, NotFoundException, ConflictException, BadRequestException, ServiceUnavailableException, HttpException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import { auditedMutation, businessError } from './mutation.js';
+import { AdminActionConflict, auditedMutation, businessError } from './mutation.js';
 import { DatabaseService } from '../database/database.module.js';
 import { AdminDatabase } from './database.js';
 import { ApiKeysRepository } from '../api-keys/api-keys.module.js';
@@ -19,7 +19,8 @@ import { SourceOperations } from './source-operations.js';
 import { SourceLifecycle } from './source-lifecycle.js';
 import * as v from './validation.js';
 const customerColumns='id,name,active,created_at,updated_at';
-const keyColumns='id,client_id,label,active,expires_at,revoked_at,created_at,policy_type,preferred_entitlement_id,auto_switch';
+const keyCondition=`CASE WHEN k.revoked_at IS NOT NULL THEN 'REVOKED'
+  WHEN NOT k.active THEN 'DISABLED' WHEN k.expires_at<=statement_timestamp() THEN 'EXPIRED' ELSE 'ACTIVE' END`;
 const sourceColumns=`s.id,s.name,s.provider,s.base_url,s.source_type,s.assignment_mode,s.supported_models,s.status,s.expires_at,s.created_at,s.updated_at,
   a.id AS assignment_id,a.client_id AS customer_id,c.name AS customer_name,
   ${inventoryState('s','clock.as_of')}`;
@@ -42,7 +43,7 @@ export class AdminManagement {
   private async customer(c:PoolClient,id:string,active=false) {
     const row=(await c.query(`SELECT ${customerColumns} FROM public.clients WHERE id=$1 FOR NO KEY UPDATE`,[v.uuid(id)])).rows[0];
     if (!row) throw new NotFoundException();
-    if (active && !row.active) throw new ConflictException('Customer disabled');
+    if (active && !row.active) throw new AdminActionConflict('customer_disabled');
     return row;
   }
 
@@ -63,10 +64,11 @@ export class AdminManagement {
     });
   }
   async listCustomers(query:unknown) {
-    const q=v.object(query,['search','active','limit','offset']);const f=new Filters();
+    const q=v.object(query,['search','active','limit','offset','includeTotal']);const f=new Filters();
     if(q.search!==undefined)f.add('name',`%${v.text(q.search)}%`,'ILIKE');
     if(q.active!==undefined)f.add('active',v.enumeration(q.active,['true','false'])==='true');
-    return this.list(`SELECT ${customerColumns} FROM public.clients`,f,q);
+    const total=q.includeTotal===undefined ? false : v.enumeration(q.includeTotal,['true'])==='true';
+    return this.list(`SELECT ${customerColumns} FROM public.clients`,f,q,undefined,total);
   }
   async getCustomer(id:string) {
     const row=(await this.db.pool.query(`SELECT ${customerColumns} FROM public.clients WHERE id=$1`,[v.uuid(id)])).rows[0];
@@ -109,11 +111,20 @@ export class AdminManagement {
       return {id:key.id,result:{id:key.id,customerId:id,apiKey:key.raw,label,expiresAt:expires,policy_type:'UNIVERSAL',preferred_entitlement_id:null,auto_switch:true,live_gateway_policy_enforced:mode!=='off'},metadata:{customerId:id}};
     });
   }
-  async listKeys(id:string,query:unknown) {
-    await this.getCustomer(id);const q=v.object(query,['limit','offset']);const f=new Filters();f.add('client_id',id);
-    const keys=await this.list(`SELECT ${keyColumns} FROM public.api_keys`,f,q);
-    const enforce=(this.config.get('GATEWAY_EXECUTION_MODE') ?? 'off')!=='off';
-    return {...keys,data:keys.data.map(key=>({...key,live_gateway_policy_enforced:enforce}))};
+  async listKeys(query:unknown,customerId?:string) {
+    const q=v.object(query,['limit','offset','status','keyId',...(customerId?[]:['customerId'])]);
+    if (customerId) await this.getCustomer(customerId);
+    const f=new Filters();
+    const customer=customerId ?? q.customerId;
+    if (customer!==undefined) f.add('k.client_id',v.uuid(customer));
+    if (q.keyId!==undefined) f.add('k.id',v.uuid(q.keyId));
+    if (q.status!==undefined) f.add(keyCondition,v.enumeration(q.status,['ACTIVE','EXPIRED','REVOKED','DISABLED']));
+    const keys=await this.list(`SELECT k.id,k.client_id,k.label,k.active,k.expires_at,k.revoked_at,k.created_at,
+      k.policy_type,k.preferred_entitlement_id,k.auto_switch,c.name AS customer_name,c.active AS customer_active,
+      ${keyCondition} AS lifecycle_condition,public.commerce_is_package_key(k.client_id,k.id) AS package_key
+      FROM public.api_keys k JOIN public.clients c ON c.id=k.client_id`,f,q,'k');
+    const mode=this.config.get<string>('GATEWAY_EXECUTION_MODE') ?? 'off';
+    return {...keys,data:keys.data.map(key=>({...key,gateway_mode:mode,live_gateway_policy_enforced:mode!=='off'}))};
   }
   revokeKey(admin:string,customerId:string,keyId:string,body:unknown) {
     v.uuid(customerId);v.uuid(keyId);v.object(body ?? {},[]);
@@ -337,8 +348,19 @@ export class AdminManagement {
     const {from,to}=v.range(q);if(from)f.add('created_at',from,'>=');if(to)f.add('created_at',to,'<=');
     return this.list('SELECT id,admin_id,action,target_type,target_id,metadata,created_at FROM public.admin_audit_logs',f,q);
   }
-  private async list(sql:string,f:Filters,q:v.Input,alias?:string) {
-    const suffix=f.sql()+` ORDER BY ${alias?alias+'.':''}created_at DESC,${alias?alias+'.':''}id DESC`+f.pagination(q);
-    return {data:(await this.db.pool.query(sql+suffix,f.values)).rows,...v.page(q)};
+  private async list(sql:string,f:Filters,q:v.Input,alias?:string,includeTotal=false) {
+    const filtered=sql+f.sql();
+    const order=` ORDER BY ${alias?alias+'.':''}created_at DESC,${alias?alias+'.':''}id DESC`;
+    const pagination=f.pagination(q);
+    const bounds=v.page(q);
+    if (!includeTotal) {
+      return {data:(await this.db.pool.query(filtered+order+pagination,f.values)).rows,...bounds};
+    }
+    // Count and page share a snapshot, including for an offset past the end.
+    const {rows}=await this.db.pool.query(`WITH filtered AS NOT MATERIALIZED (${filtered})
+      SELECT page_rows.*, totals.result_total
+      FROM (SELECT count(*) AS result_total FROM filtered) totals
+      LEFT JOIN (SELECT * FROM filtered${order}${pagination}) page_rows ON true${order}`,f.values);
+    return {data:rows.filter(row=>row.id!==null).map(({result_total,...row})=>row),...bounds,total:Number(rows[0].result_total)};
   }
 }

@@ -423,8 +423,11 @@ throw Error('Sandbox read the private canary');
 } finally {
   if ($probePath) { Remove-Item -LiteralPath $probePath -ErrorAction SilentlyContinue }
   Remove-Item Env:SHOP_TNS_API_KEY -ErrorAction SilentlyContinue
-  if ($priorCodexHome) { $env:CODEX_HOME = $priorCodexHome }
-  else { Remove-Item Env:CODEX_HOME -ErrorAction SilentlyContinue }
+  if ($null -eq $priorCodexHome) {
+    Remove-Item Env:CODEX_HOME -ErrorAction SilentlyContinue
+  } else {
+    $env:CODEX_HOME = $priorCodexHome
+  }
 }
 ~~~
 

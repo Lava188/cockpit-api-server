@@ -23,7 +23,8 @@ export class AdminController {
   @Get('customers/:customerId') customer(@Param('customerId') id:string) { return this.service.getCustomer(id); }
   @Patch('customers/:customerId') update(@Req() r:AdminRequest,@Param('customerId') id:string,@Body() b:unknown) { return this.service.updateCustomer(r.admin.id,id,b); }
   @Post('customers/:customerId/api-keys') issue(@Req() r:AdminRequest,@Param('customerId') id:string,@Body() b:unknown) { return this.service.issueKey(r.admin.id,id,b); }
-  @Get('customers/:customerId/api-keys') keys(@Param('customerId') id:string,@Query() q:unknown) { return this.service.listKeys(id,q); }
+  @Get('api-keys') allKeys(@Query() q:unknown) { return this.service.listKeys(q); }
+  @Get('customers/:customerId/api-keys') keys(@Param('customerId') id:string,@Query() q:unknown) { return this.service.listKeys(q,id); }
   @Post('customers/:customerId/api-keys/:apiKeyId/revoke') revoke(@Req() r:AdminRequest,@Param('customerId') id:string,@Param('apiKeyId') key:string,@Body() b:unknown) { return this.service.revokeKey(r.admin.id,id,key,b); }
   @Post('sources') import(@Req() r:AdminRequest,@Body() b:unknown) { return this.service.importSource(r.admin.id,b); }
   @Post('sources/validate-and-save') @HttpCode(200)

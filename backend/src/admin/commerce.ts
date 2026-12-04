@@ -168,9 +168,21 @@ export class CommerceReads {
   }
 
   orders(query: unknown, blockingOnly=false) {
-    const input=v.object(query,['limit','offset','customerId']);
+    const input=v.object(query,['limit','offset','customerId',...(blockingOnly ? [] : ['attention'])]);
     const {limit,offset}=v.page(input);
-    return this.read(null,limit,offset,blockingOnly,input.customerId===undefined ? null : v.uuid(input.customerId));
+    const customer=input.customerId===undefined ? null : v.uuid(input.customerId);
+    if (input.attention!==undefined) {
+      v.enumeration(input.attention,['payment-reconciliation']);
+      return this.reconciliation(limit,offset,customer);
+    }
+    return this.read(null,limit,offset,blockingOnly,customer);
+  }
+
+  private async reconciliation(limit:number,offset:number,customer:string|null) {
+    try {
+      return (await this.db.pool.query('SELECT public.admin_operations_attention_orders($1,$2,$3) AS result',
+        [limit,offset,customer])).rows[0].result;
+    } catch (error) { businessError(error); }
   }
 
   order(id: string, query: unknown) {

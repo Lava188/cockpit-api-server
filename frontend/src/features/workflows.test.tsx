@@ -40,6 +40,18 @@ beforeEach(() => {
           }),
         );
       if (path === "/admin/auth/logout") return new Response('{"ok":true}');
+      if (path.startsWith("/admin/operations/overview?"))
+        return new Response(JSON.stringify({
+          business: {
+            asOf: "2026-12-04T00:00:00Z", customers: 0, activeCustomers: 0, activeSubscriptions: 0,
+            expiringSubscriptions: 0, ordersNeedingAttention: 0, paymentReconciliation: 0,
+            outstandingOrders: 0, eligibleAllowances: 0, revenue: [], sourceInventory: [], orders: [], expiring: [], sourceProblems: [],
+          },
+          usage: { summary: { attempts: 0, completed: 0, failed: 0, cancelled: 0, pending: 0, unsuccessful: 0, measured: 0, tokens: null },
+            series: [], protocols: [], provenance: [] },
+          runtime: { mode: "off", backend: "ok", database: "ok", readiness: "unavailable" },
+        }));
+      if (path.startsWith("/admin/audit-logs?")) return new Response('{"data":[],"limit":5,"offset":0,"total":0}');
       if (path.startsWith("/admin/categories?")) {
         const query = new URL(path, "http://localhost").searchParams;
         const offset = Number(query.get("offset"));
@@ -161,11 +173,61 @@ it("edits name with an immutable code and warns about availability", async () =>
 it("renders truthful Overview metrics and supports sidebar collapse", async () => {
   mount("/");
   expect(await screen.findByRole("heading", { name: "Overview" })).toBeTruthy();
-  expect(screen.getAllByText("Unavailable")).toHaveLength(4);
+  expect(await screen.findByText("No verified payments")).toBeTruthy();
+  const rate = screen.getByText("Success rate").closest("section")!;
+  expect(within(rate).getByText("Unavailable")).toBeTruthy();
+  expect(within(rate).getByText("0 completed out of 0 terminal attempts")).toBeTruthy();
   fireEvent.click(screen.getByLabelText("Collapse sidebar"));
   expect(
     screen.getByLabelText("Expand sidebar").getAttribute("aria-expanded"),
   ).toBe("false");
+});
+it("keeps audit identifiers in detail and copies the stored event ID", async () => {
+  const id = category.id;
+  const event = {
+    id, admin_id: id, actor_name: "Fixture administrator", action: "category.create",
+    target_type: "category", target_id: id, created_at: "2026-12-04T00:00:00Z",
+    outcome: null, reason: null, metadata: {},
+  };
+  const fetcher = globalThis.fetch;
+  vi.stubGlobal("fetch", vi.fn((path: string, init?: RequestInit) => {
+    if (path === `/admin/audit-logs/${id}`) return Promise.resolve(new Response(JSON.stringify(event)));
+    if (path.startsWith("/admin/audit-logs?"))
+      return Promise.resolve(new Response(JSON.stringify({ data: [event], total: 1, limit: 20, offset: 0 })));
+    return fetcher(path, init);
+  }));
+  const writeText = vi.fn(async (_value: string) => {});
+  vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText } } }));
+  mount("/audit");
+  const timestamp = await screen.findByRole("link", { name: "2026-12-04 00:00:00" });
+  expect(screen.queryByText(id)).toBeNull();
+  fireEvent.click(timestamp);
+  fireEvent.click(await screen.findByRole("button", { name: "Copy Event ID" }));
+  expect(writeText).toHaveBeenCalledWith(id);
+  expect(screen.getByRole("link", { name: "Category" }).getAttribute("href")).toBe(`/catalog/categories/${id}`);
+});
+it("shows Settings loading and retries an Admin API failure", async () => {
+  const fetcher = globalThis.fetch;
+  let finish: ((value: Response) => void) | undefined;
+  let attempts = 0;
+  vi.stubGlobal("fetch", vi.fn((path: string, init?: RequestInit) => {
+    if (path !== "/admin/operations/settings") return fetcher(path, init);
+    attempts++;
+    if (attempts === 1) return new Promise<Response>(resolve => { finish = resolve; });
+    return Promise.resolve(new Response(JSON.stringify({
+      mode: "off", backend: "ok", database: "ok", readiness: "unavailable", version: "1.0.0",
+      environment: "test", requestBytes: 2048, responseBytes: 65536, concurrentExecutions: 8,
+      connectTimeoutMs: 1000, requestTimeoutMs: 3000, sseIdleTimeoutMs: 5000, customerRequestsPerMinute: 60,
+      adminLoginLimit: 10, adminIpLoginLimit: 30, modelDiscoveryFreshnessHours: 24,
+    })));
+  }));
+  mount("/settings");
+  await screen.findByText(/Loading/);
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  finish!(new Response("{}", { status: 503 }));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("2,048 bytes")).toBeTruthy();
+  expect(attempts).toBe(2);
 });
 it("shows category detail and loads related products by category", async () => {
   mount(`/catalog/categories/${category.id}`);

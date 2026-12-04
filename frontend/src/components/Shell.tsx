@@ -14,22 +14,14 @@ import {
   TeamOutlined,
   CloudServerOutlined,
   BarChartOutlined,
+  FileSearchOutlined,
+  SettingOutlined,
 } from "@ant-design/icons";
 import { useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
 import type { Identity } from "../api/contracts";
 import { api, errorText } from "../api/client";
-const planned = (key: string, label: string) => ({
-  key,
-  disabled: true,
-  title: `${label} (Planned)`,
-  label: (
-    <span className="nav-item-label">
-      <span className="nav-item-text">{label}</span>
-      <small className="planned">Planned</small>
-    </span>
-  ),
-});
+const operationLabels: Record<string, string> = { usage: "Usage & Executions", audit: "Audit Logs", settings: "Settings" };
 const commerceLabels: Record<string, string> = {
   orders: "Orders & Payments", customers: "Customers", subscriptions: "Subscriptions", keys: "API Keys",
 };
@@ -47,6 +39,7 @@ export function Shell() {
   const catalog = section === "catalog" && catalogLabels[module];
   const supply = section === "sources" ? "Source Inventory" : section === "suppliers" ? "Suppliers" : undefined;
   const commerce = commerceLabels[section];
+  const operations = operationLabels[section];
   return (
     <Layout className="app-layout">
       <a className="skip-link" href="#main">
@@ -71,10 +64,11 @@ export function Shell() {
           mode="inline"
           triggerSubMenuAction="click"
           inlineCollapsed={collapsed}
-          selectedKeys={[catalog ? module : supply || commerce ? section : "overview"]}
+          selectedKeys={[catalog ? module : supply || commerce || operations ? section : "overview"]}
           defaultOpenKeys={["catalog"]}
           onClick={({ key }) =>
-            navigate(key === "overview" ? "/" : (["sources", "suppliers"].includes(key) || Object.hasOwn(commerceLabels, key)) ? `/${key}` : `/catalog/${key}`)
+            navigate(key === "overview" ? "/" : (["sources", "suppliers"].includes(key) || Object.hasOwn(commerceLabels, key) ||
+              Object.hasOwn(operationLabels, key)) ? `/${key}` : `/catalog/${key}`)
           }
           items={[
             {
@@ -141,11 +135,11 @@ export function Shell() {
               label: "Operations",
               children: [
                 {
-                  ...planned("usage", "Usage & Executions"),
+                  key: "usage", label: operationLabels.usage,
                   icon: <BarChartOutlined aria-hidden="true" />,
                 },
-                planned("audit", "Audit Logs"),
-                planned("settings", "Settings"),
+                { key: "audit", label: operationLabels.audit, icon: <FileSearchOutlined aria-hidden="true" /> },
+                { key: "settings", label: operationLabels.settings, icon: <SettingOutlined aria-hidden="true" /> },
               ],
             },
           ]}
@@ -198,7 +192,8 @@ export function Shell() {
                     : commerce ? [
                       ...(section === "customers" ? [] : [{ title: section === "orders" ? "Commerce" : "Customers" }]),
                       { title: commerce }, ...(module ? [{ title: "Detail" }] : []),
-                    ] : [{ title: "Workspace" }, { title: "Overview" }]
+                    ] : operations ? [{ title: "Operations" }, { title: operations }, ...(module ? [{ title: "Detail" }] : [])]
+                      : [{ title: "Workspace" }, { title: "Overview" }]
               }
             />
           </div>

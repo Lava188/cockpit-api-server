@@ -209,7 +209,7 @@ The Source allocation response is `{data,limit,offset,total,gatewayExecutionOff}
 
 **Execution row** UUIDs `request_id,execution_id,customer_id,key_id,allocation_id,entitlement_id,source_id,assignment_id,plan_version_id`. Other fields are `public_model:string,admitted_at,deadline,intent_committed:boolean,synthetic:true,status:string,http_status:number|null,duration_ms:number|null,input_tokens:decimal|null,output_tokens:decimal|null,total_tokens:decimal|null,completed_at:timestamp|null,outcome_reason:string|null,usage_state:string|null,persistence_state:'awaiting_outcome'|'recorded'|'finalized',late_evidence:boolean,recovery_failures:number|null,retry_at:timestamp|null,observed_outcome:Observed|null`. **Observed** `status:string,reason:string,usage_state:string,input_tokens:decimal|null,output_tokens:decimal|null,total_tokens:decimal|null,http_status:number|null,duration_ms:number|null,recorded_at,evidence_version:number,late:boolean,applied_to_request:boolean`. Keep observed evidence separate from final request outcome. An unknown count stays null, including when evidence is missing or incomplete. Subscription Usage is non-financial.
 
-**Audit row** `id,admin_id,action:string,target_type:string,target_id,metadata:object,created_at`. Metadata keys depend on action. Health reviews use audit metadata. Show allowlisted fields appropriate to each action.
+**Audit row** `id,admin_id,actor_name,action,target_type,target_id,metadata,created_at,outcome,reason`. The final two values are nullable, fixed application codes. Metadata is an allowlisted object of typed identifiers, counters and flags. Free-text reasons and arbitrary nested metadata are omitted.
 
 **Legacy reconciliation row**:
 
@@ -224,9 +224,28 @@ The Source allocation response is `{data,limit,offset,total,gatewayExecutionOff}
 | GET `/usage` | Page with `customerId,apiKeyId,sourceId,assignmentId,model,status,from,to` | Usage page, 400. Exact model/status and inclusive created-at range. Read-only. |
 | GET `/customers/:customerId/usage` | Same query. The path always scopes the Customer | Usage page, 400/404. Omit redundant query Customer. Read-only. |
 | GET `/executions` | Page | Execution page, `admitted_at DESC,request_id DESC`, 400/409. Read-only. |
-| GET `/audit-logs` | Page with exact `action,adminId,targetType,targetId`, inclusive `from,to` | Audit page, 400. Read-only. |
+| GET `/audit-logs` | Page with exact `action,adminId,targetType,targetId,outcome`, case-insensitive exact `actor` display name, `from,to,includeTotal` | Audit page, 400. `includeTotal=true` supplies an exact total and applies the bounded half-open date range below. Legacy pages retain inclusive `to`. |
+| GET `/audit-logs/:auditId` | Audit event UUID | One sanitized Audit row, 400/404. |
 | GET `/billing/reconciliation` | Page with exact `customerId,entitlementId,requestId,sourceId,reason` (≤100) | Legacy reconciliation page restricted to RECONCILIATION_REQUIRED, `execution_deadline ASC,request_id ASC`, 400. |
 | GET `/billing/reconciliation/:requestId` | None | Legacy reconciliation detail (any existing billed request), 400/404. |
 | POST `/billing/reconciliation/:requestId/resolve` | — | Maintenance 503. No financial settlement UI. |
 
-There is no aggregate Overview API or usage metrics/rollup endpoint. Ordinary `GET /health` is a liveness response, while `GET /v1/models` and `POST /v1/responses` are Customer-key maintenance endpoints. Keep these out of Admin data discovery. [Frontend module scope](task-1.5.7-backend-local-acceptance.md#phase-2-admin-dashboard) · [Release gates](mvp-release-gates.md)
+## Operations and monitoring
+
+All paths below are relative to `/admin` and use the existing Admin transport and session guards. Operations date scopes accept UTC or explicit-offset ISO timestamps, including milliseconds. The lower bound is inclusive and the upper bound exclusive. The default upper bound is the current time and the lower bound is 30 days before the upper bound. A range may cover up to 366 days. Pagination uses `limit` of 1–100 and `offset` of 0–100,000.
+
+| Method and path | Request | Success |
+| --- | --- | --- |
+| GET `/operations/overview` | `from,to` | `{business,usage,runtime,from,to}`. Current business counters, stock and attention lists are independent of the selected date scope. Revenue is grouped by currency and scoped by payment success time. Gateway metrics are scoped by admission time. |
+| GET `/operations/usage` | `from,to,customerId,categoryId,productId,tierId,subscriptionId,sourceId,apiKeyId,model,protocol,status,provenance,search` | `{summary,series,protocols,provenance}`. Groups have a `bucket` with UTC day, protocol, or provenance. |
+| GET `/operations/executions` | Same execution filters plus `limit,offset` | `{data,total,limit,offset}`, ordered by admission time descending then Usage ID descending. |
+| GET `/operations/executions/:executionId` | Execution UUID | Execution detail with IDs and safe lifecycle, model, outcome and token metadata. Returns 404 for an unknown execution. |
+| GET `/operations/settings` | None | Gateway mode, backend and database status, readiness, runtime environment, package version, body/concurrency/time limits, customer RPM, Admin sign-in limits and fixed model discovery freshness policy. |
+
+Execution filters are exact except `search`, which matches a case-insensitive substring of customer, product, Source or requested model. The tier comes from the purchased Plan Version and category from its Product relationship. `protocol` is `JSON` or `SSE`. `status` is `started,completed,failed,timeout,incomplete,cancelled`. `provenance` is `COMMERCIAL,INTERNAL,SYNTHETIC` according to the ledger flags. The execution scope starts with admitted requests.
+
+Each usage aggregate includes `attempts,dispatched,completed,failed,cancelled,pending,unsuccessful,measured,cached_measured,reasoning_measured` counts and nullable decimal strings `tokens,input,output,cached,reasoning`. `failed` includes failures, timeouts and incomplete terminal outcomes. `unsuccessful` also includes cancellations. The success-rate denominator is `completed + unsuccessful`. Token sums use finalized valid evidence. A missing token sum is null and a recorded zero is `"0"`. Cached and reasoning are subsets. Execution detail provides the stored observation separately from the applied final result. Subscription Usage is non-financial.
+
+Source list and detail add `executionHealth` with timestamps, current-revision classification, recent observed request and failure counts, and supplier signal counts. `eligible=true` on `/sources` filters by the same commercial availability computation used by Overview. `expiringSoon=true` on Entitlement lists selects active subscriptions expiring in the next seven days. `attention=payment-reconciliation` on `/orders` scopes to commercial orders in reconciliation or with a recorded verified payment exception.
+
+Settings checks Gateway database connectivity separately from Gateway readiness. Existing public `GET /health` retains its liveness contract and `GET /ready` retains its Gateway readiness contract. See the [Task 2.5 report](task-2.5-operations-monitoring.md) for metric and health definitions.

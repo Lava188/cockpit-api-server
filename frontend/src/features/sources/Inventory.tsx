@@ -11,6 +11,7 @@ import { CatalogTable, option, QueryContent, useDebouncedSearch, utc } from "../
 import { Allocations } from "./Allocations";
 import { Eligibility } from "./Eligibility";
 import { LifecycleActions, SourceActionError, SourceNameField, SourceValidationModel, sourceOrigins } from "./Lifecycle";
+import { DetailSection, human, rate, time } from "../operations/shared";
 
 import { label, useSourceProfiles, useSourceRead, useSourceRefresh, type Discovery, type SourceRow } from "./data";
 const origin = { MANUAL: "Manual", EXTERNAL_PURCHASED: "Externally purchased" };
@@ -28,20 +29,23 @@ function allowanceStatus(row: SourceRow) {
 }
 
 export function SourceInventory({ suppliers = false }: { suppliers?: boolean }) {
-  return <SourceList key={String(suppliers)} suppliers={suppliers} />;
+  const [params] = useSearchParams();
+  return <SourceList key={String(suppliers) + params.toString()} suppliers={suppliers} scope={params} />;
 }
 
-function SourceList({ suppliers }: { suppliers: boolean }) {
+function SourceList({ suppliers, scope }: { suppliers: boolean; scope: URLSearchParams }) {
   const [page, setPage] = useState(1);
   const [name, setName] = useState("");
   const [supplier, setSupplier] = useState("");
   const [sourceType, setSourceType] = useState<string>();
-  const [status, setStatus] = useState<string>();
+  const [status, setStatus] = useState<string | undefined>(() => statusOptions.find(option => option.value === scope.get("status"))?.value);
   const [productId, setProductId] = useState<string>();
   const [open, setOpen] = useState(false);
   const term = useDebouncedSearch(name);
   const reference = useDebouncedSearch(supplier);
   const params = new URLSearchParams({ limit: String(listSize), offset: String((page - 1) * listSize), includeTotal: "true" });
+  if (scope.get("eligible") === "true") params.set("eligible", "true");
+  if (scope.get("needsReview") === "true") params.set("needsReview", "true");
   for (const [key, value] of Object.entries({ name: term, supplierReference: reference,
     status, sourceType: suppliers ? "EXTERNAL_PURCHASED" : sourceType, productId })) {
     if (value) params.set(key, value);
@@ -53,10 +57,11 @@ function SourceList({ suppliers }: { suppliers: boolean }) {
       description={suppliers ? "Review supplier references recorded on externally purchased Sources."
         : "Import upstream credentials and review the dedicated allowances behind your subscription plans."}
       action={!suppliers && <Button type="primary" onClick={() => setOpen(true)}>Import Source</Button>} />
-    <CatalogTable query={query} page={page} setPage={setPage} width={suppliers ? 750 : 1000}
+    <CatalogTable query={query} page={page} setPage={setPage} width={suppliers ? 750 : 1090}
       empty={suppliers ? "No externally purchased Sources match these filters." : "No Sources match these filters."}
       filtering={term !== name.trim() || reference !== supplier.trim()}
       toolbar={<>
+        {(scope.has("eligible") || scope.has("needsReview")) && <Link to="/sources">Clear {scope.has("eligible") ? "eligible inventory" : "owner review"} filter</Link>}
         <Input aria-label="Search Source names" placeholder="Search Source names" value={name} maxLength={200} allowClear
           onChange={event => { setName(event.target.value); setPage(1); }} />
         {suppliers ? <Input aria-label="Supplier reference" placeholder="Exact supplier reference" value={supplier} maxLength={160}
@@ -81,6 +86,7 @@ function SourceList({ suppliers }: { suppliers: boolean }) {
         ...(!suppliers ? [
           { title: "Valid until", render: (_: unknown, row: SourceRow) => row.expires_at ? utc(row.expires_at) : "Unspecified" },
           { title: "Discovery", render: (_: unknown, row: SourceRow) => discoveryLabel(row.inventory.discovery) },
+          { title: "Execution health", render: (_: unknown, row: SourceRow) => healthText(row) },
         ] : []),
       ]} />
     {open && <ImportSource close={() => setOpen(false)} />}
@@ -214,7 +220,7 @@ function SourceRecord({ source, path }: { source: SourceRow; path: string }) {
   const { inventory } = source;
   const [params, setParams] = useSearchParams();
   const requestedTab = params.get("tab");
-  const activeTab = requestedTab && ["models", "eligibility", "allocation"].includes(requestedTab) ? requestedTab : "overview";
+  const activeTab = requestedTab && ["models", "eligibility", "allocation", "health"].includes(requestedTab) ? requestedTab : "overview";
   const profiles = useSourceProfiles<{ identity: { credentialRevisionId: string | null } }>(path, 1, activeTab === "overview");
   return <>
     <PageTitle title={source.name} description="Review the Source connection, discovery and allowance."
@@ -244,8 +250,42 @@ function SourceRecord({ source, path }: { source: SourceRow; path: string }) {
         })}>Disable Source</Button>}
       </section> },
       { key: "models", label: "Models", children: <Models source={source} path={path} /> },
+      { key: "health", label: "Health", children: <SourceHealth source={source} /> },
       { key: "eligibility", label: "Eligibility & history", children: <Eligibility source={source} path={path} /> },
       { key: "allocation", label: "Allocation", children: <Allocations source={source} active={activeTab === "allocation"} /> },
+    ]} />
+  </>;
+}
+
+function healthText(source: SourceRow) {
+  return source.executionHealth ? human(source.executionHealth.state) : "Unavailable";
+}
+
+function SourceHealth({ source }: { source: SourceRow }) {
+  const health = source.executionHealth;
+  const field = (label: string, children: React.ReactNode) => ({ key: label, label, children: children ?? "Unavailable" });
+  return <>
+    <p className="metadata">Reports recorded activity for the current credential revision. Recent means the last 24 hours.</p>
+    <DetailSection title="Passive execution evidence" items={[
+      field("Execution health", healthText(source)),
+      field("Latest outcome", health?.latestAt ? `${human(health.latestStatus)} · ${human(health.latestSignal)} · ${time(health.latestAt)}` : "No observation recorded"),
+      field("Last successful execution", time(health?.lastSuccess)), field("Last failed execution", time(health?.lastFailure)),
+      field("Recent observed requests", health?.recentRequests), field("Recent failures", health?.recentFailures),
+      field("Recent success rate", health ? `${rate(health.recentSuccesses, health.recentRequests)} · ${health.recentSuccesses} of ${health.recentRequests} observations` : null),
+      field("Upstream authentication / permission", health ? `${health.authentication} / ${health.authorization}` : null),
+      field("Rate limited", health?.rateLimit), field("Explicit quota exhaustion", health?.quotaExhaustion),
+      field("Unconfirmed connection or transport problems", health?.connectionProblems), field("Timeouts", health?.timeouts),
+      field("Upstream service failures", health?.serviceFailures),
+      field("History", <Link to={`/usage?tab=history&sourceId=${source.id}`}>View Source executions</Link>),
+    ]} />
+    <DetailSection title="Discovery and validation evidence" items={[
+      field("Discovery", discoveryLabel(source.inventory.discovery)),
+      field("Latest discovery observation", time(source.inventory.discovery.observedAt)),
+      field("Last successful discovery", time(source.inventory.discovery.successAt)),
+      field("Import validation", source.importValidation
+        ? <>Responses test passed for <code>{source.importValidation.testedModel}</code> on {utc(source.importValidation.validatedAt)}</>
+        : "No current revision test recorded"),
+      field("Models", <Link to={`/sources/${source.id}?tab=models`}>View model discovery</Link>),
     ]} />
   </>;
 }

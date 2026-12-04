@@ -1,7 +1,7 @@
 import { identifierField } from "../../components/IdentifierValue";
 import { useState } from "react";
 import { Alert, App, Button, Form, Input, Select, Space } from "antd";
-import { Link, useParams } from "react-router";
+import { Link, useParams, useSearchParams } from "react-router";
 import { api } from "../../api/client";
 import type { Product, ServiceTier } from "../../api/contracts";
 import { ErrorState, PageTitle } from "../../components/shared";
@@ -18,13 +18,15 @@ const planHref = (row: Subscription) => `/catalog/plans/${row.plan_id}?versionId
 const price = (row: Subscription) => row.allocation?.internalGrant ? "Internal grant" : `${row.price_amount} ${row.currency}`;
 
 export function Subscriptions() {
+  const [params] = useSearchParams();
+  const expiring = params.get("view") === "expiring";
   return <>
     <PageTitle title="Subscriptions" description="Review each customer's package, purchased terms and dedicated Source." />
-    <SubscriptionsPanel />
+    <SubscriptionsPanel key={String(expiring)} expiring={expiring} />
   </>;
 }
 
-export function SubscriptionsPanel({ customerId }: { customerId?: string }) {
+export function SubscriptionsPanel({ customerId, expiring }: { customerId?: string; expiring?: boolean }) {
   const [page, setPage] = useState(1);
   const [customer, setCustomer] = useState<string>();
   const [productId, setProduct] = useState<string>();
@@ -35,9 +37,10 @@ export function SubscriptionsPanel({ customerId }: { customerId?: string }) {
   const products = useCatalogOptions<Product>("products");
   const tiers = useCatalogOptions<ServiceTier>("service-tiers", { parent: productId, enabled: Boolean(productId) });
   const query = useCommercePage<Subscription>(customerId ? `${customerPath(customerId)}/entitlements` : "/admin/entitlements",
-    page, { customerId: customer, productId, tierId, lifecycle, validAt });
+    page, { customerId: customer, productId, tierId, lifecycle, validAt, expiringSoon: expiring ? "true" : undefined });
   return <CatalogTable query={query} page={page} setPage={setPage} width={customerId ? 755 : 880}
     empty="No subscriptions match this view." toolbar={<>
+      {expiring && <Link to="/subscriptions">Clear expiring soon filter</Link>}
       {!customerId && <CustomerPicker value={customer} change={value => { setCustomer(value); setPage(1); }} />}
       <Select aria-label="Filter by product" className="commerce-selector" placeholder="All products" allowClear showSearch
         optionFilterProp="label" value={productId} loading={products.isFetching}

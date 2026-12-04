@@ -1,4 +1,4 @@
--- Apply as the database owner after migration 034, with old applications and workers stopped.
+-- Apply as the database owner after migration 035, with old applications and workers stopped.
 BEGIN;
 
 DO $migration$ BEGIN
@@ -70,6 +70,9 @@ DO $migration$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='034_source_allocation_read.sql'
       AND checksum='06137d46ac0c82d128be5bb3d228c91007ce31e5c8f49b85aab773a952bac590')
     THEN RAISE EXCEPTION 'Matching Source allocation read migration 034 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='035_operations_monitoring.sql'
+    AND checksum='11be25cb9a9f7940682094d5fc1d4d576e45e856f27bbcaac755b54fdcb45736')
+    THEN RAISE EXCEPTION 'Matching operations monitoring migration 035 required'; END IF;
 END $migration$;
 
 DO $$
@@ -593,5 +596,12 @@ GRANT EXECUTE ON FUNCTION public.commerce_dashboard_orders(uuid,integer,integer,
 
 REVOKE ALL ON FUNCTION public.commerce_source_allocations(uuid,integer,integer) FROM PUBLIC, source_admin;
 GRANT EXECUTE ON FUNCTION public.commerce_source_allocations(uuid,integer,integer) TO source_admin;
+
+REVOKE ALL ON FUNCTION public.admin_operations_executions(text,uuid,timestamptz,timestamptz,jsonb,integer,integer),
+  public.admin_operations_source_health(uuid[]),public.admin_operations_overview(timestamptz,timestamptz,text[]),
+  public.admin_operations_eligible_sources(text[]),public.admin_operations_attention_orders(integer,integer,uuid) FROM PUBLIC, source_admin;
+GRANT EXECUTE ON FUNCTION public.admin_operations_executions(text,uuid,timestamptz,timestamptz,jsonb,integer,integer),
+  public.admin_operations_source_health(uuid[]),public.admin_operations_overview(timestamptz,timestamptz,text[]),
+  public.admin_operations_eligible_sources(text[]),public.admin_operations_attention_orders(integer,integer,uuid) TO source_admin;
 
 COMMIT;

@@ -15,6 +15,7 @@ export interface SourceRow {
   customer_id?: string | null;
   customer_name: string | null;
   importValidation?: { testedModel: string; validatedAt: string } | null;
+  executionHealth?: ExecutionHealth | null;
   inventory: {
     productId: string | null;
     productName: string | null;
@@ -29,6 +30,25 @@ export interface SourceRow {
     claim: { state: string; sourceId: string; entitlementId: string | null; expiresAt: string | null; revokedAt: string | null } | null;
     discovery: Discovery;
   };
+}
+
+export interface ExecutionHealth {
+  state: "UNOBSERVED" | "STALE" | "RECENT_SUCCESS" | "RECENT_PROBLEM";
+  latestAt: string | null;
+  latestStatus: string | null;
+  latestSignal: string | null;
+  lastSuccess: string | null;
+  lastFailure: string | null;
+  recentRequests: number;
+  recentSuccesses: number;
+  recentFailures: number;
+  authentication: number;
+  authorization: number;
+  rateLimit: number;
+  quotaExhaustion: number;
+  connectionProblems: number;
+  timeouts: number;
+  serviceFailures: number;
 }
 
 export interface Discovery {

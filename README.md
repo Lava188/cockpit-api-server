@@ -1,10 +1,12 @@
 # AI API Gateway MVP
 
-The Admin Dashboard lives in [`frontend/`](frontend/README.md) with independent frontend tooling and API-backed Catalog, Source Inventory, Customers and Commerce workspaces. See [Task 2.2R](docs/task-2.2r-source-driven-model-access.md) for the current Source-driven Catalog and Owner acceptance. See the [Task 2.2 report](docs/task-2.2-catalog-management.md) for historical Catalog acceptance evidence.
+The Admin Dashboard lives in [`frontend/`](frontend/README.md) with independent frontend tooling and API-backed Catalog, Source Inventory, Customers, Commerce and Operations workspaces. See [Task 2.2R](docs/task-2.2r-source-driven-model-access.md) for the Source-driven Catalog and Owner acceptance. See the [Task 2.2 report](docs/task-2.2-catalog-management.md) for historical Catalog acceptance evidence.
 
 ## Current application layout and Windows startup
 
-Migration **034** is the final Task 2.4 schema checkpoint. The Owner accepted the real authorized HTTPS workflow on local staging and approved the final Allocation dashboard. The live run finalized four requests totaling **20,720 tokens**, with correct attribution and zero Credit charges. [Owner acceptance record](docs/task-2.4-customers-commerce-management.md#owner-observed-staging-acceptance) · [Windows rollout and startup](docs/task-2.4-customers-commerce-management.md#owner-rollout-and-startup)
+The Owner approved Task 2.5 Operations & Monitoring on local staging. The final schema checkpoint is **`035_operations_monitoring.sql`**. The selected Overview range showed **16 completed executions and 110,521 finalized tokens**, including the four Task 2.4 executions and 20,720 tokens. Gateway mode was **Off**, with backend and database **Ok** and readiness **Unavailable**. [Owner acceptance evidence](docs/task-2.5-operations-monitoring.md#owner-staging-acceptance) · [Rollout checklist](docs/task-2.5-operations-monitoring.md#owner-rollout-and-acceptance)
+
+Migration **034** was the final Task 2.4 schema checkpoint. The Owner accepted the real authorized HTTPS workflow on local staging and approved the final Allocation dashboard. The live run finalized four requests totaling **20,720 tokens**, with correct attribution and zero Credit charges. [Owner acceptance record](docs/task-2.4-customers-commerce-management.md#owner-observed-staging-acceptance)
 
 Task 2.1 separated `backend/` and `frontend/` without a root npm workspace at accepted commit `57ad19fb1f450a8b49b68ad2440c263a3c9ec4b4`. [Reorganization verification](docs/task-2.1-closeout-reorganization.md)
 
@@ -72,8 +74,8 @@ Root `node_modules/`, `dist/`, `.test-data/`, `release/`, and generated-only `ad
 
 | Task | Scope |
 | --- | --- |
-| 2.5 | Operations & Monitoring |
-| 2.6 | UI/UX refinement, schema and form simplification, removal of unnecessary code fields, technical limits review, and operator guide |
+| 2.5 | Operations & Monitoring, accepted on local staging at migration 035 |
+| 2.6 | Proposed operator workflow, UI/UX, and Gateway limit refinements. See the [proposed scope](docs/task-2.5-operations-monitoring.md#proposed-task-26-refinements). |
 | 2.7 | Cross-platform desktop application in `frontend/src-tauri/` |
 | 3 | Telegram Shop, payment and fulfillment integration in `telegram-bot/` |
 | 4 | VPS deployment |

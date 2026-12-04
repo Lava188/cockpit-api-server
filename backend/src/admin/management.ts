@@ -18,6 +18,7 @@ import { sourceDiscoveryError, SourceImportError, validateSourceCandidate } from
 import { SourceOperations } from './source-operations.js';
 import { SourceLifecycle } from './source-lifecycle.js';
 import * as v from './validation.js';
+import { auditColumns, auditJoin, auditOutcome } from './audit-reads.js';
 const customerColumns='id,name,active,created_at,updated_at';
 const keyCondition=`CASE WHEN k.revoked_at IS NOT NULL THEN 'REVOKED'
   WHEN NOT k.active THEN 'DISABLED' WHEN k.expires_at<=statement_timestamp() THEN 'EXPIRED' ELSE 'ACTIVE' END`;
@@ -199,7 +200,7 @@ export class AdminManagement {
 
   async listSources(query:unknown) {
     const q=v.object(query,['name','provider','sourceType','model','status','assigned','available','expiryState','needsReview',
-      'productId','serviceTierId','supplierReference','includeTotal','limit','offset']);const f=new Filters();
+      'productId','serviceTierId','supplierReference','eligible','includeTotal','limit','offset']);const f=new Filters();
     const endpoints=this.policy.approvedBaseUrls();
     f.values.push(endpoints);
     if(q.name!==undefined)f.add('s.name',`%${v.text(q.name)}%`,'ILIKE');
@@ -209,6 +210,11 @@ export class AdminManagement {
     if(q.status!==undefined)f.add('s.status',v.enumeration(q.status,['ACTIVE','DISABLED','EXHAUSTED','EXPIRED','INVALID']));
     if(q.assigned!==undefined)f.add('(a.id IS NOT NULL)',v.enumeration(q.assigned,['true','false'])==='true');
     if(q.available!==undefined)f.add(inventoryAvailability('s','clock.as_of'),v.enumeration(q.available,['true','false'])==='true');
+    if(q.eligible!==undefined) {
+      f.values.push(this.policy.approvedPublicHttps());
+      f.add(`(s.id IN (SELECT source_id FROM public.admin_operations_eligible_sources($${f.values.length})))`,
+        v.enumeration(q.eligible,['true','false'])==='true');
+    }
     if(q.productId!==undefined)f.add("(public.source_inventory_facts(s.id,false)->>'productId')::uuid",v.uuid(q.productId));
     if(q.serviceTierId!==undefined)f.add("(public.source_inventory_facts(s.id,false)->>'tierId')::uuid",v.uuid(q.serviceTierId));
     if(q.supplierReference!==undefined)f.add("public.source_inventory_facts(s.id,false)->>'supplierReference'",v.text(q.supplierReference,160));
@@ -342,11 +348,23 @@ export class AdminManagement {
       LEFT JOIN public.subscription_execution_usage e ON e.request_id=r.id`,f,q,'r');
   }
   async audits(query:unknown) {
-    const q=v.object(query,['action','adminId','targetType','targetId','from','to','limit','offset']);const f=new Filters();
-    for(const [field,column] of [['action','action'],['targetType','target_type']])if(q[field]!==undefined)f.add(column,v.text(q[field]));
-    for(const [field,column] of [['adminId','admin_id'],['targetId','target_id']])if(q[field]!==undefined)f.add(column,v.uuid(q[field]));
-    const {from,to}=v.range(q);if(from)f.add('created_at',from,'>=');if(to)f.add('created_at',to,'<=');
-    return this.list('SELECT id,admin_id,action,target_type,target_id,metadata,created_at FROM public.admin_audit_logs',f,q);
+    const q=v.object(query,['action','adminId','actor','targetType','targetId','outcome','from','to','limit','offset','includeTotal']);
+    const f=new Filters();
+    for(const [field,column] of [['action','a.action'],['targetType','a.target_type'],['outcome',auditOutcome]])
+      if(q[field]!==undefined)f.add(column,v.text(q[field]));
+    for(const [field,column] of [['adminId','a.admin_id'],['targetId','a.target_id']])
+      if(q[field]!==undefined)f.add(column,v.uuid(q[field]));
+    if(q.actor!==undefined)f.add('lower(u.display_name)',v.text(q.actor).toLowerCase());
+    const total=q.includeTotal!==undefined && v.enumeration(q.includeTotal,['true','false'])==='true';
+    const {from,to}=total ? v.operationalRange(q) : v.range(q);
+    if(from)f.add('a.created_at',from,'>=');
+    if(to)f.add('a.created_at',to,total ? '<' : '<=');
+    return this.list(`SELECT ${auditColumns} ${auditJoin}`,f,q,undefined,total);
+  }
+  async auditDetail(id:string) {
+    const {rows:[result]}=await this.db.pool.query(`SELECT ${auditColumns} ${auditJoin} WHERE a.id=$1`,[v.uuid(id)]);
+    if(!result) throw new NotFoundException();
+    return result;
   }
   private async list(sql:string,f:Filters,q:v.Input,alias?:string,includeTotal=false) {
     const filtered=sql+f.sql();

@@ -47,32 +47,37 @@ export function OrdersAndPayments() {
   return <>
     <PageTitle title="Orders & Payments" description="Review reservations, verified payment records and delivery outcomes." />
     <Alert type="info" showIcon title="Commerce records are read-only in the dashboard." />
-    <CommerceTabs tab={params.get("tab") ?? undefined} changeTab={tab => setParams(tab === "orders" ? {} : { tab }, { replace: true })} />
+    <CommerceTabs key={params.toString()} tab={params.get("tab") ?? undefined} view={params.get("view") ?? undefined}
+      changeTab={tab => setParams(tab === "orders" ? {} : { tab }, { replace: true })} />
   </>;
 }
 
-export function CommerceTabs({ customerId, tab, changeTab }: {
-  customerId?: string; tab?: string; changeTab?: (value: string) => void;
+export function CommerceTabs({ customerId, tab, view, changeTab }: {
+  customerId?: string; tab?: string; view?: string; changeTab?: (value: string) => void;
 }) {
   const [localTab, setLocalTab] = useState("orders");
   const requested = tab ?? localTab;
   return <Tabs destroyOnHidden className="commerce-tabs"
     activeKey={["payments", "fulfillment", "reservations"].includes(requested) ? requested : "orders"}
     onChange={changeTab ?? setLocalTab} items={[
-      { key: "orders", label: "Orders", children: <OrdersTable customerId={customerId} /> },
+      { key: "orders", label: "Orders", children: <OrdersTable customerId={customerId} reconciliation={view === "reconciliation"} /> },
       { key: "payments", label: "Payments", children: <PaymentsTable customerId={customerId} /> },
-      { key: "fulfillment", label: "Fulfillment", children: <FulfillmentTables customerId={customerId} /> },
+      { key: "fulfillment", label: "Fulfillment", children: <FulfillmentTables customerId={customerId} outstanding={view === "outstanding"} /> },
       { key: "reservations", label: "Reservations", children: <OrdersTable key="reservations" customerId={customerId} reservations /> },
     ]} />;
 }
 
-function OrdersTable({ customerId, reservations }: { customerId?: string; reservations?: boolean }) {
+function OrdersTable({ customerId, reservations, reconciliation }: { customerId?: string; reservations?: boolean; reconciliation?: boolean }) {
   const [page, setPage] = useState(1);
   const [customer, setCustomer] = useState<string>();
-  const query = useCommercePage<Order>(reservations ? "/admin/inventory/reservations" : "/admin/orders", page, { customerId: customerId ?? customer });
+  const query = useCommercePage<Order>(reservations ? "/admin/inventory/reservations" : "/admin/orders", page,
+    { customerId: customerId ?? customer, attention: reconciliation ? "payment-reconciliation" : undefined });
   return <CatalogTable query={query} rowKey="orderId" page={page} setPage={setPage} width={customerId ? 785 : 895}
     empty={reservations ? "No reserved or quarantined claims in this view." : "No orders in this view."}
-    toolbar={!customerId && <CustomerPicker value={customer} change={value => { setCustomer(value); setPage(1); }} />}
+    toolbar={!customerId && <>
+      {reconciliation && <Link to="/orders">Clear payment reconciliation filter</Link>}
+      <CustomerPicker value={customer} change={value => { setCustomer(value); setPage(1); }} />
+    </>}
     columns={[
       { title: "Order", render: (_, row) => <>
         <Link to={orderLink(row.orderId)}>{row.planName ?? "View order"} · {shortId(row.orderId)}</Link>
@@ -108,8 +113,8 @@ function PaymentsTable({ customerId, orderId, obligations = false }: { customerI
     ]} />;
 }
 
-function FulfillmentTables({ customerId }: { customerId?: string }) {
-  const [kind, setKind] = useState("delivered");
+function FulfillmentTables({ customerId, outstanding }: { customerId?: string; outstanding?: boolean }) {
+  const [kind, setKind] = useState(outstanding ? "obligations" : "delivered");
   return <>
     <Segmented aria-label="Fulfillment records" className="commerce-segment"
       value={kind} onChange={setKind} options={[{ value: "delivered", label: "Delivered packages" }, { value: "obligations", label: "Outstanding obligations" }]} />

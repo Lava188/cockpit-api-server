@@ -58,9 +58,11 @@ export class AdminController {
   @Get('usage') usage(@Query() q:unknown) { return this.service.usage(q); }
   @Get('customers/:customerId/usage') customerUsage(@Param('customerId') id:string,@Query() q:unknown) { return this.service.usage(q,id); }
   @Get('audit-logs') audit(@Query() q:unknown) { return this.service.audits(q); }
+  @Get('audit-logs/:auditId') auditDetail(@Param('auditId') id:string) { return this.service.auditDetail(id); }
 }
 @Module({imports:[ApiKeysModule,ClientsModule,SourceConnectionModule,DatabaseModule],
   providers:[BillingManagement,AdminDatabase,AdminAuthService,AdminGuard,AdminTransportGuard,AdminManagement,CatalogManagement,
     EntitlementManagement,SourceIdentityManagement,CommerceReads,SourceOperations,SourceLifecycle],
-  controllers:[BillingController,AdminAuthController,AdminController,CatalogController,SourceIdentityController,CommerceReadController]})
+  controllers:[BillingController,AdminAuthController,AdminController,CatalogController,SourceIdentityController,CommerceReadController],
+  exports:[AdminDatabase,AdminAuthService]})
 export class AdminModule {}

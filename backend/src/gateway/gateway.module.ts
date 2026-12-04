@@ -18,7 +18,7 @@ import { UsageModule } from '../usage/usage.module.js';
 import { DispatchDenied, SubscriptionExecution, subscriptionModelList } from './subscription-execution.js';
 
 @Injectable()
-class OperationalGateway implements OnApplicationBootstrap, OnModuleDestroy {
+export class OperationalGateway implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly mode: string;
   private readonly internal: boolean;
   private readonly execution?: SubscriptionExecution;
@@ -76,6 +76,11 @@ class OperationalGateway implements OnApplicationBootstrap, OnModuleDestroy {
     this.requireReady();
     await this.db.pool.query('SELECT 1');
     return {status:'ready'};
+  }
+
+  async runtimeStatus() {
+    const database=await this.db.pool.query('SELECT 1').then(()=> 'ok' as const, ()=> 'unavailable' as const);
+    return {mode:this.mode,backend:'ok',database,readiness:this.ready && database==='ok' ? 'ready' : 'unavailable'};
   }
 
   async models(request: AuthRequest) {
@@ -152,6 +157,6 @@ class HealthController {
 
 @Module({
   imports:[ApiKeysModule,DatabaseModule,UsageModule,SecurityModule,SourceConnectionModule],
-  controllers:[GatewayController,HealthController],providers:[OperationalGateway],
+  controllers:[GatewayController,HealthController],providers:[OperationalGateway],exports:[OperationalGateway],
 })
 export class GatewayModule {}

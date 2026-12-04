@@ -112,13 +112,15 @@ export class SourceOperations {
         if (needsReview === undefined || rows.length < batchSize) break;
         cursor = rows[rows.length - 1];
       } while (data.length < page.limit || includeTotal);
-      if (!includeTotal) return { data, ...page };
-      if (needsReview !== undefined) return { data, ...page, total: matched };
+      const passive=await this.executionHealth(c,data.map(source=>source.id));
+      const enriched=data.map(source=>({...source,executionHealth:passive[source.id] ?? null}));
+      if (!includeTotal) return { data:enriched, ...page };
+      if (needsReview !== undefined) return { data:enriched, ...page, total: matched };
       const n=selection.values.length;
       const {rows:[count]}=await c.query<{total:number}>(`WITH clock AS (SELECT $${n+1}::timestamptz AS as_of)
         SELECT count(*)::integer AS total FROM (${selection.sql}) s CROSS JOIN clock
         WHERE $${n+2}::text IS NULL OR (${expiryCase})=$${n+2}`, [...selection.values,asOf,expiryState]);
-      return { data, ...page, total: count.total };
+      return { data:enriched, ...page, total: count.total };
     });
   }
 
@@ -131,6 +133,7 @@ export class SourceOperations {
       const evidence = row.fault ?? row.observation;
       return {
         ...publicSource(row, projection),
+        executionHealth:(await this.executionHealth(c,[row.id]))[row.id] ?? null,
         operations: { ...projection.operations, credentialRevisionId: row.revision,
           evidence: evidence ? { auditId: evidence.id, caseId: evidence.caseId, adminId: evidence.adminId,
             recordedAt: evidence.recordedAt, upstreamHttpStatus: row.fault ? null : row.observation?.upstreamHttpStatus ?? null } : null,
@@ -138,6 +141,12 @@ export class SourceOperations {
           diagnostics: await this.diagnostics(c, row.id, asOf) },
       };
     });
+  }
+
+  private async executionHealth(c: PoolClient,ids:string[]) {
+    if (!ids.length) return {};
+    const {rows:[row]}=await c.query('SELECT public.admin_operations_source_health($1) AS result',[ids]);
+    return row.result;
   }
 
   review(adminId: string, sourceId: string, input: unknown) {

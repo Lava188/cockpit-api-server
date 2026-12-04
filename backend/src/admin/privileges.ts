@@ -182,6 +182,11 @@ const functions = [
   ['public.commerce_dashboard_orders(uuid,integer,integer,boolean,uuid)','admin',true],
   ['public.commerce_dashboard_fulfillment(text,uuid,integer,integer,uuid,uuid)','admin',true],
   ['public.commerce_source_allocations(uuid,integer,integer)','admin',true],
+  ['public.admin_operations_executions(text,uuid,timestamptz,timestamptz,jsonb,integer,integer)','admin',true],
+  ['public.admin_operations_source_health(uuid[])','admin',true],
+  ['public.admin_operations_overview(timestamptz,timestamptz,text[])','admin',true],
+  ['public.admin_operations_eligible_sources(text[])','admin',true],
+  ['public.admin_operations_attention_orders(integer,integer,uuid)','admin',true],
   ['public.commerce_subscription_allocation(uuid,uuid)','admin',true],
   ['public.commerce_is_package_key(uuid,uuid)','admin',true],
   ['public.commerce_fulfillment_read(text,uuid,integer,integer)','admin',true],
@@ -259,10 +264,11 @@ export async function validateGatewayPrivileges(pool: Queryable) {
 
 async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy) {
   const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql','019_dedicated_allocation_fulfillment.sql','020_fulfillment_safety.sql','021_subscription_execution_admission.sql','022_execution_admission_safety.sql','023_subscription_monitoring.sql','024_subscription_monitoring_safety.sql','025_operational_gateway.sql','026_internal_real_authorization.sql','027_simplified_source_onboarding.sql','028_source_driven_model_access.sql','029_source_inventory_discovery.sql','030_validated_source_import.sql','031_source_lifecycle.sql','032_commerce_dashboard_reads.sql','033_inherited_https_acceptance.sql','034_source_allocation_read.sql'];
+  sourceMigrations.push('035_operations_monitoring.sql');
   const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) THEN checksum END AS checksum FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
       '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[])`,[sourceMigrations]);
-  if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 034');
+  if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 035');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
     if (migrations.rows.find(row=>row.version===file)?.checksum!==createHash('sha256').update(bytes).digest('hex'))

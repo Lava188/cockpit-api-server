@@ -55,7 +55,7 @@ export class EntitlementManagement {
   get(client: string, entitlement: string) { return this.detail(this.db.pool,client,entitlement); }
 
   async list(query: unknown, client?: string) {
-    const input=v.object(query,['limit','offset','productId','tierId','lifecycle','validAt',...(client?[]:['customerId'])]);
+    const input=v.object(query,['limit','offset','productId','tierId','lifecycle','validAt','expiringSoon',...(client?[]:['customerId'])]);
     if (client) await one(this.db.pool,'SELECT id FROM public.clients WHERE id=$1',[v.uuid(client)]);
     const bounds=v.page(input);
     const filters: string[]=[];
@@ -68,6 +68,12 @@ export class EntitlementManagement {
     if (customer!==undefined) add(p=>`e.client_id=${p}`,v.uuid(customer));
     if (input.productId!==undefined) add(p=>`pv.product_id=${p}`,v.uuid(input.productId));
     if (input.tierId!==undefined) add(p=>`pv.service_tier_id=${p}`,v.uuid(input.tierId));
+    if (input.expiringSoon!==undefined) {
+      v.enumeration(input.expiringSoon,['true']);
+      filters.push(`e.commercial_kind='SUBSCRIPTION' AND e.status='ACTIVE' AND e.revoked_at IS NULL
+        AND e.starts_at<=statement_timestamp() AND e.expires_at>statement_timestamp()
+        AND e.expires_at<=statement_timestamp()+interval '7 days'`);
+    }
     if (input.lifecycle!==undefined) add(p=>`${lifecycle}=${p}`,
       v.enumeration(input.lifecycle,['ACTIVE','PENDING_ACTIVATION','REVOKED','EXPIRED','EXHAUSTED']));
     if (input.validAt!==undefined) add(p=>`e.starts_at<=${p} AND e.expires_at>${p}

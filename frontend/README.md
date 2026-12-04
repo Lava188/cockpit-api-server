@@ -1,4 +1,4 @@
-# Shop TNS Admin · Catalog and Source Inventory
+# Shop TNS Admin
 
 Local React / TypeScript / Vite dashboard with Refine v5, Ant Design and React Router. Backend now lives in `../backend/`; shared configuration remains at the repository root. No Tauri, Rust, new service or database.
 
@@ -14,7 +14,7 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-Open **http://127.0.0.1:5173/** and sign in. The dashboard requires the Task 2.4 backend and migration 034. `npm.cmd` avoids PowerShell's script execution restriction on npm.ps1. Vite binds only to 127.0.0.1 with a strict port and proxies only `/admin` to the fixed loopback backend. No CORS changes are required for development. No arbitrary host proxy.
+Open **http://127.0.0.1:5173/** and sign in. The dashboard requires the Task 2.5 backend and migration 035. `npm.cmd` avoids PowerShell's script execution restriction on npm.ps1. Vite binds only to 127.0.0.1 with a strict port and proxies only `/admin` to the fixed loopback backend.
 
 Checks:
 
@@ -76,6 +76,12 @@ Import uses live Category, Product and Service Tier options and a free-text Base
 | `/orders` | Follow orders, verified payments, delivered allocations, obligations and reservation claims. Synthetic and internal acceptance badges identify fixture records. |
 
 Key plaintext is held only in the issuance view and cleared on dismissal. After an ambiguous outcome, key metadata refreshes and the dashboard waits for an operator decision. The local Vite runtime shows the loopback Gateway URL. For a deployed build, set the public `VITE_CUSTOMER_GATEWAY_BASE_URL` when it differs from the local endpoint or when Vite is built for preview. The Admin origin and customer Gateway URL can differ. No credential belongs in a `VITE_*` variable.
+
+## Operations workspace
+
+Overview shows current business indicators alongside date-scoped verified revenue and Gateway activity. Usage & Executions contains server-side analytics and paginated execution history. Filter by provenance to distinguish internal acceptance, synthetic fixtures and commercial activity. Open an execution or audit event to copy stored identifiers and follow the related records. Dates and chart buckets use UTC.
+
+Source Inventory includes passive execution health. Open the Source's Health tab for execution, discovery and validation evidence. Settings displays effective Gateway mode, readiness and limits from the backend. Use the [Task 2.5 Owner checklist](../docs/task-2.5-operations-monitoring.md#owner-rollout-and-acceptance) to verify Operations using existing records.
 
 ## Owner acceptance
 

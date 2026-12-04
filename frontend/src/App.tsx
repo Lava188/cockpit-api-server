@@ -24,6 +24,10 @@ import { ApiKeys, KeyDetail } from "./features/commerce/Keys";
 import { OrderDetail, OrdersAndPayments, PaymentDetail } from "./features/commerce/Orders";
 import { commerceKey } from "./features/commerce/data";
 import { Overview } from "./features/Overview";
+import { UsageAndExecutions, ExecutionRecord } from "./features/operations/Usage";
+import { AuditLogs, AuditRecord } from "./features/operations/Audit";
+import { OperationalSettings } from "./features/operations/Settings";
+import { operationsKey } from "./features/operations/data";
 import { SourceDetail, SourceInventory } from "./features/sources/Inventory";
 import { sourceKey } from "./features/sources/data";
 import { ErrorState } from "./components/shared";
@@ -68,7 +72,7 @@ function SessionBoundary() {
         const revision = api.sessionRevision();
         const previousSession = {
           predicate: ({ queryKey }: { queryKey: readonly unknown[] }) =>
-            (queryKey[0] === catalogKey || queryKey[0] === sourceKey || queryKey[0] === commerceKey || queryKey[0] === "admin-identity") &&
+            (queryKey[0] === catalogKey || queryKey[0] === sourceKey || queryKey[0] === commerceKey || queryKey[0] === operationsKey || queryKey[0] === "admin-identity") &&
             Number(queryKey[1]) < revision,
         };
         void queryClient.cancelQueries(previousSession);
@@ -96,6 +100,9 @@ export function DashboardApp() {
             { name: "products", list: "/catalog/products", show: "/catalog/products/:productId" },
             { name: "service-tiers", list: "/catalog/tiers" },
             { name: "plans", list: "/catalog/plans", show: "/catalog/plans/:planId" },
+            { name: "executions", list: "/usage", show: "/usage/executions/:executionId" },
+            { name: "audit", list: "/audit", show: "/audit/:auditId" },
+            { name: "settings", list: "/settings" },
           ]}
           options={{
             disableTelemetry: true,
@@ -134,6 +141,11 @@ export function DashboardApp() {
                 <Route path="sources" element={<SourceInventory />} />
                 <Route path="sources/:sourceId" element={<SourceDetail />} />
                 <Route path="suppliers" element={<SourceInventory suppliers />} />
+                <Route path="usage" element={<UsageAndExecutions />} />
+                <Route path="usage/executions/:executionId" element={<ExecutionRecord />} />
+                <Route path="audit" element={<AuditLogs />} />
+                <Route path="audit/:auditId" element={<AuditRecord />} />
+                <Route path="settings" element={<OperationalSettings />} />
                 <Route
                   path="*"
                   element={

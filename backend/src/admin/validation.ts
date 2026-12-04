@@ -34,6 +34,14 @@ export function range(q: Input) {
   if (from && to && from>to) return invalid();
   return {from,to};
 }
+export function operationalRange(input: Input) {
+  const day=86_400_000;
+  const {from,to}=range(input);
+  const until=to ?? new Date().toISOString();
+  const since=from ?? new Date(Date.parse(until)-30*day).toISOString();
+  if (since>=until || Date.parse(until)-Date.parse(since)>366*day) return invalid();
+  return {from:since,to:until};
+}
 export function priority(value: unknown) { if (value !== undefined && typeof value !== 'number') return invalid(); return integer(value,100,-2147483648,2147483647); }
 export function source(value: unknown, validateImport=false) {
   const b=object(value,['name','provider','baseUrl','apiKey','expiresAt','sourceType','inventoryPriority','productId','serviceTierId','supplierReference',

@@ -5,12 +5,12 @@ import type { Page } from "../../api/contracts";
 import { Pager } from "../../components/shared";
 import { QueryContent } from "../catalog/shared";
 import { keyLink, subscriptionLink, useCommerceRead } from "../commerce/data";
-import { CustomerLink, lifecycleLabel, RecordDetails, State, when } from "../commerce/shared";
+import { CustomerLink, EffectiveAccess, lifecycleLabel, RecordDetails, State, when } from "../commerce/shared";
 import { PAGE_SIZE } from "../../providers/data";
 import { label, type SourceRow } from "./data";
 
 type AccessBlocker = "SUBSCRIPTION_INACTIVE" | "SUBSCRIPTION_NOT_STARTED" | "CUSTOMER_DISABLED"
-  | "ASSIGNMENT_ENDED" | "PACKAGE_KEY_INACTIVE";
+  | "ASSIGNMENT_ENDED" | "SOURCE_INACTIVE" | "PACKAGE_KEY_INACTIVE";
 
 interface SourceAllocation {
   allocationId: string;
@@ -18,6 +18,7 @@ interface SourceAllocation {
   assignmentEndedAt: string | null;
   fulfilledAt: string;
   internalGrant: boolean;
+  grantOrigin?: "COMPLIMENTARY";
   syntheticOnly: boolean;
   customerId: string;
   customerName: string;
@@ -43,6 +44,7 @@ const accessReasons: Record<AccessBlocker, string> = {
   SUBSCRIPTION_NOT_STARTED: "Blocked · Subscription has not started",
   CUSTOMER_DISABLED: "Blocked · Customer disabled",
   ASSIGNMENT_ENDED: "Blocked · Assignment ended",
+  SOURCE_INACTIVE: "Blocked \u00b7 Source inactive",
   PACKAGE_KEY_INACTIVE: "Blocked for this API key",
 };
 
@@ -92,10 +94,10 @@ export function Allocations({ source, active }: { source: SourceRow; active: boo
 function AllocationRecord({ row, gatewayExecutionOff }: { row: SourceAllocation; gatewayExecutionOff: boolean }) {
   const access = row.accessBlocker ? accessReasons[row.accessBlocker]
     : gatewayExecutionOff ? "Blocked · Gateway execution off"
-    : row.keyId ? "Subject to Gateway admission" : "Unavailable";
+    : undefined;
   return <RecordDetails fields={[
     identifierField("Allocation ID", row.allocationId),
-    ["Allocation origin", row.internalGrant ? "Internal Grant" : row.syntheticOnly ? "Synthetic purchase" : "Purchase"],
+    ["Allocation origin", row.internalGrant ? "Internal Grant" : row.grantOrigin === "COMPLIMENTARY" ? "Complimentary grant" : row.syntheticOnly ? "Synthetic purchase" : "Purchase"],
     ["Allocation state", <State value={label(row.allocationState)} />],
     ["Fulfilled at", when(row.fulfilledAt)],
     ["Allocation assignment", row.assignmentEndedAt ? `Ended ${when(row.assignmentEndedAt)}` : "Current assignment"],
@@ -114,6 +116,6 @@ function AllocationRecord({ row, gatewayExecutionOff }: { row: SourceAllocation;
     ["Package API key", row.keyId ? <Link to={keyLink(row.customerId, row.keyId)}>View package key</Link> : "Not recorded"],
     identifierField("API Key ID", row.keyId),
     ["API key status", row.keyLifecycle ? <State value={lifecycleLabel(row.keyLifecycle)} /> : "Unavailable"],
-    ["Effective access", access],
+    ["Effective access", <EffectiveAccess customerId={row.customerId} subscriptionId={row.subscriptionId} fallback={access} />],
   ]} />;
 }

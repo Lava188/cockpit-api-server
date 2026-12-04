@@ -1,8 +1,8 @@
 import { UnsupportedModelListEncoding, UpstreamConnectionTimeout, type UpstreamPolicy } from './upstream-policy.js';
 import { boundedUpstreamJson, UpstreamJsonError } from './upstream-json.js';
 
-const maxBytes = 2 * 1024 * 1024;
-const maxModels = 500;
+export const discoveryLimits = { maxBytes: 2 * 1024 * 1024, maxModels: 500, timeoutMs: 5000 } as const;
+const { maxBytes, maxModels } = discoveryLimits;
 const modelId = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}(?![\s\S])/;
 
 export type ModelObservation = { outcome: 'SUCCESS'; models: string[] } |
@@ -12,7 +12,7 @@ export type ModelObservation = { outcome: 'SUCCESS'; models: string[] } |
 
 export async function observeModels(policy: UpstreamPolicy, baseUrl: string, credential: string,
   allowMock: boolean, validation = false): Promise<ModelObservation> {
-  const signal = AbortSignal.timeout(5000);
+  const signal = AbortSignal.timeout(discoveryLimits.timeoutMs);
   const invalid = (reason: 'size' | 'json' | 'schema') => ({ outcome: 'INVALID_MODEL_LIST', models: null, reason } as const);
   let declaredLength: number | null | undefined;
   let response: Response;

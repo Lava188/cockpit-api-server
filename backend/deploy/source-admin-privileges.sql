@@ -1,4 +1,4 @@
--- Apply as the database owner after migration 035, with old applications and workers stopped.
+-- Apply as the database owner after migration 040, with old applications and workers stopped.
 BEGIN;
 
 DO $migration$ BEGIN
@@ -73,6 +73,21 @@ DO $migration$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='035_operations_monitoring.sql'
     AND checksum='11be25cb9a9f7940682094d5fc1d4d576e45e856f27bbcaac755b54fdcb45736')
     THEN RAISE EXCEPTION 'Matching operations monitoring migration 035 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='036_complimentary_grants.sql'
+    AND checksum='1fef732bb20b182f7ec7c5aa795bfda6efb3c554e54054dbfb4d1b96eadaefd1')
+    THEN RAISE EXCEPTION 'Matching migration 036 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='037_operator_timezone.sql'
+    AND checksum='d5358a67cb9105cdcd60bc11c21fa33c52ead8d52400052d323f2c764314cbe7')
+    THEN RAISE EXCEPTION 'Matching migration 037 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='038_optional_catalog_codes.sql'
+    AND checksum='88ce0bbf9f85be308cebd960a49a35df75408b888de6f48474be5a7853a5dd0b')
+    THEN RAISE EXCEPTION 'Matching migration 038 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='039_grant_source_selection.sql'
+    AND checksum='2bffe4740c70f339f044cf6f8fcc6ce31fca1d2ceb693efb06aa497fafa35bb8')
+    THEN RAISE EXCEPTION 'Matching migration 039 required'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version='040_lifecycle_access.sql'
+    AND checksum='167dc724dd71474f5d012f05ced5048877ca7646db1b484065c18b0081e08cc6')
+    THEN RAISE EXCEPTION 'Matching migration 040 required'; END IF;
 END $migration$;
 
 DO $$
@@ -375,6 +390,26 @@ GRANT SELECT ON public.billing_evidence TO source_admin;
 GRANT SELECT ON public.billing_resolutions TO source_admin;
 
 -- Assert effective privileges, including grants that another grantor could leave behind.
+REVOKE ALL ON FUNCTION public.source_allocated_restore_target(uuid,text[],timestamptz),
+  public.source_can_restore_allocated(uuid,text[]),
+  public.source_restore_allocated(uuid,text,text[]) FROM PUBLIC, gateway_runtime, source_admin;
+GRANT EXECUTE ON FUNCTION public.source_can_restore_allocated(uuid,text[]),
+  public.source_restore_allocated(uuid,text,text[]) TO source_admin;
+REVOKE ALL ON FUNCTION public.admin_key_lifecycle(boolean,timestamptz,timestamptz,timestamptz),
+  public.admin_subscription_lifecycle(text,timestamptz,timestamptz,boolean,timestamptz),
+  public.admin_effective_access(uuid,uuid,uuid,text,text[]),
+  public.api_key_revocation_guard() FROM PUBLIC, gateway_runtime, source_admin;
+GRANT EXECUTE ON FUNCTION public.admin_key_lifecycle(boolean,timestamptz,timestamptz,timestamptz),
+  public.admin_subscription_lifecycle(text,timestamptz,timestamptz,boolean,timestamptz),
+  public.admin_effective_access(uuid,uuid,uuid,text,text[]) TO source_admin;
+REVOKE ALL ON FUNCTION public.commerce_inventory_candidates(uuid,text[],timestamptz,integer,boolean,uuid,text),
+  public.commerce_complimentary_preflight(uuid,uuid,text[],text,integer,integer,uuid) FROM PUBLIC, gateway_runtime, source_admin;
+GRANT EXECUTE ON FUNCTION public.commerce_complimentary_preflight(uuid,uuid,text[],text,integer,integer,uuid) TO source_admin;
+REVOKE ALL ON FUNCTION public.commerce_complimentary_sources(uuid,text[],timestamptz,integer,uuid,text),
+  public.commerce_complimentary_preflight(uuid,uuid,text[],text),
+  public.commerce_grant_complimentary(uuid,uuid,uuid,uuid,text,uuid,text,text[]) FROM PUBLIC, gateway_runtime, source_admin;
+GRANT EXECUTE ON FUNCTION public.commerce_complimentary_preflight(uuid,uuid,text[],text),
+  public.commerce_grant_complimentary(uuid,uuid,uuid,uuid,text,uuid,text,text[]) TO source_admin;
 DO $$
 BEGIN
   IF has_database_privilege('source_admin',current_database(),'CREATE,TEMP')
@@ -468,6 +503,18 @@ BEGIN
       ('public.source_guard_internal_real_binding()',false,false),
       ('public.internal_real_profile(uuid,uuid,uuid,uuid,text,uuid,text,text[],timestamptz,timestamptz)',false,false),
       ('public.commerce_grant_internal_scoped(uuid,uuid,uuid,text,uuid,uuid,text,text[],jsonb)',false,false),
+      ('public.source_allocated_restore_target(uuid,text[],timestamptz)',false,false),
+      ('public.source_can_restore_allocated(uuid,text[])',true,true),
+      ('public.source_restore_allocated(uuid,text,text[])',true,true),
+      ('public.admin_key_lifecycle(boolean,timestamptz,timestamptz,timestamptz)',true,false),
+      ('public.admin_subscription_lifecycle(text,timestamptz,timestamptz,boolean,timestamptz)',true,false),
+      ('public.admin_effective_access(uuid,uuid,uuid,text,text[])',true,true),
+      ('public.api_key_revocation_guard()',false,false),
+      ('public.commerce_inventory_candidates(uuid,text[],timestamptz,integer,boolean,uuid,text)',false,false),
+      ('public.commerce_complimentary_preflight(uuid,uuid,text[],text,integer,integer,uuid)',true,true),
+      ('public.commerce_complimentary_sources(uuid,text[],timestamptz,integer,uuid,text)',false,false),
+      ('public.commerce_complimentary_preflight(uuid,uuid,text[],text)',true,true),
+      ('public.commerce_grant_complimentary(uuid,uuid,uuid,uuid,text,uuid,text,text[])',true,true),
       ('public.commerce_grant_internal_real(uuid,uuid,uuid,text,uuid,uuid,text,text[],jsonb)',true,true),
       ('public.subscription_admit_bounded(uuid,uuid,uuid,uuid,uuid,text,text,boolean,integer,text[],boolean,boolean,integer,bigint)',false,true),
       ('public.commerce_reissue_key_operational(uuid,uuid,integer,uuid,uuid,text,text[],boolean)',true,true),

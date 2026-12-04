@@ -7,10 +7,10 @@ import { CatalogTable, QueryContent } from "../catalog/shared";
 import { durationLabel } from "../catalog/terms";
 import { label } from "../sources/data";
 import { keyLink, subscriptionLink, useCommercePage, useCommerceRead, type Allocation, type Fulfillment, type Order, type Payment } from "./data";
-import { CustomerLink, CustomerPicker, RecordDetails, RecordScope, State, when } from "./shared";
+import { CustomerLink, CustomerPicker, EffectiveAccess, lifecycleLabel, RecordDetails, RecordScope, State, when } from "./shared";
 
 function orderPayment(order: Order) {
-  if (order.internalGrant) return "No payment required";
+  if (order.internalGrant || order.reason === "COMPLIMENTARY_GRANT") return "No payment required";
   if (["FULFILLED", "PAID_PENDING_FULFILLMENT"].includes(order.status)) return "Paid";
   if (order.paymentFactCount || order.status === "PAYMENT_RECONCILIATION") return "Needs reconciliation";
   if (order.status === "EXPIRED") return "Expired";
@@ -33,6 +33,7 @@ const paymentLink = (id: string) => `/orders/payments/${id}`;
 const shortId = (id: string) => id.slice(0, 8);
 
 const reasonLabels: Record<string, string> = {
+  COMPLIMENTARY_GRANT: "Complimentary grant",
   INTERNAL_GRANT: "Owner-authorized internal grant",
   ADDITIONAL_PAYMENT: "Another verified payment is linked to this order.",
   PRICE_MISMATCH: "The recorded amount differs from the order.",
@@ -81,7 +82,7 @@ function OrdersTable({ customerId, reservations, reconciliation }: { customerId?
     columns={[
       { title: "Order", render: (_, row) => <>
         <Link to={orderLink(row.orderId)}>{row.planName ?? "View order"} · {shortId(row.orderId)}</Link>
-        <div><RecordScope synthetic={row.syntheticOnly} internal={row.internalGrant} /></div>
+        <div><RecordScope synthetic={row.syntheticOnly} internal={row.internalGrant} complimentary={row.reason === "COMPLIMENTARY_GRANT"} /></div>
       </> },
       ...(!customerId ? [{ title: "Customer", render: (_: unknown, row: Order) => <CustomerLink id={row.customerId} name={row.customerName} /> }] : []),
       { title: "Payment", render: (_, row) => <State value={orderPayment(row)} /> },
@@ -154,7 +155,7 @@ function OrderRecord({ order }: { order: Order }) {
     <PageTitle title={`Order ${shortId(order.orderId)}`} description={order.planName ?? "Order records and purchased terms"}
       action={<Link to="/orders">Back to orders</Link>} />
     <section className="surface source-panel">
-      <RecordScope synthetic={order.syntheticOnly} internal={order.internalGrant} />
+      <RecordScope synthetic={order.syntheticOnly} internal={order.internalGrant} complimentary={order.reason === "COMPLIMENTARY_GRANT"} />
       {order.outstandingPaymentCount > 0 && <Alert showIcon type="warning"
         title={`${order.outstandingPaymentCount} verified payment ${order.outstandingPaymentCount === 1 ? "fact requires" : "facts require"} fulfillment or review.`} />}
       <RecordDetails fields={[
@@ -166,12 +167,12 @@ function OrderRecord({ order }: { order: Order }) {
         identifierField("Plan ID", order.planId),
         identifierField("Product ID", order.productId),
         identifierField("Service Tier ID", order.tierId),
-        ["Order amount", order.internalGrant ? "Internal grant" : `${order.priceAmount} ${order.currency}`],
+        ["Order amount", order.internalGrant ? "Internal grant" : order.reason === "COMPLIMENTARY_GRANT" ? "Complimentary grant" : `${order.priceAmount} ${order.currency}`],
         ["Duration", durationLabel(order.durationSeconds)],
         ["Created", when(order.createdAt)],
-        ["Payment deadline", order.internalGrant ? "Not applicable" : when(order.paymentDeadline)],
+        ["Payment deadline", (order.internalGrant || order.reason === "COMPLIMENTARY_GRANT") ? "Not applicable" : when(order.paymentDeadline)],
         ["Payment", <State value={orderPayment(order)} />],
-        ["Payment window closed", order.internalGrant ? "Not applicable" : when(order.paymentClosedAt)],
+        ["Payment window closed", (order.internalGrant || order.reason === "COMPLIMENTARY_GRANT") ? "Not applicable" : when(order.paymentClosedAt)],
         ["Fulfillment", <State value={orderFulfillment(order)} />],
         ["Reservation claim", <State value={label(order.claimState)} />],
         identifierField("Canonical Allowance ID", order.allowanceId),
@@ -204,8 +205,11 @@ function FulfillmentDetails({ record, showPayment = true }: { record: Fulfillmen
     identifierField("Entitlement ID", record.entitlementId),
     ["Payment used for fulfillment", record.paymentId ? <Link to={paymentLink(record.paymentId)}>View payment</Link> : "No payment recorded"],
     ...(showPayment ? [identifierField("Payment ID used for fulfillment", record.paymentId)] : []),
+    ["Subscription status", <State value={lifecycleLabel(record.subscriptionLifecycle)} />],
     ["Restricted package key", <Link to={keyLink(record.customerId, record.keyId)}>View key · generation {record.generation}</Link>],
     identifierField("Package Key ID", record.keyId),
+    ["Package key status", <State value={lifecycleLabel(record.keyLifecycle)} />],
+    ["Package key access", <EffectiveAccess customerId={record.customerId} subscriptionId={record.entitlementId} />],
     ["Key delivery", <State value={delivery[record.delivery]} />],
   ]} />;
 }

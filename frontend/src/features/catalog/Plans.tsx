@@ -6,7 +6,7 @@ import type { Plan, Product, ServiceTier } from "../../api/contracts";
 import { PageTitle, StatusTag } from "../../components/shared";
 import { useCatalogOptions, useCatalogPage, useCatalogRecord } from "./queries";
 import {
-  AvailabilityNote, CatalogEditor, CatalogTable, CodeField, EditorData, NamedDetails, NameField, option,
+  AvailabilityNote, CatalogEditor, CatalogTable, EditorData, NamedDetails, NameField, option,
   planStatuses, ProductScope, QueryContent, StatusField,
 } from "./shared";
 import { durationLabel } from "./terms";
@@ -54,7 +54,6 @@ export function PlanList({ productId, serviceTierId, setServiceTierId }: {
       </>}
       columns={[
         { title: "Plan", dataIndex: "name", render: (name, row) => <Link to={`/catalog/plans/${row.id}`}>{name}</Link> },
-        { title: "Code", dataIndex: "code", render: code => <code>{code}</code> },
         { title: "Service tier", render: (_, row) => row.service_tier_id
           ? <Link to={`/catalog/tiers?productId=${productId}&tierId=${row.service_tier_id}`}>{tiers.data?.find(t => t.id === row.service_tier_id)?.name ?? "View service tier"}</Link>
           : "—" },
@@ -106,7 +105,6 @@ function PlanWorkspace({ plan }: { plan: Plan }) {
       initial={{ name: plan.name, status: plan.status }}
       request={values => ({ resource: "plans", id: plan.id, values: { name: values.name.trim(), status: values.status } })}>
       <AvailabilityNote />
-      <CodeField code={plan.code} />
       <NameField />
       <StatusField plan />
     </CatalogEditor>}

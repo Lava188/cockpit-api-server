@@ -1,11 +1,11 @@
-import { Body, ConflictException, Controller, Get, Injectable, Param, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
+import { Body, ConflictException, Controller, Get, Header, Injectable, Param, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ApiKeysRepository } from '../api-keys/api-keys.module.js';
 import { internalGatewayAllowed } from '../config.js';
 import { UpstreamPolicy } from '../sources/upstream-policy.js';
 import { AdminGuard, AdminTransportGuard, type AdminRequest } from './auth.js';
 import { AdminDatabase } from './database.js';
-import { auditedMutation, businessError } from './mutation.js';
+import { AdminActionConflict, auditedMutation, businessError } from './mutation.js';
 import * as v from './validation.js';
 
 @Injectable()
@@ -85,6 +85,40 @@ export class CommerceReads {
         [payment,key.id,key.hash,this.commercialEndpoints()])).rows[0].result;
       return {id:payment,result:result.created ? {...result,apiKey:key.raw} : result,
         replayed:result.outcome==='FULFILLED' && !result.created,metadata:{outcome:result.outcome,entitlementId:result.entitlementId}};
+    });
+  }
+
+  async complimentaryPreflight(customer: string, query: unknown) {
+    const input=v.object(query,['planVersionId','search','limit','offset','selectedSourceId','strategy']);
+    const {limit,offset}=v.page({...input,limit:input.limit ?? 30});
+    const strategy=input.strategy===undefined ? 'manual' : v.enumeration(input.strategy,['automatic','manual']);
+    const args=[v.uuid(customer),v.uuid(input.planVersionId),this.commercialEndpoints(),
+      input.search===undefined ? null : v.text(input.search,120),strategy==='automatic' ? 0 : limit,offset,
+      input.selectedSourceId===undefined ? null : v.uuid(input.selectedSourceId)];
+    try {
+      const {rows}=await this.db.pool.query('SELECT public.commerce_complimentary_preflight($1,$2,$3,$4,$5,$6,$7) AS result',args);
+      return {...rows[0].result,gatewayMode:this.config.getOrThrow<string>('GATEWAY_EXECUTION_MODE')};
+    } catch (error) { businessError(error); }
+  }
+
+  grantComplimentary(actor: string, customer: string, input: unknown) {
+    const body=v.object(input,['planVersionId','sourceId','operationId','reason']);
+    const customerId=v.uuid(customer), planVersionId=v.uuid(body.planVersionId), operationId=v.uuid(body.operationId);
+    const sourceId=body.sourceId===undefined ? null : v.uuid(body.sourceId);
+    const reason=v.text(body.reason,300);
+    const key=this.keys.generate();
+    return auditedMutation(this.db,actor,'commerce.complimentary.grant','entitlement',async c=>{
+      const {rows}=await c.query('SELECT public.commerce_grant_complimentary($1,$2,$3,$4,$5,$6,$7,$8) AS result',
+        [customerId,planVersionId,sourceId,operationId,reason,key.id,key.hash,this.commercialEndpoints()]);
+      const result=rows[0].result;
+      if (result.outcome==='CUSTOMER_DISABLED') throw new AdminActionConflict('grant_customer_disabled');
+      if (result.outcome==='PACKAGE_UNAVAILABLE') throw new AdminActionConflict('grant_package_unavailable');
+      if (result.outcome==='NO_ELIGIBLE_SOURCE')
+        throw new AdminActionConflict(sourceId ? 'grant_selected_source_unavailable' : 'grant_source_unavailable');
+      if (result.outcome!=='FULFILLED') throw new ConflictException('Grant unavailable');
+      return {id:result.entitlementId,result:{...result,gatewayBaseUrl:this.config.get<string>('CUSTOMER_GATEWAY_BASE_URL') ?? null,
+        ...(result.created && {apiKey:key.raw})},
+        replayed:!result.created,metadata:{customerId,planVersionId,sourceId:result.sourceId,operationId,outcome:'FULFILLED'}};
     });
   }
 
@@ -218,6 +252,20 @@ export class CommerceReads {
     } catch (error) { businessError(error); }
   }
 
+  async effectiveAccess(customer: string, query: unknown) {
+    const input=v.object(query,['keyId','subscriptionId']);
+    const customerId=v.uuid(customer);
+    const keyId=input.keyId===undefined ? null : v.uuid(input.keyId);
+    const subscriptionId=input.subscriptionId===undefined ? null : v.uuid(input.subscriptionId);
+    const mode=this.config.get<string>('GATEWAY_EXECUTION_MODE') ?? 'off';
+    const approved=mode==='internal' ? [...this.commercialEndpoints(),...this.policy.approvedMockLoopback()]
+      : mode==='commercial' ? this.commercialEndpoints() : [];
+    try {
+      return (await this.db.pool.query('SELECT public.admin_effective_access($1,$2,$3,$4,$5) AS result',
+        [customerId,keyId,subscriptionId,mode,approved])).rows[0].result;
+    } catch (error) { businessError(error); }
+  }
+
   private async read(id: string|null, limit:number, offset:number, blockingOnly:boolean,customerId:string|null) {
     try {
       return (await this.db.pool.query('SELECT public.commerce_dashboard_orders($1,$2,$3,$4,$5) AS result',
@@ -230,6 +278,11 @@ export class CommerceReads {
 @UseGuards(AdminTransportGuard,AdminGuard)
 export class CommerceReadController {
   constructor(private readonly commerce: CommerceReads) {}
+
+  @Get('customers/:customerId/effective-access')
+  effectiveAccess(@Param('customerId') customer:string,@Query() query:unknown) {
+    return this.commerce.effectiveAccess(customer,query);
+  }
 
   @Get('plans/:planId/inventory')
   inventory(@Param('planId') id:string,@Query() query:unknown) { return this.commerce.inventory(id,query); }
@@ -290,4 +343,15 @@ export class CommerceReadController {
 
   @Get('orders/:orderId/allocation')
   allocation(@Param('orderId') id:string,@Query() query:unknown) { return this.commerce.fulfillment('allocations',query,id); }
+
+  @Get('customers/:customerId/complimentary-subscription-grants/preflight')
+  complimentaryPreflight(@Param('customerId') customer:string,@Query() query:unknown) {
+    return this.commerce.complimentaryPreflight(customer,query);
+  }
+
+  @Post('customers/:customerId/complimentary-subscription-grants')
+  @Header('Cache-Control','no-store')
+  complimentaryGrant(@Req() request:AdminRequest,@Param('customerId') customer:string,@Body() body:unknown) {
+    return this.commerce.grantComplimentary(request.admin.id,customer,body);
+  }
 }

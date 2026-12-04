@@ -8,9 +8,8 @@ import { one, page } from './catalog.js';
 import { UpstreamPolicy } from '../sources/upstream-policy.js';
 import { adjustmentUnits } from './credit.js';
 
-const lifecycle=`CASE WHEN e.status='ACTIVE' AND e.expires_at<=statement_timestamp() THEN 'EXPIRED'
-  WHEN e.commercial_kind='LEGACY_CREDIT' AND e.status='ACTIVE' AND e.balance_units=0 THEN 'EXHAUSTED'
-  ELSE e.status END`;
+const lifecycle=`public.admin_subscription_lifecycle(e.status,e.revoked_at,e.expires_at,
+  e.commercial_kind='LEGACY_CREDIT' AND e.balance_units=0,statement_timestamp())`;
 const relationshipColumns=`c.name AS customer_name,c.active AS customer_active,p.name AS product_name,pl.name AS plan_name,
   pv.tier_snapshot->>'name' AS tier_name,public.commerce_subscription_allocation(e.client_id,e.id) AS allocation`;
 const entitlementJoins=`FROM public.entitlements e JOIN public.plan_versions pv ON pv.id=e.plan_version_id
@@ -55,7 +54,7 @@ export class EntitlementManagement {
   get(client: string, entitlement: string) { return this.detail(this.db.pool,client,entitlement); }
 
   async list(query: unknown, client?: string) {
-    const input=v.object(query,['limit','offset','productId','tierId','lifecycle','validAt','expiringSoon',...(client?[]:['customerId'])]);
+    const input=v.object(query,['limit','offset','productId','tierId','search','lifecycle','validAt','expiringSoon',...(client?[]:['customerId'])]);
     if (client) await one(this.db.pool,'SELECT id FROM public.clients WHERE id=$1',[v.uuid(client)]);
     const bounds=v.page(input);
     const filters: string[]=[];
@@ -68,6 +67,8 @@ export class EntitlementManagement {
     if (customer!==undefined) add(p=>`e.client_id=${p}`,v.uuid(customer));
     if (input.productId!==undefined) add(p=>`pv.product_id=${p}`,v.uuid(input.productId));
     if (input.tierId!==undefined) add(p=>`pv.service_tier_id=${p}`,v.uuid(input.tierId));
+    if (input.search!==undefined) add(p=>`(strpos(lower(c.name),lower(${p}))>0 OR
+      strpos(lower(pl.name),lower(${p}))>0 OR strpos(lower(p.name),lower(${p}))>0)`,v.text(input.search,120));
     if (input.expiringSoon!==undefined) {
       v.enumeration(input.expiringSoon,['true']);
       filters.push(`e.commercial_kind='SUBSCRIPTION' AND e.status='ACTIVE' AND e.revoked_at IS NULL

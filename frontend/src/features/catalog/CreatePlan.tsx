@@ -152,7 +152,7 @@ export function CreatePlan({ productId, tiers, tier, close }: { productId: strin
       </Space>
     </> : unconfirmed ? <>
       <Alert type="warning" showIcon title="Plan creation could not be confirmed."
-        description="Check for the original Plan before starting another creation. A retry here keeps the same generated Code." />
+        description="Check for the original Plan before starting another creation. A retry here keeps the same creation reference." />
       <Space wrap className="catalog-actions">
         <Button type="primary" loading={busy} onClick={() => void checkPlan()}>Check for created Plan</Button>
         {checkedEmpty && <Button disabled={busy} onClick={() => void work(() => createPlan(unconfirmed, false))}>Retry same creation</Button>}

@@ -19,9 +19,8 @@ import { SourceOperations } from './source-operations.js';
 import { SourceLifecycle } from './source-lifecycle.js';
 import * as v from './validation.js';
 import { auditColumns, auditJoin, auditOutcome } from './audit-reads.js';
-const customerColumns='id,name,active,created_at,updated_at';
-const keyCondition=`CASE WHEN k.revoked_at IS NOT NULL THEN 'REVOKED'
-  WHEN NOT k.active THEN 'DISABLED' WHEN k.expires_at<=statement_timestamp() THEN 'EXPIRED' ELSE 'ACTIVE' END`;
+const customerColumns="id,name,active,created_at,updated_at,CASE WHEN active THEN 'ACTIVE' ELSE 'DISABLED' END AS lifecycle_condition";
+const keyCondition='public.admin_key_lifecycle(k.active,k.revoked_at,k.expires_at,statement_timestamp())';
 const sourceColumns=`s.id,s.name,s.provider,s.base_url,s.source_type,s.assignment_mode,s.supported_models,s.status,s.expires_at,s.created_at,s.updated_at,
   a.id AS assignment_id,a.client_id AS customer_id,c.name AS customer_name,
   ${inventoryState('s','clock.as_of')}`;
@@ -113,12 +112,17 @@ export class AdminManagement {
     });
   }
   async listKeys(query:unknown,customerId?:string) {
-    const q=v.object(query,['limit','offset','status','keyId',...(customerId?[]:['customerId'])]);
+    const q=v.object(query,['limit','offset','status','keyId','search',...(customerId?[]:['customerId'])]);
     if (customerId) await this.getCustomer(customerId);
     const f=new Filters();
     const customer=customerId ?? q.customerId;
     if (customer!==undefined) f.add('k.client_id',v.uuid(customer));
     if (q.keyId!==undefined) f.add('k.id',v.uuid(q.keyId));
+    if (q.search!==undefined) {
+      f.values.push(v.text(q.search,120));
+      const term='$'+f.values.length;
+      f.clauses.push(`(strpos(lower(c.name),lower(${term}))>0 OR strpos(lower(k.label),lower(${term}))>0)`);
+    }
     if (q.status!==undefined) f.add(keyCondition,v.enumeration(q.status,['ACTIVE','EXPIRED','REVOKED','DISABLED']));
     const keys=await this.list(`SELECT k.id,k.client_id,k.label,k.active,k.expires_at,k.revoked_at,k.created_at,
       k.policy_type,k.preferred_entitlement_id,k.auto_switch,c.name AS customer_name,c.active AS customer_active,
@@ -360,6 +364,16 @@ export class AdminManagement {
     if(from)f.add('a.created_at',from,'>=');
     if(to)f.add('a.created_at',to,total ? '<' : '<=');
     return this.list(`SELECT ${auditColumns} ${auditJoin}`,f,q,undefined,total);
+  }
+  async auditActors(query:unknown) {
+    const q=v.object(query,['search','limit','offset']);
+    const {limit,offset}=v.page(q);
+    const search=q.search===undefined ? null : v.text(q.search,120);
+    const {rows}=await this.db.pool.query(`SELECT u.id,u.display_name AS name FROM public.admin_users u
+      WHERE ($1::text IS NULL OR strpos(lower(u.display_name),lower($1))>0)
+        AND EXISTS (SELECT 1 FROM public.admin_audit_logs a WHERE a.admin_id=u.id)
+      ORDER BY u.display_name,u.id LIMIT $2 OFFSET $3`,[search,limit,offset]);
+    return {data:rows,limit,offset};
   }
   async auditDetail(id:string) {
     const {rows:[result]}=await this.db.pool.query(`SELECT ${auditColumns} ${auditJoin} WHERE a.id=$1`,[v.uuid(id)]);

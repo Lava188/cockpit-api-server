@@ -103,6 +103,18 @@ const functions = [
   ['public.source_guard_internal_real_binding()',null,false],
   ['public.internal_real_profile(uuid,uuid,uuid,uuid,text,uuid,text,text[],timestamptz,timestamptz)',null,false],
   ['public.commerce_grant_internal_scoped(uuid,uuid,uuid,text,uuid,uuid,text,text[],jsonb)',null,false],
+  ['public.source_allocated_restore_target(uuid,text[],timestamptz)',null,false],
+  ['public.source_can_restore_allocated(uuid,text[])','admin',true],
+  ['public.source_restore_allocated(uuid,text,text[])','admin',true],
+  ['public.admin_key_lifecycle(boolean,timestamptz,timestamptz,timestamptz)','admin',false],
+  ['public.admin_subscription_lifecycle(text,timestamptz,timestamptz,boolean,timestamptz)','admin',false],
+  ['public.admin_effective_access(uuid,uuid,uuid,text,text[])','admin',true],
+  ['public.api_key_revocation_guard()',null,false],
+  ['public.commerce_inventory_candidates(uuid,text[],timestamptz,integer,boolean,uuid,text)',null,false],
+  ['public.commerce_complimentary_preflight(uuid,uuid,text[],text,integer,integer,uuid)','admin',true],
+  ['public.commerce_complimentary_sources(uuid,text[],timestamptz,integer,uuid,text)',null,false],
+  ['public.commerce_complimentary_preflight(uuid,uuid,text[],text)','admin',true],
+  ['public.commerce_grant_complimentary(uuid,uuid,uuid,uuid,text,uuid,text,text[])','admin',true],
   ['public.commerce_grant_internal_real(uuid,uuid,uuid,text,uuid,uuid,text,text[],jsonb)','admin',true],
   ['public.subscription_admit_bounded(uuid,uuid,uuid,uuid,uuid,text,text,boolean,integer,text[],boolean,boolean,integer,bigint)','gateway',true],
   ['public.commerce_reissue_key_operational(uuid,uuid,integer,uuid,uuid,text,text[],boolean)','admin',true],
@@ -264,11 +276,11 @@ export async function validateGatewayPrivileges(pool: Queryable) {
 
 async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy) {
   const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql','019_dedicated_allocation_fulfillment.sql','020_fulfillment_safety.sql','021_subscription_execution_admission.sql','022_execution_admission_safety.sql','023_subscription_monitoring.sql','024_subscription_monitoring_safety.sql','025_operational_gateway.sql','026_internal_real_authorization.sql','027_simplified_source_onboarding.sql','028_source_driven_model_access.sql','029_source_inventory_discovery.sql','030_validated_source_import.sql','031_source_lifecycle.sql','032_commerce_dashboard_reads.sql','033_inherited_https_acceptance.sql','034_source_allocation_read.sql'];
-  sourceMigrations.push('035_operations_monitoring.sql');
+  sourceMigrations.push('035_operations_monitoring.sql','036_complimentary_grants.sql','037_operator_timezone.sql','038_optional_catalog_codes.sql','039_grant_source_selection.sql','040_lifecycle_access.sql');
   const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) THEN checksum END AS checksum FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
       '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[])`,[sourceMigrations]);
-  if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 035');
+  if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 040');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
     if (migrations.rows.find(row=>row.version===file)?.checksum!==createHash('sha256').update(bytes).digest('hex'))

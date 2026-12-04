@@ -52,33 +52,43 @@ The Dashboard issues additional Universal keys. The existing Owner API also acce
 
 Customer action conflicts can include sanitized codes `customer_disabled`, `entitlement_outside_customer` or `package_key_scope`. Key rows and other reads omit hashes and plaintext.
 
+Task 2.6 lifecycle precedence is Revoked, Expired, Disabled, Active for a Key. The database timestamp governs expiry. `active` remains the stored flag and `lifecycle_condition` is the status for display and filtering. Revoke preserves the first revocation timestamp and fences future reactivation of that Key ID. Customer rows include `lifecycle_condition` (ACTIVE or DISABLED), derived from the existing administrative state.
+
+| Method / path | Input | Result |
+| --- | --- | --- |
+| GET `/customers/:customerId/effective-access` | Optional `keyId` and `subscriptionId` | `{status:'BLOCKED'\|'CONDITIONAL',reason:string}`. With neither ID the summary checks the account and Gateway mode. A Subscription-only request assesses its latest delivered package Key. A Key request follows its routing policy. Cross-customer or missing records yield 404. |
+
+Effective access uses existing Gateway candidate eligibility without admitting a request, refreshing model discovery, or contacting a supplier. A conditional result depends on the requested model, execution context and current upstream state. A blocker can identify the Customer, Key, Subscription, assignment, Source, Gateway mode or execution scope. A Universal key with automatic switching can use an eligible Subscription even when others have expired or been revoked.
+
 ## Product Catalog
 
 Task 2.2 adds optional Catalog filters and `includeTotal=true` on the six list routes marked below. Omitting `includeTotal` preserves the original response shape. The opt-in response adds `total:number` for the filtered collection, including when the requested slice is empty. Filters combine with AND. Category and Product `search` performs a case-insensitive literal substring match across code, name and description. Send 1–200 characters with nonblank trimmed content. Duplicate query parameters and invalid filter values return 400.
 
+Task 2.6 accepts an omitted Code for Category, Product and Service Tier and stores null in that case. The API still accepts the legacy Code field when explicitly supplied. Plan Code may be omitted and is generated server-side. The Dashboard uses the Plan Code as its creation recovery reference.
+
 Text inputs are nonblank ≤200 unless noted. `code` is uppercase, up to 64 chars, starts alphanumeric and otherwise permits uppercase letters, digits, `_` and `-`. Description ≤2000 or null. `status` for Category/Product/Tier/Model is ACTIVE/DISABLED. Model identifiers are 1–200 characters, start alphanumeric and then allow alphanumerics and `._:/-`. All Catalog PATCH bodies must be nonempty. Relevant writes may return 409 on uniqueness, state or immutable constraints. Publish is transactional and repeated successful publication can produce a new version. Refetch on ambiguous POST results.
 
-- **Category** `id,code:string,name:string,description:string|null,status:string,created_at,updated_at`.
+- **Category** `id,code:string|null,name:string,description:string|null,status:string,created_at,updated_at`.
 - **Product** Category fields plus `category_id:UUID|null` (historical null).
 - **Tier** Category fields plus `product_id,requirements`. Requirements object accepts optional `requiredCapabilities:string[]` (≤32 unique lowercase identifiers matching `[a-z][a-z0-9_.-]{0,63}`), `usageAllowanceRef:string`, `resetPolicyRef:string` (≤160 each). PATCH replaces the requirements object when present.
 - **Model** `id,product_id,public_model_id:string,protocol:'OPENAI_RESPONSES',status:string,created_at,updated_at`.
 - **Plan** `id,product_id,code:string,name:string,status:'ACTIVE'|'RETIRED',created_at,updated_at,commercial_kind:'SUBSCRIPTION'|'LEGACY_CREDIT',service_tier_id:UUID|null,duration_seconds:number|null`. List/detail add `current_version_id:UUID|null`. Null if there is no eligible current sale version. It never implies purchase availability.
-- **Version** `id,plan_id,product_id,version:number,credit_units:decimal|null,duration_seconds:number,price_amount:decimal,currency:'XTR',publication_status:'PUBLISHED'|'RETIRED',created_at,published_at,commercial_kind,service_tier_id:UUID|null,tier_snapshot:object|null,model_access_policy:'INHERIT_SOURCE'|'EXPLICIT_MODEL_RIGHTS',model_rights:Right[]`. Snapshot contains `code,name,description,requirements`. A Right has `productModelId,publicModelId:string,tariffId:UUID|null,tariffVersion:number|null,inputRateUnits:decimal|null,outputRateUnits:decimal|null`. Rights are sorted by public model ID. Subscription tariff and Credit fields are null.
+- **Version** `id,plan_id,product_id,version:number,credit_units:decimal|null,duration_seconds:number,price_amount:decimal,currency:'XTR',publication_status:'PUBLISHED'|'RETIRED',created_at,published_at,commercial_kind,service_tier_id:UUID|null,tier_snapshot:object|null,model_access_policy:'INHERIT_SOURCE'|'EXPLICIT_MODEL_RIGHTS',model_rights:Right[]`. Snapshot contains `code,name,description,requirements`; `code` is nullable for newly created tiers. A Right has `productModelId,publicModelId:string,tariffId:UUID|null,tariffVersion:number|null,inputRateUnits:decimal|null,outputRateUnits:decimal|null`. Rights are sorted by public model ID. Subscription tariff and Credit fields are null.
 - **Legacy mapping** `source_id,product_model_id,upstream_model_id:string,public_model_id:string,active:boolean,created_at,updated_at`.
 - **Tariff** `id,product_model_id,version:number,input_rate_units:decimal,output_rate_units:decimal,created_at`.
 
 | Method and path | Request | Success, errors and UI |
 | --- | --- | --- |
 | GET `/categories` | Page, `search?`, `status?`, `includeTotal=true` optional | Category page, 400. |
-| POST `/categories` | `code,name,description?,status?` (ACTIVE default) | Category, 400/409. |
+| POST `/categories` | `name,description?,status?,code?` (ACTIVE default) | Category, 400/409. |
 | GET `/categories/:categoryId` | None | Category, 400/404. |
 | PATCH `/categories/:categoryId` | `name?,description?,status?` | Category, 400/404/409. |
 | GET `/products` | Page, `search?`, `status?`, `categoryId?`, `includeTotal=true` optional | Product page, 400. |
-| POST `/products` | `categoryId,code,name,description?,status?` (ACTIVE default) | Product, 400/404/409. Requires active Category. |
+| POST `/products` | `categoryId,name,description?,status?,code?` (ACTIVE default) | Product, 400/404/409. Requires active Category. |
 | GET `/products/:productId` | None | Product, 400/404. |
 | PATCH `/products/:productId` | `categoryId?,name?,description?,status?` | Product, 400/404/409. |
 | GET `/products/:productId/service-tiers` | Page, `status?`, `includeTotal=true` optional | Tier page, 400/404. |
-| POST `/products/:productId/service-tiers` | `code,name,description?,requirements?` | Tier, 400/404/409. |
+| POST `/products/:productId/service-tiers` | `name,description?,requirements?,code?` | Tier, 400/404/409. |
 | GET `/products/:productId/service-tiers/:tierId` | None | Tier, 400/404. |
 | PATCH `/products/:productId/service-tiers/:tierId` | `name?,description?,status?,requirements?` | Tier, 400/404/409. |
 | GET `/products/:productId/models` | Page, `status?`, `includeTotal=true` optional | Model page, 400/404. |
@@ -89,8 +99,8 @@ Text inputs are nonblank ≤200 unless noted. `code` is uppercase, up to 64 char
 | PATCH `/sources/:sourceId/model-mappings/:modelId` | — | Maintenance 503. |
 | GET `/products/:productId/models/:modelId/tariffs` | Page | Historical Tariff page, `version DESC`, 400/404. |
 | POST `/products/:productId/models/:modelId/tariffs` | — | Maintenance 503. |
-| GET `/products/:productId/plans` | Page, exact `code?`, `serviceTierId?`, `status?`, `commercialKind?`, `includeTotal=true` optional | Plan page, 400/404. Opt-in rows add `published_version_id`, `published_version` and `published_currency` (nullable). These describe the published version independently of `current_version_id` or stock. |
-| POST `/products/:productId/plans` | `serviceTierId,durationSeconds,code,name`. Duration integer 1–315360000. | Plan without `current_version_id`, 400/404/409. |
+| GET `/products/:productId/plans` | Page, `search?` (literal name substring), exact `code?`, `serviceTierId?`, `status?`, `commercialKind?`, `includeTotal=true` optional | Plan page, 400/404. Opt-in rows add `published_version_id`, `published_version` and `published_currency` (nullable). These describe the published version independently of `current_version_id` or stock. |
+| POST `/products/:productId/plans` | `serviceTierId,durationSeconds,name,code?`. Duration integer 1–315360000. | Plan without `current_version_id`, 400/404/409. |
 | GET `/plans/:planId` | None | Plan, 400/404. Adds the nullable published version fields independently of catalog eligibility. |
 | PATCH `/plans/:planId` | `name?,status?` (ACTIVE/RETIRED) | Plan without `current_version_id`, 400/404/409. |
 | GET `/plans/:planId/versions` | Page, `includeTotal=true` optional | Version page, `version DESC`, excludes drafts, 400/404. |
@@ -193,11 +203,26 @@ Health writes are audit-backed owner decisions. Keep provider verification, cata
 
 Entitlement `lifecycle` accepts ACTIVE, PENDING_ACTIVATION, REVOKED, EXPIRED and historical EXHAUSTED. `validAt` selects packages whose recorded validity interval contains that instant, before any revocation. Commerce filters are exact UUIDs and apply before the page. Source, key, Customer and payment status remain separate.
 
+Subscription lifecycle precedence is Revoked, Expired, Pending activation, Active. The stored pending-activation state and paid or complimentary validity intervals retain their meaning. Legacy Credit can still project Exhausted. Fulfillment summaries include the latest delivery generation’s `keyLifecycle` and the `subscriptionLifecycle` independently of `FULFILLED`.
+
 The Task 1.7 Owner API implements checkout, payment-attempt authorization, durable recording of Owner-verified payment evidence, fulfillment, internal grants and generation-checked reissue. Checkout, exposure and explicit fulfillment require commercial readiness. Valid Owner verification can record a fact outside commercial readiness under its existing SQL authority. Internal grants require a non-production loopback deployment and an approved mock or explicitly authorized HTTPS Source with an eligible plan scope. None are dashboard write actions. Ordinary HTTP has no Telegram invoice or callback integration, arbitrary cancellation, refund or obligation resolution. Synthetic transitions remain isolated in the fixture principal. `syntheticOnly` and `internalGrant` carry record provenance.
 
 The existing `POST /customers/:customerId/internal-subscription-grants` also supports inherited native access after migration 033. For a published zero-price `INHERIT_SOURCE` Plan Version, supply the Owner authorization and omit `productModelId`. The scope must permit model discovery. `upstreamModelId` must match the exact native ID from the successful Responses probe and successful current Source observation for `credentialRevisionId`. The snapshot must remain fresh through the package interval. The Source must be an unused validated HTTPS Source with no binding, profile or remediation. The endpoint must be approved for dispatch. The digest-and-profile and historical explicit Owner flows keep their Product Model requirement. The inherited key lists and executes only the authorized native ID in `internal` mode. Key delivery remains one-time. [Owner procedure](task-2.4-customers-commerce-management.md#owner-operated-real-https-walkthrough) [Operational procedure](task-1.7-operational-gateway-windows-runbook.md) ? [Task 2.4 operator guide](task-2.4-customers-commerce-management.md)
 
 The Source allocation response is `{data,limit,offset,total,gatewayExecutionOff}`. Rows include `allocationId,allocationState,fulfilledAt,assignmentEndedAt,orderId,internalGrant,syntheticOnly,customerId,customerName,subscriptionId,subscriptionLifecycle,startsAt,expiresAt,productId,productName,serviceTierName,planId,planName,planVersionId,version,keyId,keyLifecycle,accessBlocker`. The key is the latest delivered package key for that allocation. `accessBlocker` is nullable and describes recorded blockers on the Subscription, customer, assignment or package key. A null blocker leaves eligibility to Gateway admission. Canonical identity and commercial claims remain part of Source detail. Migration 034 grants only function execution to `source_admin`.
+
+Migration 040 adds `SOURCE_INACTIVE` to the allocation read’s blockers. Source lifecycle reads add `canRestoreAllocated` as a preflight hint for the separate `POST /sources/:sourceId/restore-allocated` route. It accepts `{version}` and returns `{id,status:'SAVED'}` on success, or 409 on a stale version or ineligible restoration. The audited transaction preserves the existing Source, credential revision, assignment and allowance. It requires a valid commercial allocation and current Gateway evidence. Protected internal acceptance and security containment history, revoked or expired rights, and unapproved endpoints block restoration. The earlier `/enable` route still handles revalidation for eligible unused Sources.
+
+### Complimentary customer subscription grants
+
+| Endpoint | Input | Result |
+| --- | --- | --- |
+| GET `/customers/:customerId/complimentary-subscription-grants/preflight` | `planVersionId`, optional `strategy=automatic\|manual`, literal Source name `search` up to 120 characters, `limit` (1–100, default 30), `offset` and `selectedSourceId` | `{blockReason,automaticSourceName,sources,gatewayMode,hasMore,selectedSource}`. Each Source has `{id,name,origin,verifiedValidUntil}`. Manual is the default and lists manually owned inventory first. Automatic returns an empty `sources` array. `selectedSource` is checked independently of the search and page. Preflight creates no reservation. |
+| POST `/customers/:customerId/complimentary-subscription-grants` | `planVersionId,operationId,reason` and optional exact `sourceId`. Operation ID is a UUID. Reason is nonblank and at most 300 characters. | `201` with fulfillment metadata, `sourceId,sourceName,startsAt,expiresAt,gatewayBaseUrl`. `apiKey` appears only for new issuance. Response uses `Cache-Control: no-store`. |
+
+Preflight block reasons are `CUSTOMER_DISABLED`, `PACKAGE_UNAVAILABLE` and `NO_ELIGIBLE_SOURCE`. The exact published Version determines the Catalog relationship, immutable Tier requirements and duration. The complimentary route uses public commercial inventory eligibility for either strategy. Issue revalidates the conditions in its transaction. Eligibility failures are 409 with safe codes `grant_customer_disabled`, `grant_package_unavailable`, `grant_source_unavailable` (automatic) or `grant_selected_source_unavailable` (explicit Source). Unknown versions return 404. A retry with the same customer, operation ID, Plan Version, strategy and reason returns the existing receipt with `created:false` and no plaintext key. Conflicting retries return 409. Issuance records a dedicated claim, entitlement, Restricted Key, fulfillment receipt and audit event. Complimentary orders carry reason `COMPLIMENTARY_GRANT`. Fulfillment and allocation reads add `grantOrigin:"COMPLIMENTARY"` for these grants. There is no payment fact or verified revenue. `gatewayBaseUrl` is null unless `CUSTOMER_GATEWAY_BASE_URL` is configured.
+
+Monitoring selector reads add optional literal search to `GET /entitlements`, `GET /api-keys` and `GET /products/:productId/service-tiers`. `GET /audit-actors` accepts `search,limit,offset` and returns a bounded page of `{id,name}` for administrators with audit events. All use existing Admin authentication and include historical matches unless explicitly filtered.
 
 ## Usage, execution, audit and legacy reconciliation
 
@@ -232,12 +257,12 @@ The Source allocation response is `{data,limit,offset,total,gatewayExecutionOff}
 
 ## Operations and monitoring
 
-All paths below are relative to `/admin` and use the existing Admin transport and session guards. Operations date scopes accept UTC or explicit-offset ISO timestamps, including milliseconds. The lower bound is inclusive and the upper bound exclusive. The default upper bound is the current time and the lower bound is 30 days before the upper bound. A range may cover up to 366 days. Pagination uses `limit` of 1–100 and `offset` of 0–100,000.
+All paths below are relative to `/admin` and use the existing Admin transport and session guards. Overview and Usage Analytics accept optional `timeZone` (`UTC` or `Asia/Ho_Chi_Minh`) for day buckets. Omission preserves UTC. To filter by local days, send the corresponding UTC or offset bounds as well. Operations date scopes accept UTC or explicit-offset ISO timestamps, including milliseconds. The lower bound is inclusive and the upper bound exclusive. The default upper bound is the current time and the lower bound is 30 days before the upper bound. A range may cover up to 366 days. Pagination uses `limit` of 1–100 and `offset` of 0–100,000.
 
 | Method and path | Request | Success |
 | --- | --- | --- |
 | GET `/operations/overview` | `from,to` | `{business,usage,runtime,from,to}`. Current business counters, stock and attention lists are independent of the selected date scope. Revenue is grouped by currency and scoped by payment success time. Gateway metrics are scoped by admission time. |
-| GET `/operations/usage` | `from,to,customerId,categoryId,productId,tierId,subscriptionId,sourceId,apiKeyId,model,protocol,status,provenance,search` | `{summary,series,protocols,provenance}`. Groups have a `bucket` with UTC day, protocol, or provenance. |
+| GET `/operations/usage` | `from,to,customerId,categoryId,productId,tierId,subscriptionId,sourceId,apiKeyId,model,protocol,status,provenance,search` | `{summary,series,protocols,provenance}`. Groups have a `bucket` with local date (UTC by default), protocol, or provenance. |
 | GET `/operations/executions` | Same execution filters plus `limit,offset` | `{data,total,limit,offset}`, ordered by admission time descending then Usage ID descending. |
 | GET `/operations/executions/:executionId` | Execution UUID | Execution detail with IDs and safe lifecycle, model, outcome and token metadata. Returns 404 for an unknown execution. |
 | GET `/operations/settings` | None | Gateway mode, backend and database status, readiness, runtime environment, package version, body/concurrency/time limits, customer RPM, Admin sign-in limits and fixed model discovery freshness policy. |

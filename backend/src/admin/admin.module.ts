@@ -38,6 +38,10 @@ export class AdminController {
   }
   @Post('sources/:sourceId/enable') @HttpCode(200)
   enableSource(@Req() r:AdminRequest,@Param('sourceId') id:string,@Body() b:unknown) { return this.lifecycle.enable(r.admin.id,r.admin.sessionId,id,b); }
+  @Post('sources/:sourceId/restore-allocated')
+  restoreAllocatedSource(@Req() r:AdminRequest,@Param('sourceId') id:string,@Body() b:unknown) {
+    return this.lifecycle.restoreAllocated(r.admin.id,id,b);
+  }
   @Delete('sources/:sourceId') deleteSource(@Req() r:AdminRequest,@Param('sourceId') id:string,@Body() b:unknown) {
     return this.lifecycle.remove(r.admin.id,id,b);
   }
@@ -58,6 +62,7 @@ export class AdminController {
   @Get('usage') usage(@Query() q:unknown) { return this.service.usage(q); }
   @Get('customers/:customerId/usage') customerUsage(@Param('customerId') id:string,@Query() q:unknown) { return this.service.usage(q,id); }
   @Get('audit-logs') audit(@Query() q:unknown) { return this.service.audits(q); }
+  @Get('audit-actors') auditActors(@Query() q:unknown) { return this.service.auditActors(q); }
   @Get('audit-logs/:auditId') auditDetail(@Param('auditId') id:string) { return this.service.auditDetail(id); }
 }
 @Module({imports:[ApiKeysModule,ClientsModule,SourceConnectionModule,DatabaseModule],

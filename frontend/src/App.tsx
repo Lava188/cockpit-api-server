@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useSyncExternalStore } from "react";
 import {
   Refine,
   useInvalidateAuthStore,
@@ -24,14 +24,18 @@ import { ApiKeys, KeyDetail } from "./features/commerce/Keys";
 import { OrderDetail, OrdersAndPayments, PaymentDetail } from "./features/commerce/Orders";
 import { commerceKey } from "./features/commerce/data";
 import { Overview } from "./features/Overview";
-import { UsageAndExecutions, ExecutionRecord } from "./features/operations/Usage";
-import { AuditLogs, AuditRecord } from "./features/operations/Audit";
-import { OperationalSettings } from "./features/operations/Settings";
 import { operationsKey } from "./features/operations/data";
-import { SourceDetail, SourceInventory } from "./features/sources/Inventory";
 import { sourceKey } from "./features/sources/data";
 import { ErrorState } from "./components/shared";
 import { useQueryClient } from "@tanstack/react-query";
+
+const UsageAndExecutions = lazy(() => import("./features/operations/Usage").then(module => ({ default: module.UsageAndExecutions })));
+const ExecutionRecord = lazy(() => import("./features/operations/Usage").then(module => ({ default: module.ExecutionRecord })));
+const AuditLogs = lazy(() => import("./features/operations/Audit").then(module => ({ default: module.AuditLogs })));
+const AuditRecord = lazy(() => import("./features/operations/Audit").then(module => ({ default: module.AuditRecord })));
+const OperationalSettings = lazy(() => import("./features/operations/Settings").then(module => ({ default: module.OperationalSettings })));
+const SourceDetail = lazy(() => import("./features/sources/Inventory").then(module => ({ default: module.SourceDetail })));
+const SourceInventory = lazy(() => import("./features/sources/Inventory").then(module => ({ default: module.SourceInventory })));
 
 const subscribeSession = (listener: () => void) => api.subscribe(listener);
 const sessionRevision = () => api.sessionRevision();
@@ -57,7 +61,9 @@ function ProtectedShell() {
       </div>
     );
   return auth.data?.authenticated ? (
-    <Shell key={revision} />
+    <Suspense fallback={<div className="route-loading" role="status"><Spin /> Loading workspace?</div>}>
+      <Shell key={revision} />
+    </Suspense>
   ) : (
     <Navigate to="/login" replace />
   );

@@ -248,12 +248,11 @@ it("validates a free-text Source URL and asks which reported model to test befor
   fireEvent.change(await screen.findByLabelText("Supplier reference", { exact: true }), { target: { value: "Invoice fixture" } });
   fireEvent.mouseDown(screen.getByLabelText("Category", { exact: true }));
   change("Category", category.name);
-  fireEvent.click((await screen.findAllByText(`${category.name} (${category.code})`, { exact: true }))
-    .find(node => node.closest(".ant-select-item-option"))!);
+  fireEvent.click(await screen.findByText(category.name, { selector: ".ant-select-item-option-content" }));
   await waitFor(() => expect(calls.some(call => call.pathname === "/admin/products" && call.query.get("categoryId") === category.id)).toBe(true));
-  await choose("Product", `${product.name} (${product.code})`);
+  await choose("Product", product.name);
   await waitFor(() => expect(calls.some(call => call.pathname === productApi + "/service-tiers")).toBe(true));
-  await choose("Service tier", `${tier.name} (${tier.code})`);
+  await choose("Service tier", tier.name);
   change("Base URL", baseUrl);
   const key = screen.getByLabelText("Upstream API key", { exact: true });
   expect(key.getAttribute("type")).toBe("password");
@@ -297,8 +296,7 @@ it("shows read-only models and keeps the last successful observation after a fai
 
 async function choose(label: string, optionName: string) {
   fireEvent.mouseDown(screen.getByLabelText(label, { exact: true }));
-  const options = await screen.findAllByText(optionName, { exact: true });
-  fireEvent.click(options.find(node => node.closest(".ant-select-item-option")) ?? options[0]);
+  fireEvent.click(await screen.findByText(optionName, { exact: true, selector: ".ant-select-item-option-content" }));
 }
 
 it("loads later category options, preserves hierarchy and sends a scoped product create", async () => {
@@ -307,15 +305,14 @@ it("loads later category options, preserves hierarchy and sends a scoped product
   fireEvent.click(screen.getByText("Create product"));
   const categoryField = await screen.findByLabelText("Category", { exact: true });
   const dialog = within(categoryField.closest<HTMLElement>('[role="dialog"]')!);
-  change("Code", "NEW_PRODUCT", dialog);
   change("Name", "New product", dialog);
   const picker = dialog.getByLabelText("Category", { exact: true });
   fireEvent.mouseDown(picker);
   fireEvent.change(picker, { target: { value: category.name } });
-  fireEvent.click(await screen.findByText("Agent category (AGENT)", { selector: ".ant-select-item-option-content" }));
+  fireEvent.click(await screen.findByText(category.name, { selector: ".ant-select-item-option-content" }));
   fireEvent.click(dialog.getByRole("button", { name: "Create product" }));
   await waitFor(() => expect(calls.find(call => call.method === "POST")?.body).toEqual({
-    code: "NEW_PRODUCT", name: "New product", categoryId: category.id, description: null, status: "ACTIVE",
+    name: "New product", categoryId: category.id, description: null, status: "ACTIVE",
   }));
   expect(calls.some(call => call.pathname === "/admin/categories" && call.query.get("offset") === "100")).toBe(true);
   fireEvent.click(screen.getByText(product.name, { selector: "a" }));

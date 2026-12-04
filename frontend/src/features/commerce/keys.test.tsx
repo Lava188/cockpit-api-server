@@ -2,9 +2,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { App } from "antd";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { api, ApiError } from "../../api/client";
-import { KeysPanel } from "./Keys";
+import { KeyDetail, KeysPanel } from "./Keys";
 
 const customer = { id: "fixture-customer", name: "Fixture customer", active: true, created_at: "", updated_at: "" };
 const draftKey = "fixture-one-time-value";
@@ -50,3 +50,28 @@ it("refreshes the key list after an ambiguous issuance without retrying the POST
   await waitFor(() => expect(request.mock.calls.filter(([, options]) => !options?.method)).toHaveLength(2));
   expect(request.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(1);
 });
+
+it("refreshes key lifecycle and access after a successful revoke", async () => {
+  let revoked = false;
+  vi.spyOn(api, "request").mockImplementation(async (path, options) => {
+    if (options?.method === "POST" && path.endsWith("/revoke")) {
+      revoked = true;
+      return { ok: true };
+    }
+    if (path.includes("/effective-access?")) return revoked
+      ? { status: "BLOCKED", reason: "KEY_REVOKED" }
+      : { status: "CONDITIONAL", reason: "REQUEST_CHECK_REQUIRED" };
+    return { data: [{ id: "key", client_id: customer.id, customer_name: customer.name, customer_active: true,
+      label: "Fixture key", policy_type: "UNIVERSAL", auto_switch: true, lifecycle_condition: revoked ? "REVOKED" : "ACTIVE" }] };
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><App><MemoryRouter initialEntries={[`/keys/${customer.id}/key`]}>
+    <Routes><Route path="/keys/:customerId/:keyId" element={<KeyDetail />} /></Routes>
+  </MemoryRouter></App></QueryClientProvider>);
+  await screen.findByText("Conditional · Subject to Gateway admission for each request");
+  fireEvent.click(screen.getByRole("button", { name: "Revoke API key" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Revoke key" }));
+  expect(await screen.findByText("Blocked · API key revoked")).toBeTruthy();
+  expect(screen.getByText("Revoked", { selector: ".business-state" })).toBeTruthy();
+  expect(screen.queryByText("Active", { selector: ".business-state" })).toBeNull();
+}, 20_000);

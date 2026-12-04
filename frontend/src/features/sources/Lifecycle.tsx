@@ -1,3 +1,5 @@
+import { useCommerceRefresh } from "../commerce/data";
+import { operatorInputTime, parseOperatorTime } from "../../time";
 import { useRef, useState } from "react";
 import { Alert, App, Button, Drawer, Form, Input, Select, Space } from "antd";
 import { Link, useNavigate } from "react-router";
@@ -6,7 +8,7 @@ import type { Product, ServiceTier } from "../../api/contracts";
 import { ErrorState } from "../../components/shared";
 import { useCatalogOptions } from "../catalog/queries";
 import { option, QueryContent } from "../catalog/shared";
-import { label, useSourceRead, useSourceRefresh, type SourceRow } from "./data";
+import { label, useSourceRead, type SourceRow } from "./data";
 
 export const sourceOrigins = [{value:"MANUAL",label:"Manual"},{value:"EXTERNAL_PURCHASED",label:"Externally purchased"}];
 
@@ -36,6 +38,7 @@ interface Facts {
   connectionBlocker:string | null;
   enableBlocker:string | null;
   deleteBlocker:string | null;
+  canRestoreAllocated?:boolean;
 }
 
 const reasons:Record<string,string> = {
@@ -59,19 +62,30 @@ export function LifecycleActions({ source,path }: { source:SourceRow;path:string
 
 function Actions({ source,path,facts }: {source:SourceRow;path:string;facts:Facts}) {
   const [editor,setEditor]=useState<{enabling:boolean;source:SourceRow;facts:Facts}>();
-  const [deleteError,setDeleteError]=useState<unknown>();
+  const [actionError,setActionError]=useState<unknown>();
   const { modal }=App.useApp();
-  const refresh=useSourceRefresh();
+  const refresh=useCommerceRefresh();
   const navigate=useNavigate();
+  function confirmRestore() {
+    setActionError(undefined);
+    modal.confirm({title:"Restore this Source to its existing allocation?",okText:"Restore allocated Source",
+      content:"The backend will recheck the current subscription, package key, approved endpoint and reviewed credential. The existing assignment and allowance claim remain in place.",
+      onOk:async()=>{
+        try {
+          await api.request(`${path}/restore-allocated`,{method:"POST",body:{version:facts.version}});
+        } catch (error) { setActionError(error); }
+        finally { await refresh(); }
+      }});
+  }
   function confirmDelete() {
-    setDeleteError(undefined);
+    setActionError(undefined);
     modal.confirm({title:"Permanently delete Source?",okText:"Delete Source",okButtonProps:{danger:true},
       content:<p>{source.name} · {label(source.status)}. The backend currently permits deletion. Permanently deleting this Source cannot be undone.</p>,
       onOk:async()=>{
         try {
           await api.request(path,{method:"DELETE",body:{version:facts.version}});
           navigate("/sources");
-        } catch (error) { setDeleteError(error); }
+        } catch (error) { setActionError(error); }
         finally { void refresh(); }
       }});
   }
@@ -79,11 +93,12 @@ function Actions({ source,path,facts }: {source:SourceRow;path:string;facts:Fact
     <Space wrap>
       <Button onClick={()=>setEditor({enabling:false,source,facts})}>Edit Source</Button>
       {source.status==="DISABLED" && !facts.enableBlocker && <Button onClick={()=>setEditor({enabling:true,source,facts})}>Revalidate &amp; Enable</Button>}
+      {source.status==="DISABLED" && facts.canRestoreAllocated && <Button onClick={confirmRestore}>Restore allocated Source</Button>}
       {source.status==="DISABLED" && !facts.deleteBlocker && <Button danger onClick={confirmDelete}>Delete Source</Button>}
     </Space>
-    {source.status==="DISABLED" && facts.enableBlocker && <p>Enable unavailable. {reason(facts.enableBlocker)}</p>}
+    {source.status==="DISABLED" && facts.enableBlocker && !facts.canRestoreAllocated && <p>Enable unavailable. {reason(facts.enableBlocker)}</p>}
     {source.status==="DISABLED" && facts.deleteBlocker && <p>Delete unavailable. {reason(facts.deleteBlocker)}</p>}
-    {deleteError ? <ErrorState error={deleteError} /> : null}
+    {actionError ? <ErrorState error={actionError} /> : null}
     {editor && <LifecycleEditor {...editor} path={path} close={()=>setEditor(undefined)} />}
   </>;
 }
@@ -96,7 +111,7 @@ interface Fields {
 function localInput(value:string | null) {
   if (!value) return "";
   const time=new Date(value);
-  return Number.isFinite(time.getTime()) ? new Date(time.getTime()-time.getTimezoneOffset()*60000).toISOString().slice(0,16) : "";
+  return Number.isFinite(time.getTime()) ? operatorInputTime(time.toISOString()) : "";
 }
 
 function LifecycleEditor({ source,path,facts,enabling,close }: {
@@ -112,7 +127,7 @@ function LifecycleEditor({ source,path,facts,enabling,close }: {
   const origin=Form.useWatch("sourceType",form) ?? source.source_type;
   const products=useCatalogOptions<Product>("products",{enabled:editable,filters:{status:"ACTIVE"}});
   const tiers=useCatalogOptions<ServiceTier>("service-tiers",{parent:product,enabled:editable && Boolean(product),filters:{status:"ACTIVE"}});
-  const refresh=useSourceRefresh();
+  const refresh=useCommerceRefresh();
   const initial:Fields={name:source.name,sourceType:source.source_type,supplierReference:source.inventory.supplierReference ?? "",
     productId:source.inventory.productId ?? undefined,serviceTierId:source.inventory.tierId ?? undefined,
     expiresAt:localInput(source.expires_at),baseUrl:source.base_url};
@@ -126,7 +141,7 @@ function LifecycleEditor({ source,path,facts,enabling,close }: {
         if (["sourceType","productId","serviceTierId","expiresAt"].includes(key) && !editable) continue;
         if (["baseUrl","apiKey"].includes(key) && (facts.connectionBlocker || !values[key])) continue;
         const value=values[key];
-        body[key]=key==="expiresAt" && value ? new Date(value).toISOString() : value || null;
+        body[key]=key==="expiresAt" && value ? parseOperatorTime(value).toISOString() : value || null;
       }
       if (origin==="MANUAL" && initial.supplierReference) body.supplierReference=null;
       if (Object.keys(body).length===1) { close(); return; }
@@ -172,7 +187,7 @@ function LifecycleEditor({ source,path,facts,enabling,close }: {
           <Form.Item name="serviceTierId" label="Service tier"><Select showSearch allowClear optionFilterProp="label" disabled={!product}
             loading={Boolean(product) && tiers.isFetching} options={tiers.data?.map(option)} /></Form.Item>
           {tiers.isError && <ErrorState error={tiers.error} retry={()=>void tiers.refetch()} />}
-          <Form.Item name="expiresAt" label="Declared validity (local time)" extra="Verified validity requires separate evidence."
+          <Form.Item name="expiresAt" label="Declared validity" extra="Verified validity requires separate evidence."
             rules={[{validator:(_,value)=>!value || Number.isFinite(Date.parse(value)) ? Promise.resolve()
               : Promise.reject(new Error("Enter a valid date and time."))}]}><Input type="datetime-local" /></Form.Item>
         </>}

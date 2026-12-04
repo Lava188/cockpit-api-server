@@ -4,6 +4,8 @@ import { boundedUpstreamJson } from './upstream-json.js';
 import { sourceProbeOutputTokens, type UpstreamPolicy } from './upstream-policy.js';
 import { observeModels, type ModelObservation } from './model-observation.js';
 
+export const validationProbeLimits = { timeoutMs: 8000, maxBytes: 64*1024, maxOutputTokens: sourceProbeOutputTokens } as const;
+
 const importErrors = {
   source_endpoint_rejected: [400, 'Enter a public HTTPS API Base URL or an approved local fixture URL.'],
   source_connection_failed: [422, 'Could not reach the endpoint securely. Check the Base URL and TLS.'],
@@ -74,13 +76,13 @@ type OutputMessage = { type?: unknown; role?: unknown; content?: TextPart[] };
 export async function verifySourceResponse(policy: UpstreamPolicy, endpoint: string, credential: string,
   allowMock: boolean, model: string): Promise<void> {
   try {
-    const response=await policy.probeSourceResponses(endpoint,credential,AbortSignal.timeout(8000),allowMock,model);
+    const response=await policy.probeSourceResponses(endpoint,credential,AbortSignal.timeout(validationProbeLimits.timeoutMs),allowMock,model);
     if (response.status!==200) {
       await response.body?.cancel().catch(()=>{});
       if (response.status===401 || response.status===403) throw new SourceImportError('source_credential_rejected');
       throw new SourceImportError('source_response_failed');
     }
-    const data=await boundedUpstreamJson(response,64*1024) as {
+    const data=await boundedUpstreamJson(response,validationProbeLimits.maxBytes) as {
       id?: unknown; model?: unknown; output?: OutputMessage[]; error?: unknown;
     } | null;
     if (authoritativeJson(data,true).status==='completed' && typeof data?.id==='string' &&

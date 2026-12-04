@@ -1,3 +1,4 @@
+import { operatorTime } from "../time";
 import { identifierItem } from "../components/IdentifierValue";
 import {
   Alert,
@@ -26,7 +27,7 @@ const statuses = [
   { value: "DISABLED", label: "Disabled" },
 ];
 const date = (v: string) =>
-  new Date(v).toISOString().replace("T", " ").slice(0, 19) + " UTC";
+  operatorTime(v);
 export function Categories() {
   const [page, setPage] = useState(1),
     [search, setSearch] = useState(""),
@@ -159,11 +160,6 @@ export function Categories() {
                 ),
               },
               {
-                title: "Code",
-                dataIndex: "code",
-                render: (v) => <code>{v}</code>,
-              },
-              {
                 title: "Description",
                 dataIndex: "description",
                 ellipsis: true,
@@ -175,7 +171,7 @@ export function Categories() {
                 render: (v) => <StatusTag status={v} />,
               },
               {
-                title: "Updated (UTC)",
+                title: "Updated",
                 dataIndex: "updated_at",
                 render: (v) => <span className="metadata">{date(v)}</span>,
               },
@@ -232,27 +228,6 @@ export function Categories() {
               title="Status changes affect catalog availability."
               description="Disabling a category can prevent its plans from being available. Review the category before saving."
             />
-          )}
-          {editing ? (
-            <Form.Item label="Code">
-              <code>{editing.code}</code>
-              <p className="metadata">Category codes cannot be changed.</p>
-            </Form.Item>
-          ) : (
-            <Form.Item
-              name="code"
-              label="Code"
-              rules={[
-                { required: true, message: "Enter a category code." },
-                {
-                  pattern: /^[A-Z0-9][A-Z0-9_-]{0,63}$/,
-                  message:
-                    "Use up to 64 uppercase letters, digits, underscores or hyphens.",
-                },
-              ]}
-            >
-              <Input maxLength={64} placeholder="Unique category code" />
-            </Form.Item>
           )}
           <Form.Item
             name="name"
@@ -332,11 +307,6 @@ function CategoryDetail({
                 identifierItem("Category ID", category.id),
                 { key: "name", label: "Name", children: category.name },
                 {
-                  key: "code",
-                  label: "Code",
-                  children: <code>{category.code}</code>,
-                },
-                {
                   key: "description",
                   label: "Description",
                   children: category.description || "—",
@@ -382,7 +352,6 @@ function CategoryDetail({
           locale={{ emptyText: "No related products." }}
           columns={[
             { title: "Name", dataIndex: "name", render: (name, product) => <Link to={`/catalog/products/${product.id}`}>{name}</Link> },
-            { title: "Code", dataIndex: "code" },
             {
               title: "Status",
               dataIndex: "status",

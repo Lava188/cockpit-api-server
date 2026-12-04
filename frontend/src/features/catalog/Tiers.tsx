@@ -6,12 +6,11 @@ import type { ServiceTier, Status, TierRequirements } from "../../api/contracts"
 import { PageTitle, StatusTag } from "../../components/shared";
 import { useCatalogPage, useCatalogRecord } from "./queries";
 import {
-  activeStatuses, AvailabilityNote, CatalogEditor, CatalogTable, CodeField, DescriptionField,
-  NamedDetails, NameField, ProductScope, QueryContent, RequirementsDetails, StatusField, utc,
+  activeStatuses, AvailabilityNote, CatalogEditor, CatalogTable, DescriptionField,
+  NamedDetails, NameField, ProductScope, QueryContent, RequirementsDetails, StatusField, operatorTime,
 } from "./shared";
 
 interface TierFields extends TierRequirements {
-  code?: string;
   name: string;
   description?: string | null;
   status?: Status;
@@ -53,7 +52,6 @@ export function TierList({ productId, tierId, onDetail }: {
       columns={[
         { title: "Service tier", dataIndex: "name", render: (name, row) =>
           <Button type="link" onClick={() => choose(row.id)}>{name}</Button> },
-        { title: "Code", dataIndex: "code", render: code => <code>{code}</code> },
         { title: "Status", dataIndex: "status", render: value => <StatusTag status={value} /> },
         { title: "Actions", render: (_, row) => <Button size="small" onClick={() => setEditing(row)}>Edit</Button> },
       ]} />
@@ -62,7 +60,7 @@ export function TierList({ productId, tierId, onDetail }: {
         <NamedDetails record={row} primaryIdLabel="Service Tier ID" extra={[
           { key: "product", label: "Product", children: <Link to={`/catalog/products/${productId}?tab=tiers`}>View product</Link> },
           identifierItem("Product ID", row.product_id),
-          { key: "updated", label: "Updated", children: utc(row.updated_at) },
+          { key: "updated", label: "Updated", children: operatorTime(row.updated_at) },
         ]} />
         <h2>Requirements</h2>
         <RequirementsDetails requirements={row.requirements} />
@@ -83,7 +81,7 @@ function TierEditor({ productId, tier, close }: { productId: string; tier?: Serv
     request={values => ({
       resource: "service-tiers", parent: productId, id: tier?.id,
       values: {
-        ...(!tier ? { code: values.code } : { status: values.status }),
+        ...(tier ? { status: values.status } : {}),
         name: values.name.trim(), description: values.description?.trim() || null,
         requirements: {
           ...(values.requiredCapabilities?.length ? { requiredCapabilities: values.requiredCapabilities } : {}),
@@ -93,7 +91,6 @@ function TierEditor({ productId, tier, close }: { productId: string; tier?: Serv
       },
     })}>
     {tier && <AvailabilityNote />}
-    <CodeField code={tier?.code} />
     <NameField />
     <DescriptionField />
     {tier && <StatusField />}

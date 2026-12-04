@@ -88,6 +88,14 @@ test('Source allocation history shows inherited internal grants and independent 
   assert.equal(detail.customer_id,customer);
   assert.equal(detail.inventory.allowanceId,null);
   assert.equal(detail.inventory.claim,null);
+  await admin('POST',source.path+'/disable',{});
+  const lifecycle=await admin('GET',source.path+'/lifecycle');
+  assert.equal(lifecycle.enableBlocker,'INTERNAL_HISTORY');
+  assert.equal(lifecycle.deleteBlocker,'INTERNAL_HISTORY');
+  assert.equal(lifecycle.canRestoreAllocated,false);
+  await admin('POST',source.path+'/restore-allocated',{version:lifecycle.version},409);
+  await admin('DELETE',source.path,{version:lifecycle.version},409);
+  assert.equal((await page(source)).data[0].allocationId,issued.allocationId);
 
   const short=await grant(other,await publish(1));
   const expired=await waitFor(async()=>{

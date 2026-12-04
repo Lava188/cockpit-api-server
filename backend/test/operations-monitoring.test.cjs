@@ -151,5 +151,25 @@ test('operations reads preserve access boundaries and report stored evidence', a
   const actor = encodeURIComponent(detail.actor_name.toUpperCase());
   const filtered = await admin('GET', `/audit-logs?includeTotal=true&actor=${actor}&targetId=${detail.target_id}`);
   assert.equal(filtered.total,1);
+  assert.ok((await admin('GET','/audit-actors?search='+actor)).data.some(entry=>entry.id===detail.admin_id));
   await admin('GET', '/audit-logs/' + randomUUID(),undefined,404);
+
+  const boundary = await owner.connect();
+  try {
+    await boundary.query('BEGIN');
+    await boundary.query('SET LOCAL session_replication_role=replica');
+    await boundary.query(`UPDATE subscription_executions SET admitted_at=CASE WHEN request_id=$1
+      THEN '2026-10-01T16:59:59.999Z'::timestamptz ELSE '2026-10-01T17:00:00Z'::timestamptz END
+      WHERE request_id IN ($1,$2)`,[executionOk.rid,executionZero.rid]);
+    await boundary.query('COMMIT');
+  } finally { await boundary.query('ROLLBACK'); boundary.release(); }
+  const vietnamTime=encodeURIComponent('Asia/Ho_Chi_Minh');
+  const localDay='from=2026-10-01T17:00:00Z&to=2026-10-02T17:00:00Z';
+  const localUsage=await admin('GET',`/operations/usage?${localDay}&timeZone=${vietnamTime}`);
+  assert.deepEqual(localUsage.series.map(bucket=>[bucket.bucket,bucket.attempts,bucket.tokens]),[['2026-10-02',1,'0']]);
+  const utcUsage=await admin('GET','/operations/usage?from=2026-10-01T00:00:00Z&to=2026-10-02T00:00:00Z');
+  assert.deepEqual(utcUsage.series.map(bucket=>[bucket.bucket,bucket.attempts,bucket.tokens]),[['2026-10-01',2,'1550']]);
+  const localHistory=await admin('GET',`/operations/executions?${localDay}`);
+  assert.equal(localHistory.total,1);
+  assert.equal(localHistory.data[0].usage_id,executionZero.rid);
 });

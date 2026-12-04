@@ -38,7 +38,9 @@ it.each([
   vi.spyOn(api, "request").mockImplementation(async request => {
     const pathname = request.split("?")[0];
     switch (pathname) {
-      case `/admin/customers/${customerId}`: return { id: customerId, name: "Fixture customer", active: true, created_at: now, updated_at: now };
+      case `/admin/customers/${customerId}`: return { id: customerId, name: "Fixture customer", active: true,
+        lifecycle_condition: "ACTIVE", created_at: now, updated_at: now };
+      case `/admin/customers/${customerId}/effective-access`: return { status: "BLOCKED", reason: "GATEWAY_OFF" };
       case `/admin/customers/${customerId}/entitlements/${entitlementId}`: return {
         id: entitlementId, client_id: customerId, plan_id: planId, plan_version_id: versionId, plan_name: "Fixture plan",
         version: 1, customer_name: "Fixture customer", customer_active: true, product_id: productId, product_name: "Fixture product",
@@ -87,7 +89,7 @@ it.each([
   if (path === `/customers/${customerId}`) {
     const first = screen.getByText("Customer ID", { selector: ".ant-descriptions-item-label > span" });
     expect(Array.from(first.closest("table")!.querySelectorAll(".ant-descriptions-item-label"), node => node.textContent))
-      .toEqual(["Customer ID", "Status", "Created", "Last updated"]);
+      .toEqual(["Customer ID", "Status", "Account access", "Created", "Last updated"]);
   }
   expect(screen.queryByText("Technical details", { selector: "summary" })).toBeNull();
   expect(screen.queryByText("fixture-secret-should-not-render")).toBeNull();

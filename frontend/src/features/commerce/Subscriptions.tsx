@@ -1,3 +1,4 @@
+import { localMidnight } from "../../time";
 import { identifierField } from "../../components/IdentifierValue";
 import { useState } from "react";
 import { Alert, App, Button, Form, Input, Select, Space } from "antd";
@@ -11,11 +12,11 @@ import { durationLabel } from "../catalog/terms";
 import { label } from "../sources/data";
 import { customerPath, keyLink, subscriptionLink, subscriptionPath, useCommercePage,
   useCommerceRead, useCommerceRefresh, type Subscription, type SubscriptionAllocation } from "./data";
-import { ActionDrawer, CustomerLink, CustomerPicker, lifecycleLabel, RecordDetails, recordOptions, RecordScope, State, when } from "./shared";
+import { ActionDrawer, CustomerLink, CustomerPicker, EffectiveAccess, lifecycleLabel, RecordDetails, recordOptions, RecordScope, State, when } from "./shared";
 
 const conditions = recordOptions(["ACTIVE", "PENDING_ACTIVATION", "EXPIRED", "REVOKED", "EXHAUSTED"]);
 const planHref = (row: Subscription) => `/catalog/plans/${row.plan_id}?versionId=${row.plan_version_id}`;
-const price = (row: Subscription) => row.allocation?.internalGrant ? "Internal grant" : `${row.price_amount} ${row.currency}`;
+const price = (row: Subscription) => row.allocation?.internalGrant ? "Internal grant" : row.allocation?.grantOrigin === "COMPLIMENTARY" ? "Complimentary grant" : `${row.price_amount} ${row.currency}`;
 
 export function Subscriptions() {
   const [params] = useSearchParams();
@@ -33,7 +34,7 @@ export function SubscriptionsPanel({ customerId, expiring }: { customerId?: stri
   const [tierId, setTier] = useState<string>();
   const [lifecycle, setLifecycle] = useState<string>();
   const [validOn, setValidOn] = useState("");
-  const validAt = /^\d{4}-\d{2}-\d{2}$/.test(validOn) ? `${validOn}T00:00:00Z` : undefined;
+  const validAt = /^\d{4}-\d{2}-\d{2}$/.test(validOn) ? localMidnight(validOn) : undefined;
   const products = useCatalogOptions<Product>("products");
   const tiers = useCatalogOptions<ServiceTier>("service-tiers", { parent: productId, enabled: Boolean(productId) });
   const query = useCommercePage<Subscription>(customerId ? `${customerPath(customerId)}/entitlements` : "/admin/entitlements",
@@ -51,7 +52,7 @@ export function SubscriptionsPanel({ customerId, expiring }: { customerId?: stri
         onChange={value => { setTier(value); setPage(1); }} />}
       <Select aria-label="Filter by subscription status" className="catalog-status" placeholder="All statuses" allowClear
         value={lifecycle} options={conditions} onChange={value => { setLifecycle(value); setPage(1); }} />
-      <label className="commerce-date">Valid at 00:00 UTC
+      <label className="commerce-date">Valid at 00:00
         <Input type="date" min="0001-01-01" max="9999-12-31" value={validOn}
           onChange={event => { setValidOn(event.target.value); setPage(1); }} />
       </label>
@@ -87,18 +88,22 @@ function SubscriptionRecord({ row }: { row: Subscription & { model_rights: { pro
     <PageTitle title={row.plan_name} description={row.commercial_kind === "LEGACY_CREDIT" ? "Historical Credit entitlement" : "Subscription details"}
       action={<Link to={`/customers/${row.client_id}?tab=subscriptions`}>Customer subscriptions</Link>} />
     <section className="surface source-panel">
-      {row.allocation && <RecordScope synthetic={row.allocation.syntheticOnly} internal={row.allocation.internalGrant} />}
+      {row.allocation && <RecordScope synthetic={row.allocation.syntheticOnly} internal={row.allocation.internalGrant}
+        complimentary={row.allocation.grantOrigin === "COMPLIMENTARY"} />}
       {!row.customer_active && <Alert type="warning" showIcon title="Customer disabled. Their keys cannot authenticate." />}
       <RecordDetails fields={[
         identifierField("Entitlement ID", row.id),
         ["Customer", <CustomerLink id={row.client_id} name={row.customer_name} />],
         identifierField("Customer ID", row.client_id),
         ["Status", <State value={lifecycleLabel(row.lifecycle_condition)} />],
+        ["Package key access", <EffectiveAccess customerId={row.client_id} subscriptionId={row.id} />],
         ["Product", <Link to={`/catalog/products/${row.product_id}`}>{row.product_name}</Link>],
         ["Purchased service tier", row.tier_name ?? "—"],
         ["Plan version", <Link to={planHref(row)}>{row.plan_name} · v{row.version}</Link>],
         identifierField("Plan Version ID", row.plan_version_id),
-        ["Purchased amount", price(row)],
+        row.allocation?.grantOrigin === "COMPLIMENTARY"
+          ? ["Catalog amount", `${row.price_amount} ${row.currency}`]
+          : ["Purchased amount", price(row)],
         ["Purchased duration", durationLabel(row.duration_seconds)],
         ["Starts", when(row.starts_at)],
         ["Activated", when(row.activated_at)],
@@ -119,7 +124,7 @@ function SubscriptionRecord({ row }: { row: Subscription & { model_rights: { pro
     {revoking && <ActionDrawer<{ reason: string }> title="Revoke subscription" action="Revoke subscription" danger close={() => setRevoking(false)}
       submit={async ({ reason }) => {
         await api.request(`${subscriptionPath(row.client_id, row.id)}/revoke`, { method: "POST", body: { reason: reason.trim() } });
-        void refresh();
+        await refresh();
         message.success("Subscription revoked.");
       }}>
       <p>Revocation permanently ends access to this package. Its Source allowance remains allocated and other packages keep their own status.</p>
@@ -145,6 +150,7 @@ function SubscriptionSource({ allocation }: { allocation: SubscriptionAllocation
     ["Payment", allocation.paymentId ? <Link to={`/orders/payments/${allocation.paymentId}`}>View payment</Link> : "No payment recorded"],
     identifierField("Payment ID", allocation.paymentId),
     ["Restricted package key", <Link to={keyLink(allocation.customerId, allocation.keyId)}>View key · generation {allocation.generation}</Link>],
+    ["Package key status", <State value={lifecycleLabel(allocation.keyLifecycle)} />],
     identifierField("Package Key ID", allocation.keyId),
     ["Key delivery", label(allocation.delivery)],
     ["Source checks", <Space orientation="vertical">

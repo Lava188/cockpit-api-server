@@ -14,6 +14,11 @@ const accessStatus = {
 const adminConflictMessages = {
   customer_disabled: 'Enable the customer before issuing an API key.',
   entitlement_outside_customer: 'The preferred subscription is outside this customer?s account.',
+  grant_customer_disabled: 'Enable this customer before granting a subscription.',
+  grant_package_unavailable: 'This package is no longer available for a new grant.',
+  grant_source_unavailable: 'The Source is no longer eligible. Review the allowance, profile, validity and assignment.',
+  grant_selected_source_unavailable: 'The selected Source was claimed or is no longer eligible. Choose another eligible Source.',
+  source_restore_unavailable: 'The Source can no longer be restored to its existing allocation. Review access and eligibility.',
   package_key_scope: 'The scope of a restricted package key is fixed.',
 };
 

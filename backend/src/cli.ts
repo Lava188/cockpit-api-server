@@ -64,7 +64,7 @@ async function main() {
       return;
     }
     if (command === 'revoke' && argument && /^[0-9a-f-]{36}$/i.test(argument)) {
-      const result = await pool.query('UPDATE api_keys SET active=false,revoked_at=now() WHERE id=$1', [argument]);
+      const result = await pool.query('UPDATE api_keys SET active=false,revoked_at=COALESCE(revoked_at,now()) WHERE id=$1', [argument]);
       console.log(`Revoked ${result.rowCount} key(s)`); return;
     }
     throw new Error('Unsupported command');

@@ -1,5 +1,6 @@
 import type { Session } from "./contracts";
 const sourceValidationErrors: Record<string, string> = {
+  source_restore_unavailable: "The Source can no longer be restored to its existing allocation. Review access and eligibility.",
   source_endpoint_rejected: "Enter a public HTTPS API Base URL or an approved local fixture URL.",
   source_connection_failed: "Could not reach the endpoint securely. Check the Base URL and TLS.",
   source_credential_rejected: "The upstream rejected the API key or its permissions.",
@@ -22,6 +23,10 @@ const customerActionErrors: Record<string, string> = {
   customer_disabled: "Enable the customer before issuing an API key.",
   entitlement_outside_customer: "The preferred subscription is outside this customer?s account.",
   package_key_scope: "The scope of a restricted package key is fixed.",
+  grant_customer_disabled: "Enable this customer before granting a subscription.",
+  grant_package_unavailable: "This package is no longer available for a new grant.",
+  grant_source_unavailable: "The Source is no longer eligible. Review its allowance, profile, validity and assignment.",
+  grant_selected_source_unavailable: "The selected Source was claimed or is no longer eligible. Choose another eligible Source.",
 };
 export interface ExistingSource { id:string; name:string; status:string; canEnable:boolean }
 

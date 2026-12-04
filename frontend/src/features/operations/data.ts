@@ -2,9 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../../api/client";
 
 export const operationsKey = "operations";
-export function useOperationsRead<T>(path: string) {
+export function useOperationsRead<T>(path: string, enabled = true) {
   return useQuery({
     queryKey: [operationsKey, api.sessionRevision(), path],
+    enabled,
     queryFn: ({ signal }) => api.request<T>(path, { signal }),
   });
 }

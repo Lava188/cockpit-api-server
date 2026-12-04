@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { AdminDatabase } from '../admin/database.js';
@@ -26,6 +27,11 @@ function code(value: unknown) {
   const name=v.text(value,64);
   if (!/^[A-Z0-9][A-Z0-9_-]*$/.test(name)) return v.invalid();
   return name;
+}
+
+// Keep accepted legacy codes addressable while ordinary creation uses names.
+function catalogCode(value: unknown) {
+  return value===undefined ? randomUUID().toUpperCase() : code(value);
 }
 
 function optional<T>(value: unknown, validate: (input:unknown)=>T) {
@@ -124,7 +130,7 @@ export class CatalogManagement {
   }
   createCategory(actor: string, input: unknown) {
     const b=v.object(input,['code','name','description','status']);
-    const args=[code(b.code),v.text(b.name),description(b.description),optional(b.status,operationStatus) ?? 'ACTIVE'];
+    const args=[optional(b.code,code),v.text(b.name),description(b.description),optional(b.status,operationStatus) ?? 'ACTIVE'];
     return auditedMutation(this.db,actor,'CATEGORY_CREATE','category',async c=>{
       const row=await one(c,'INSERT INTO public.categories(code,name,description,status) VALUES($1,$2,$3,$4) RETURNING *',args);
       return {id:row.id,result:row};
@@ -152,7 +158,7 @@ export class CatalogManagement {
 
   createProduct(actor: string, input: unknown) {
     const b=v.object(input,['categoryId','code','name','description','status']);
-    const params=[v.uuid(b.categoryId),code(b.code),v.text(b.name),description(b.description),optional(b.status,operationStatus) ?? 'ACTIVE'];
+    const params=[v.uuid(b.categoryId),optional(b.code,code),v.text(b.name),description(b.description),optional(b.status,operationStatus) ?? 'ACTIVE'];
     return auditedMutation(this.db,actor,'PRODUCT_CREATE','product',async c=>{
       const {id}=await one(c,'SELECT public.subscription_create_product($1,$2,$3,$4,$5) AS id',params);
       return {id,result:await one(c,'SELECT * FROM public.products WHERE id=$1',[id])};
@@ -178,11 +184,11 @@ export class CatalogManagement {
   }
   async listTiers(product: string, query: unknown) {
     await this.product(product);
-    return catalogPage(this.db.pool,'SELECT * FROM public.service_tiers',['product_id=$1'],[product],query,[statusFilter]);
+    return catalogPage(this.db.pool,'SELECT * FROM public.service_tiers',['product_id=$1'],[product],query,[statusFilter,searchFilter]);
   }
   createTier(actor: string, product: string, input: unknown) {
     const b=v.object(input,['code','name','description','requirements']);
-    const args=[v.uuid(product),code(b.code),v.text(b.name),description(b.description),tierRequirements(b.requirements===undefined ? {} : b.requirements)];
+    const args=[v.uuid(product),optional(b.code,code),v.text(b.name),description(b.description),tierRequirements(b.requirements===undefined ? {} : b.requirements)];
     return auditedMutation(this.db,actor,'SERVICE_TIER_CREATE','service_tier',async c=>{
       const {id}=await one(c,'SELECT public.subscription_create_tier($1,$2,$3,$4,$5) AS id',args);
       return {id,result:await one(c,'SELECT * FROM public.service_tiers WHERE id=$1',[id]),metadata:{productId:product}};
@@ -272,9 +278,10 @@ export class CatalogManagement {
 
   async listPlans(product: string, query: unknown) {
     await this.product(product);
-    const input=v.object(query,['limit','offset','includeTotal','serviceTierId','status','commercialKind','code']);
+    const input=v.object(query,['limit','offset','includeTotal','serviceTierId','status','commercialKind','code','search']);
     // Preserve the legacy plan projection unless the caller opts into the dashboard read.
     return catalogPage(this.db.pool,planSummary(input.includeTotal==='true'),['p.product_id=$1'],[product],input,[
+      ['search',p=>`p.name ILIKE ${p} ESCAPE '!'`,searchFilter[2]],
       ['code',p=>`p.code=${p}`,code],
       ['serviceTierId',p=>`p.service_tier_id=${p}`,v.uuid],
       ['status',p=>`p.status=${p}`,value=>v.enumeration(value,['ACTIVE','RETIRED'])],
@@ -284,7 +291,7 @@ export class CatalogManagement {
 
   createPlan(actor: string, product: string, input: unknown) {
     const b=v.object(input,['serviceTierId','durationSeconds','code','name']);
-    const params=[v.uuid(product),v.uuid(b.serviceTierId),code(b.code),v.text(b.name),duration(b.durationSeconds)];
+    const params=[v.uuid(product),v.uuid(b.serviceTierId),catalogCode(b.code),v.text(b.name),duration(b.durationSeconds)];
     return auditedMutation(this.db,actor,'PLAN_CREATE','plan',async c=>{
       const {id}=await one(c,'SELECT public.subscription_create_plan($1,$2,$3,$4,$5) AS id',params);
       return {id,result:await one(c,'SELECT * FROM public.plans WHERE id=$1',[id]),metadata:{productId:product}};

@@ -1,3 +1,4 @@
+import { parseOperatorTime } from "../../time";
 import { useState } from "react";
 import { Alert, Button, Drawer, Form, Input, InputNumber, Select, Space, Table, Tag } from "antd";
 import { Link } from "react-router";
@@ -5,7 +6,7 @@ import { api } from "../../api/client";
 import type { Page, Plan, PlanVersion, Product } from "../../api/contracts";
 import { ErrorState, Pager } from "../../components/shared";
 import { useCatalogOptions } from "../catalog/queries";
-import { option, QueryContent, utc } from "../catalog/shared";
+import { option, QueryContent, operatorTime } from "../catalog/shared";
 import { label, useSourceProfiles, useSourceRead, useSourceRefresh, type SourceRow } from "./data";
 
 const evidenceKinds = ["IDENTITY", "INDEPENDENCE", "PRODUCT_TIER", "RESPONSES_PROTOCOL", "AGENT_CAPABILITY",
@@ -90,7 +91,7 @@ export function Eligibility({ source, path }: { source: SourceRow; path: string 
         <Alert showIcon type={evaluation.preliminaryPublicInventoryEligible && !claimBlocks ? "success" : "info"}
           title={claimBlocks ? `Allowance claim is ${label(source.inventory.claim!.state).toLowerCase()}`
             : evaluation.preliminaryPublicInventoryEligible ? "Eligible public inventory candidate" : "Source is ineligible for this public plan version"}
-          description={`Evaluated ${utc(evaluation.evaluatedAt)}${evaluation.verifiedValidUntil ? ` · Verified until ${utc(evaluation.verifiedValidUntil)}` : ""}`} />
+          description={`Evaluated ${operatorTime(evaluation.evaluatedAt)}${evaluation.verifiedValidUntil ? ` · Verified until ${operatorTime(evaluation.verifiedValidUntil)}` : ""}`} />
         <ul>
           {[
             { name: "Capability", ok: evaluation.capabilityCompatible, reasons: evaluation.capabilityReasons },
@@ -115,8 +116,8 @@ export function Eligibility({ source, path }: { source: SourceRow; path: string 
       {canDeclare && identity.allowanceId && !identity.currentProfileId && <p>Choose an inherited plan version to declare the Source profile.</p>}
       <Table rowKey="id" dataSource={data} pagination={false} size="small" scroll={{ x: 600 }}
         locale={{ emptyText: "No profiles declared." }} columns={[
-          { title: "Declared", render: (_, profile) => <>{utc(profile.declaredAt)} {profile.id === identity.currentProfileId && <Tag>Current</Tag>}</> },
-          { title: "Valid until", render: (_, profile) => utc(profile.validUntil) },
+          { title: "Declared", render: (_, profile) => <>{operatorTime(profile.declaredAt)} {profile.id === identity.currentProfileId && <Tag>Current</Tag>}</> },
+          { title: "Valid until", render: (_, profile) => operatorTime(profile.validUntil) },
           { title: "Evidence", render: (_, profile) => `${profile.evidence.length} recorded` },
           { title: "Review", render: (_, profile) => profile.reviews.map(review => label(review.verdict)).join(", ") || "Pending" },
           { title: "Actions", render: (_, profile) => canDeclare && profile.id === identity.currentProfileId &&
@@ -127,10 +128,10 @@ export function Eligibility({ source, path }: { source: SourceRow; path: string 
         ]} expandable={{ expandedRowRender: profile => <div>
           <p>Attested versions · {profile.planVersionIds.join(", ")}</p>
           {profile.evidence.length > 0 && <ul>{profile.evidence.map(item => <li key={item.id}>
-            {label(item.kind)} · {label(item.method)} · observed {utc(item.observed_at)} · valid until {utc(item.valid_until)}
+            {label(item.kind)} · {label(item.method)} · observed {operatorTime(item.observed_at)} · valid until {operatorTime(item.valid_until)}
           </li>)}</ul>}
           {profile.reviews.length > 0 && <ul>{profile.reviews.map(review => <li key={review.verdict}>
-            {label(review.verdict)} · {label(review.reason)} · {utc(review.verified_at)}
+            {label(review.verdict)} · {label(review.reason)} · {operatorTime(review.verified_at)}
           </li>)}</ul>}
         </div> }} />
       <Pager page={page} count={data.length} loading={history.isFetching} previous={() => setPage(page - 1)} next={() => setPage(page + 1)} />
@@ -141,7 +142,7 @@ export function Eligibility({ source, path }: { source: SourceRow; path: string 
 }
 
 function DateField({ name, caption }: { name: string; caption: string }) {
-  return <Form.Item name={name} label={`${caption} (local time)`} rules={[...required, {
+  return <Form.Item name={name} label={caption} rules={[...required, {
     validator: (_, value) => !value || Number.isFinite(Date.parse(value)) ? Promise.resolve() : Promise.reject(new Error("Enter a valid date and time.")),
   }]}><Input type="datetime-local" /></Form.Item>;
 }
@@ -164,7 +165,7 @@ function ReviewEditor({ path, action, source, product, version, close }: {
     try {
       let suffix: string = action.kind;
       const body = { ...values };
-      for (const key of ["validUntil", "observedAt"]) if (typeof body[key] === "string") body[key] = new Date(body[key]).toISOString();
+      for (const key of ["validUntil", "observedAt"]) if (typeof body[key] === "string") body[key] = parseOperatorTime(body[key]).toISOString();
       for (const key of ["usageAllowanceRef", "resetPolicyRef"]) if (body[key] === "") delete body[key];
       if (action.kind === "profile") {
         suffix = "profiles";
@@ -198,7 +199,7 @@ function ReviewEditor({ path, action, source, product, version, close }: {
             <Form.Item key={name} name={name} label={caption} rules={[...required, { pattern: reference }]}><Input maxLength={128} /></Form.Item>)}
         </>}
         {action.kind === "profile" && <>
-          <p>Attest confirmed capabilities for Version {version?.version}. {expires ? `Declared Source validity ends ${utc(expires)}.` : "Declared Source validity is unspecified."}</p>
+          <p>Attest confirmed capabilities for Version {version?.version}. {expires ? `Declared Source validity ends ${operatorTime(expires)}.` : "Declared Source validity is unspecified."}</p>
           {version?.tier_snapshot?.requirements.requiredCapabilities?.length ?
             <p>Published tier requirements · {version.tier_snapshot.requirements.requiredCapabilities.join(", ")}</p> : null}
           <Form.Item name="capabilities" label="Verified capability identifiers" rules={[{ validator: (_, value: string[] | undefined) =>

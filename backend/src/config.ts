@@ -9,6 +9,14 @@ export function validateConfig(env: Record<string, unknown>) {
   }
   if ((env.API_KEY_HASH_SECRET as string).length < 32) throw new Error('API_KEY_HASH_SECRET must be at least 32 characters');
   const parseUrl = (raw: string) => { try { return new URL(raw); } catch { throw new Error('Invalid URL configuration'); } };
+  if (env.CUSTOMER_GATEWAY_BASE_URL !== undefined) {
+    if (typeof env.CUSTOMER_GATEWAY_BASE_URL !== 'string') throw new Error('Invalid CUSTOMER_GATEWAY_BASE_URL');
+    const url=parseUrl(env.CUSTOMER_GATEWAY_BASE_URL);
+    const loopback=['localhost','127.0.0.1','[::1]'].includes(url.hostname);
+    if (!(url.protocol==='https:' || url.protocol==='http:' && loopback) || url.username || url.password ||
+      url.search || url.hash || url.pathname.replace(/\/$/,'')!=='/v1') throw new Error('Invalid CUSTOMER_GATEWAY_BASE_URL');
+    value.CUSTOMER_GATEWAY_BASE_URL=url.href.replace(/\/$/,'');
+  }
   if (env.UPSTREAM_BASE_URL !== undefined) {
     if (!env.UPSTREAM_API_KEY) throw new Error('Configure UPSTREAM_API_KEY');
     const upstream = parseUrl(env.UPSTREAM_BASE_URL as string);

@@ -62,6 +62,9 @@ textarea {
 .app-layout {
   min-height: 100vh;
 }
+.app-layout > .ant-layout {
+  min-width: 0;
+}
 .sidebar {
   border-right: 1px solid var(--border);
   height: 100vh;
@@ -441,6 +444,9 @@ textarea {
 .catalog-actions {
   margin-block-start: 16px;
 }
+.subscription-grant-action {
+  margin-block-end: 16px;
+}
 @media (max-width: 1050px) {
   .metric-strip {
     grid-template-columns: repeat(2, 1fr);
@@ -594,4 +600,60 @@ textarea {
 
 @media (max-width: 560px) {
   .operations-filters .operations-date { grid-column: span 1; }
+}
+.grant-form {
+  display: grid;
+  gap: 16px;
+}
+.grant-source-strategy {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.grant-source-strategy legend {
+  margin-bottom: 6px;
+  padding: 0;
+}
+.grant-field {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+.grant-field .ant-select {
+  width: 100%;
+}
+.ant-drawer-body .operations-panel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.operations-detail .ant-descriptions-item-content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.execution-relationship {
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+  min-width: 0;
+}
+.business-state[data-tone="success"] {
+  color: #245439;
+  background: #e6efe7;
+  border-color: #c0d3c3;
+}
+.business-state[data-tone="warning"] {
+  color: #744718;
+  background: #f9eed8;
+  border-color: #e6cfa8;
+}
+.business-state[data-tone="error"] {
+  color: #8f2929;
+  background: #f9e7e5;
+  border-color: #eac5c1;
+}
+.operations-chart-slot[data-zero] i {
+  max-width: 12px;
+  border-radius: 1px;
 }

@@ -58,10 +58,12 @@ export class SourceLifecycle {
   }
 
   async read(id:string) {
-    const {rows:[row]}=await this.db.pool.query('SELECT base_url,public.source_lifecycle_read(id) AS facts FROM public.sources WHERE id=$1',[v.uuid(id)]);
+    const {rows:[row]}=await this.db.pool.query(`SELECT base_url,public.source_lifecycle_read(id) AS facts,
+      public.source_can_restore_allocated(id,$2) AS can_restore FROM public.sources WHERE id=$1`,
+      [v.uuid(id),this.policy.approvedPublicHttps()]);
     if (!row?.facts) throw new NotFoundException();
     if (!row.facts.enableBlocker && !this.canAttemptRevalidation(row.base_url)) row.facts.enableBlocker='ENDPOINT_UNSAFE';
-    return row.facts;
+    return {...row.facts,canRestoreAllocated:row.can_restore};
   }
 
   edit(actor:string,session:string,id:string,body:unknown) {
@@ -83,6 +85,14 @@ export class SourceLifecycle {
   enable(actor:string,session:string,id:string,body:unknown) {
     const input=v.object(body,['version','validationModel']);
     return this.validate(actor,session,v.uuid(id),version(input.version),{},true,model(input.validationModel));
+  }
+
+  restoreAllocated(actor:string,id:string,body:unknown) {
+    const sourceId=v.uuid(id),expected=version(v.object(body,['version']).version);
+    return auditedMutation(this.db,actor,'source.restore','source',async client=>{
+      await client.query('SELECT public.source_restore_allocated($1,$2,$3)',[sourceId,expected,this.policy.approvedPublicHttps()]);
+      return {id:sourceId,result:{id:sourceId,status:'SAVED'}};
+    });
   }
 
   remove(actor:string,id:string,body:unknown) {

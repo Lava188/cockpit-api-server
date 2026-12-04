@@ -6,14 +6,13 @@ import type { Category, Product, Status } from "../../api/contracts";
 import { PageTitle, StatusTag } from "../../components/shared";
 import { useCatalogOptions, useCatalogPage, useCatalogRecord } from "./queries";
 import {
-  activeStatuses, AvailabilityNote, CatalogEditor, CatalogTable, CodeField, DescriptionField,
-  EditorData, NameField, NamedDetails, option, QueryContent, StatusField, useDebouncedSearch, utc,
+  activeStatuses, AvailabilityNote, CatalogEditor, CatalogTable, DescriptionField,
+  EditorData, NameField, NamedDetails, option, QueryContent, StatusField, useDebouncedSearch, operatorTime,
 } from "./shared";
 import { TierList } from "./Tiers";
 import { PlanList } from "./Plans";
 
 interface ProductFields {
-  code?: string;
   name: string;
   description?: string | null;
   categoryId?: string;
@@ -32,13 +31,11 @@ function ProductEditor({ product, categoryId, close }: { product?: Product; cate
       request={values => ({
         resource: "products", id: product?.id,
         values: {
-          ...(!product ? { code: values.code } : {}),
           ...(values.categoryId && values.categoryId !== product?.category_id ? { categoryId: values.categoryId } : {}),
           name: values.name.trim(), description: values.description?.trim() || null, status: values.status,
         },
       })}>
       {product && <AvailabilityNote />}
-      <CodeField code={product?.code} />
       <NameField />
       <Form.Item name="categoryId" label="Category" rules={[{ required: !product }]}>
         <Select showSearch optionFilterProp="label" placeholder="Select an active category"
@@ -79,7 +76,6 @@ export function Products() {
       </>}
       columns={[
         { title: "Product", dataIndex: "name", render: (name, row) => <Link to={`/catalog/products/${row.id}`}>{name}</Link> },
-        { title: "Code", dataIndex: "code", width: 150, render: code => <code>{code}</code> },
         { title: "Category", render: (_, row) => row.category_id
           ? <Link to={`/catalog/categories/${row.category_id}`}>{categories.data?.find(c => c.id === row.category_id)?.name ?? "View category"}</Link>
           : "Unclassified" },
@@ -108,8 +104,8 @@ export function ProductDetail() {
             { key: "category", label: "Category", children: row.category_id
               ? <Link to={`/catalog/categories/${row.category_id}`}>{category.data?.name ?? "View category"}</Link> : "Unclassified" },
               identifierItem("Category ID", row.category_id),
-            { key: "created", label: "Created", children: utc(row.created_at) },
-            { key: "updated", label: "Updated", children: utc(row.updated_at) },
+            { key: "created", label: "Created", children: operatorTime(row.created_at) },
+            { key: "updated", label: "Updated", children: operatorTime(row.updated_at) },
           ]} />
         </> },
         { key: "tiers", label: "Service Tiers", children: <TierList key={row.id} productId={row.id} /> },

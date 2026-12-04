@@ -10,7 +10,7 @@ import { useCatalogMutation, useCatalogOptions } from "./queries";
 
 export const activeStatuses = [{ value: "ACTIVE", label: "Active" }, { value: "DISABLED", label: "Disabled" }];
 export const planStatuses = [{ value: "ACTIVE", label: "Active" }, { value: "RETIRED", label: "Retired" }];
-export const utc = (value: string) => new Date(value).toISOString().replace("T", " ").slice(0, 19) + " UTC";
+export { operatorTime } from "../../time";
 
 export function useDebouncedSearch(value: string) {
   const [term, setTerm] = useState(value.trim());
@@ -113,13 +113,6 @@ export function CatalogEditor<T extends object>({ title, initial, children, clos
   );
 }
 
-export function CodeField({ code }: { code?: string }) {
-  return code ? <Form.Item label="Code"><code>{code}</code></Form.Item> :
-    <Form.Item name="code" label="Code" rules={[{ required: true }, {
-      pattern: /^[A-Z0-9][A-Z0-9_-]{0,63}$/, message: "Use up to 64 uppercase letters, digits, underscores or hyphens. Start with a letter or digit.",
-    }]}><Input maxLength={64} /></Form.Item>;
-}
-
 export function NameField() {
   return <Form.Item name="name" label="Name" rules={[{ required: true, whitespace: true }, { max: 200 }]}>
     <Input maxLength={200} />
@@ -140,13 +133,12 @@ export function StatusField({ plan = false }: { plan?: boolean }) {
 
 export function NamedDetails({ record, primaryIdLabel, extra = [] }: {
   primaryIdLabel: string;
-  record: { id: string; name: string; code: string; status: string; description?: string | null };
+  record: { id: string; name: string; status: string; description?: string | null };
   extra?: { key: string; label: string; children: ReactNode }[];
 }) {
   return <Descriptions className="catalog-details" size="small" bordered column={1} items={[
     identifierItem(primaryIdLabel, record.id),
     { key: "name", label: "Name", children: record.name },
-    { key: "code", label: "Code", children: <code>{record.code}</code> },
     { key: "status", label: "Status", children: <StatusTag status={record.status} /> },
     ...(record.description === undefined ? [] : [{ key: "description", label: "Description", children: record.description || "—" }]),
     ...extra,
@@ -161,7 +153,7 @@ export function RequirementsDetails({ requirements }: { requirements: TierRequir
   </dl>;
 }
 
-export const option = (row: { id: string; name: string; code: string }) => ({ value: row.id, label: `${row.name} (${row.code})` });
+export const option = (row: { id: string; name: string }) => ({ value: row.id, label: row.name });
 
 export function ProductScope({ value, change }: { value?: string; change: (value?: string) => void }) {
   const products = useCatalogOptions<Product>("products");

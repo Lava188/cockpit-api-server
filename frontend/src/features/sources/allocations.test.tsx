@@ -22,7 +22,12 @@ const active = {
   keyId, keyLifecycle: "ACTIVE", accessBlocker: null, apiKey: "fixture-key-should-not-display",
 };
 
-function mount(rows: object[] | Error, assignment = "CURRENTLY_ASSIGNED", tab = "allocation", gatewayExecutionOff = false) {
+type AllocationFixture = Omit<typeof active, "assignmentEndedAt" | "accessBlocker"> & {
+  assignmentEndedAt: string | null;
+  accessBlocker: string | null;
+};
+
+function mount(rows: AllocationFixture[] | Error, assignment = "CURRENTLY_ASSIGNED", tab = "allocation", gatewayExecutionOff = false) {
   const assigned = assignment === "CURRENTLY_ASSIGNED";
   const request = vi.spyOn(api, "request").mockImplementation(async path => {
     if (path === sourcePath) return {
@@ -34,6 +39,13 @@ function mount(rows: object[] | Error, assignment = "CURRENTLY_ASSIGNED", tab = 
     if (path === allocationPath) {
       if (rows instanceof Error) throw rows;
       return { data: rows, total: rows.length, limit: 20, offset: 0, gatewayExecutionOff };
+    }
+    if (path.startsWith(`/admin/customers/${customerId}/effective-access?subscriptionId=`) && !(rows instanceof Error)) {
+      const row = rows.find(candidate => path.endsWith(candidate.subscriptionId));
+      if (row?.keyLifecycle === "REVOKED") return { status: "BLOCKED", reason: "KEY_REVOKED" };
+      if (row?.keyLifecycle === "EXPIRED") return { status: "BLOCKED", reason: "KEY_EXPIRED" };
+      if (gatewayExecutionOff) return { status: "BLOCKED", reason: "GATEWAY_OFF" };
+      if (row) return { status: "CONDITIONAL", reason: "REQUEST_CHECK_REQUIRED" };
     }
     throw new Error("Unexpected fixture request");
   });
@@ -71,7 +83,7 @@ it("shows the internal allocation, links and exact copyable IDs despite unresolv
       await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(id));
     }
     expect(screen.getByText("Currently assigned")).toBeTruthy();
-    expect(screen.getByText("Subject to Gateway admission")).toBeTruthy();
+    expect(await screen.findByText("Conditional · Subject to Gateway admission for each request")).toBeTruthy();
     expect(screen.getByText("Identity unresolved")).toBeTruthy();
     expect(screen.getByRole("link", { name: "View subscription" }).getAttribute("href"))
       .toBe(`/subscriptions/${customerId}/${subscriptionId}`);
@@ -96,9 +108,10 @@ it("shows revoked and expired allocations independently of the current Source as
   const expired = within(screen.getByText(historicalId, { selector: "code" }).closest("table")!);
   expect(revoked.getAllByText("Revoked")).toHaveLength(2);
   expect(revoked.getByText("Current assignment")).toBeTruthy();
-  expect(revoked.getByText("Blocked · Subscription inactive")).toBeTruthy();
+  expect(await revoked.findByText("Blocked · API key revoked")).toBeTruthy();
   expect(expired.getAllByText("Expired")).toHaveLength(2);
   expect(expired.getByText(/^Ended /)).toBeTruthy();
+  expect(await expired.findByText("Blocked · API key expired")).toBeTruthy();
   expect(screen.getByText("Currently assigned")).toBeTruthy();
 });
 

@@ -126,9 +126,6 @@ it("creates a category through the form using actual fields", async () => {
   await screen.findByText(category.name);
   fireEvent.click(screen.getByText("Create category"));
   const drawer = screen.getByRole("dialog");
-  fireEvent.change(within(drawer).getByLabelText("Code"), {
-    target: { value: "NEW_FIXTURE" },
-  });
   fireEvent.change(within(drawer).getByLabelText("Name"), {
     target: { value: "New fixture" },
   });
@@ -140,21 +137,18 @@ it("creates a category through the form using actual fields", async () => {
       calls.find((c) => c.method === "POST" && c.path === "/admin/categories")
         ?.body,
     ).toEqual({
-      code: "NEW_FIXTURE",
       name: "New fixture",
       description: null,
       status: "ACTIVE",
     }),
   );
 });
-it("edits name with an immutable code and warns about availability", async () => {
+it("edits name without requiring a code and warns about availability", async () => {
   mount();
   await screen.findByText(category.name);
   fireEvent.click(screen.getAllByText("Edit")[0]);
   const drawer = screen.getByRole("dialog");
-  expect(
-    within(drawer).getByText("Category codes cannot be changed."),
-  ).toBeTruthy();
+  expect(within(drawer).queryByLabelText("Code")).toBeNull();
   expect(
     within(drawer).getByText("Status changes affect catalog availability."),
   ).toBeTruthy();
@@ -199,7 +193,7 @@ it("keeps audit identifiers in detail and copies the stored event ID", async () 
   const writeText = vi.fn(async (_value: string) => {});
   vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText } } }));
   mount("/audit");
-  const timestamp = await screen.findByRole("link", { name: "2026-12-04 00:00:00" });
+  const timestamp = await screen.findByRole("link", { name: "2026-12-04 07:00:00" });
   expect(screen.queryByText(id)).toBeNull();
   fireEvent.click(timestamp);
   fireEvent.click(await screen.findByRole("button", { name: "Copy Event ID" }));
@@ -226,7 +220,7 @@ it("shows Settings loading and retries an Admin API failure", async () => {
   await waitFor(() => expect(finish).toBeTypeOf("function"));
   finish!(new Response("{}", { status: 503 }));
   fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("2,048 bytes")).toBeTruthy();
+  expect(await screen.findByText("2,048 bytes per request")).toBeTruthy();
   expect(attempts).toBe(2);
 });
 it("shows category detail and loads related products by category", async () => {
@@ -284,9 +278,6 @@ it("retains a failed category form and does not claim success", async () => {
   await screen.findByText(category.name);
   fireEvent.click(screen.getByText("Create category"));
   const drawer = screen.getByRole("dialog");
-  fireEvent.change(within(drawer).getByLabelText("Code"), {
-    target: { value: "DUPLICATE" },
-  });
   fireEvent.change(within(drawer).getByLabelText("Name"), {
     target: { value: "Retained name" },
   });

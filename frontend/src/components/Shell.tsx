@@ -50,6 +50,9 @@ export function Shell() {
         width={228}
         collapsedWidth={60}
         collapsed={collapsed}
+        breakpoint="md"
+        onBreakpoint={setCollapsed}
+        trigger={null}
         className="sidebar"
       >
         <div className="brand">

@@ -746,11 +746,11 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
     }
     await start('internal',publicBases,tls);
     async function prepareHttps(realm,resource,offering=version,review=false,
-      {capabilities=['responses'],expiresIn=3900,attestProtocol=true}={}) {
+      {capabilities=['responses'],expiresIn=3900,attestProtocol=true,sourceType='MANUAL',name='Controlled HTTPS Source'}={}) {
       const inherited=offering.model_access_policy==='INHERIT_SOURCE';
       const raw='mock-'+randomUUID();
-      const source=await admin('POST','/sources',{name:'Controlled HTTPS Source',provider:'https_control',baseUrl:base,
-        apiKey:raw,sourceType:'MANUAL',expiresAt:iso(expiresIn),
+      const source=await admin('POST','/sources',{name,provider:'https_control',baseUrl:base,
+        apiKey:raw,sourceType,expiresAt:iso(expiresIn),
         ...(inherited ? {} : {models:[upstreamModel]})});
       const path='/sources/'+source.id;
       await admin('POST',path+'/identity',{provider:'https_control',realm,scopeType:'RESOURCE',
@@ -1121,6 +1121,212 @@ test('ordinary Gateway uses persistent Admin-created restricted authorization',a
       await admin('POST','/customers/'+customer+'/entitlements/'+secondEntitlement+'/revoke',{reason:'Controlled secondary entitlement revocation'});
       assert.deepEqual((await models(universal.apiKey)).data.map(row=>row.id),[publicModel]);
       assert.equal(received.length,startPosts+3);
+    });
+
+    await sub.test('complimentary grants allocate public inventory once without payment evidence',async()=>{
+      const catalogCategory=await admin('POST','/categories',{name:'Complimentary fixture category'});
+      assert.equal(catalogCategory.code,null);
+      const product=await admin('POST','/products',{name:'Complimentary fixture',categoryId:catalogCategory.id});
+      assert.equal(product.code,null);
+      const tier=await admin('POST','/products/'+product.id+'/service-tiers',
+        {name:'Complimentary tier',requirements:{requiredCapabilities:['responses']}});
+      assert.equal(tier.code,null);
+      const plan=await admin('POST','/products/'+product.id+'/plans',
+        {serviceTierId:tier.id,name:'Complimentary package',durationSeconds:300});
+      const published=await admin('POST','/plans/'+plan.id+'/versions',
+        {serviceTierId:tier.id,durationSeconds:300,currency:'XTR',priceAmount:'60',initialOnly:true});
+      assert.equal(published.tier_snapshot.code,null);
+      await admin('POST','/plans/'+plan.id+'/versions',
+        {serviceTierId:tier.id,durationSeconds:300,currency:'XTR',priceAmount:'60',initialOnly:true},409);
+
+      const route='/customers/'+winner+'/complimentary-subscription-grants';
+      const preflight=(filters={})=>admin('GET',route+'/preflight?'+new URLSearchParams({planVersionId:published.id,...filters}));
+      const body={planVersionId:published.id,operationId:randomUUID(),reason:'Controlled trial'};
+      const internalOnly=await prepareHttps('operational_real','Complimentary-Internal',published,true);
+      assert.equal((await preflight()).blockReason,'NO_ELIGIBLE_SOURCE');
+      await admin('POST',route,{...body,sourceId:internalOnly.id},409);
+
+      const dedicated=await prepareHttps('commercial_control','Complimentary-Dedicated',published,true);
+      const alias=await prepareHttps('commercial_control','Complimentary-Dedicated',published,true);
+      const available=await preflight();
+      assert.equal(available.blockReason,null);
+      assert.equal(available.gatewayMode,'commercial');
+      assert.ok(available.sources.some(source=>source.id===dedicated.id));
+      assert.ok(!available.sources.some(source=>source.id===internalOnly.id));
+      const revenuePath='/operations/overview?from='+encodeURIComponent(iso(-300))+'&to='+encodeURIComponent(iso(300));
+      const before=(await admin('GET',revenuePath)).business.revenue;
+      const responses=await Promise.all([1,2].map(()=>admin('POST',route,{...body,sourceId:dedicated.id})));
+      const created=responses.find(value=>value.created);
+      const replay=responses.find(value=>!value.created);
+      assert.ok(created.apiKey);
+      assert.equal(replay.apiKey,undefined);
+      assert.equal(created.sourceId,dedicated.id);
+      assert.equal(created.entitlementId,replay.entitlementId);
+      assert.equal(created.paymentId,null);
+      assert.equal(created.grantOrigin,'COMPLIMENTARY');
+      assert.equal(created.gatewayBaseUrl,null);
+      assert.equal(Date.parse(created.expiresAt)-Date.parse(created.startsAt),300000);
+      await admin('POST',route,{...body,sourceId:alias.id},409);
+      await admin('POST','/customers/'+loser+'/complimentary-subscription-grants',
+        {...body,operationId:randomUUID(),sourceId:alias.id},409);
+      const order=await admin('GET','/orders/'+created.orderId);
+      assert.equal(order.reason,'COMPLIMENTARY_GRANT');
+      assert.equal(order.paymentFactCount,0);
+      assert.equal(order.priceAmount,'60');
+      assert.deepEqual((await admin('GET',revenuePath)).business.revenue,before);
+      const audit=await admin('GET','/audit-logs?action=commerce.complimentary.grant&targetId='+created.entitlementId);
+      assert.equal(audit.data.length,1);
+      assert.equal(audit.data[0].metadata.operationId,body.operationId);
+      assert.equal(JSON.stringify(audit).includes(created.apiKey),false);
+      assert.equal(JSON.stringify(created).includes(dedicated.raw),false);
+      const entitlement='/customers/'+winner+'/entitlements/'+created.entitlementId;
+      const access='/customers/'+winner+'/effective-access';
+      const packageAccess=()=>admin('GET',access+'?keyId='+created.keyId);
+      assert.deepEqual(await packageAccess(),{status:'CONDITIONAL',reason:'REQUEST_CHECK_REQUIRED'});
+      const disabled=await admin('PATCH','/customers/'+winner,{active:false},200);
+      assert.equal(disabled.lifecycle_condition,'DISABLED');
+      assert.equal((await packageAccess()).reason,'CUSTOMER_DISABLED');
+      assert.equal((await admin('GET','/customers/'+winner+'/api-keys?keyId='+created.keyId)).data[0].lifecycle_condition,'ACTIVE');
+      await admin('PATCH','/customers/'+winner,{active:true},200);
+      assert.equal((await admin('GET',entitlement)).allocation.grantOrigin,'COMPLIMENTARY');
+      assert.equal((await admin('GET','/sources/'+dedicated.id+'/allocations')).data[0].grantOrigin,'COMPLIMENTARY');
+      const key=(await admin('GET','/customers/'+winner+'/api-keys?keyId='+created.keyId)).data[0];
+      assert.equal(key.policy_type,'RESTRICTED');
+      assert.equal(key.preferred_entitlement_id,created.entitlementId);
+      assert.equal(key.auto_switch,false);
+      const input={model:'native-grant-model',input:'Complimentary fixture'};
+      assert.equal((await invoke(created.apiKey,input)).model,input.model);
+      const zone=encodeURIComponent('Asia/Ho_Chi_Minh');
+      const usageRoute='/operations/usage?subscriptionId='+created.entitlementId+'&timeZone='+zone;
+      let grantUsage=await admin('GET',usageRoute);
+      for (let attempt=0;grantUsage.summary.completed===0 && attempt<20;attempt++) {
+        await delay(50);
+        grantUsage=await admin('GET',usageRoute);
+      }
+      const grantHistory=await admin('GET','/operations/executions?subscriptionId='+created.entitlementId);
+      assert.equal(grantUsage.summary.completed,1);
+      assert.equal(grantUsage.series[0].bucket,new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Ho_Chi_Minh',
+        dateStyle:'short'}).format(new Date(grantHistory.data[0].admitted_at)));
+      await admin('GET','/operations/usage?timeZone=Invalid',undefined,400);
+
+      const sourcePath='/sources/'+dedicated.id;
+      const probeCount=received.length;
+      const discoveryCount=discoveryHits;
+      const sourceAllocationBefore=(await admin('GET',sourcePath+'/allocations')).data[0];
+      await admin('POST',sourcePath+'/disable',{});
+      assert.equal((await packageAccess()).reason,'SOURCE_INACTIVE');
+      assert.equal((await admin('GET',sourcePath+'/allocations')).data[0].accessBlocker,'SOURCE_INACTIVE');
+      const disabledSource = await admin('GET',sourcePath+'/lifecycle');
+      assert.equal(disabledSource.canRestoreAllocated,true);
+      assert.equal(disabledSource.deleteBlocker,'BUSINESS_HISTORY');
+      await db.pool.query("UPDATE source_provider_policies SET enabled=false WHERE provider='https_control' AND realm='commercial_control'");
+      try {
+        const blocked=await admin('POST',sourcePath+'/restore-allocated',{version:disabledSource.version},409);
+        assert.equal(blocked.error.code,'source_restore_unavailable');
+        assert.equal((await admin('GET',sourcePath)).status,'DISABLED');
+      } finally {
+        await db.pool.query("UPDATE source_provider_policies SET enabled=true WHERE provider='https_control' AND realm='commercial_control'");
+      }
+      await admin('POST',sourcePath+'/restore-allocated',{version:disabledSource.version});
+      await admin('POST',sourcePath+'/restore-allocated',{version:disabledSource.version},409);
+      assert.deepEqual((await admin('GET',sourcePath+'/allocations')).data[0],sourceAllocationBefore);
+      assert.equal((await packageAccess()).status,'CONDITIONAL');
+      assert.equal(received.length,probeCount);
+      assert.equal(discoveryHits,discoveryCount);
+      assert.equal((await admin('GET','/operations/executions?subscriptionId='+created.entitlementId)).total,grantHistory.total);
+      const maintenance=(await db.pool.query(
+        "SELECT public.admin_effective_access($1,$2,NULL,'off',ARRAY[]::text[]) AS result",[winner,created.keyId])).rows[0].result;
+      assert.deepEqual(maintenance,{status:'BLOCKED',reason:'GATEWAY_OFF'});
+
+      await admin('POST',entitlement+'/revoke',{reason:'Controlled trial ended'});
+      assert.equal((await invoke(created.apiKey,input,403)).error.code,'entitlement_revoked');
+      assert.equal((await packageAccess()).reason,'SUBSCRIPTION_INACTIVE');
+      const revokedAllocation=(await admin('GET',sourcePath+'/allocations')).data[0];
+      assert.equal(revokedAllocation.allocationState,'FULFILLED');
+      assert.equal(revokedAllocation.subscriptionLifecycle,'REVOKED');
+      assert.equal(revokedAllocation.keyLifecycle,'ACTIVE');
+      assert.equal((await preflight()).blockReason,'NO_ELIGIBLE_SOURCE');
+
+      const automatic=await prepareHttps('commercial_control','Complimentary-Automatic',published,true);
+      const retry={...body,operationId:randomUUID()};
+      await db.pool.query(`CREATE FUNCTION public.reject_grant_delivery() RETURNS trigger LANGUAGE plpgsql
+        AS $trigger$ BEGIN RAISE EXCEPTION 'Controlled grant rollback' USING ERRCODE='23514'; END $trigger$;
+        CREATE TRIGGER reject_grant_delivery BEFORE INSERT ON commerce_delivery_keys
+        FOR EACH ROW EXECUTE FUNCTION public.reject_grant_delivery();`);
+      try { await admin('POST',route,retry,409); }
+      finally { await db.pool.query('DROP TRIGGER reject_grant_delivery ON commerce_delivery_keys; DROP FUNCTION public.reject_grant_delivery()'); }
+      assert.equal((await preflight()).blockReason,null);
+      assert.equal((await db.pool.query("SELECT count(*)::int AS count FROM commerce_orders WHERE operation_key=$1",
+        ['complimentary:'+retry.operationId])).rows[0].count,0);
+      const automaticGrant=await admin('POST',route,retry);
+      assert.equal(automaticGrant.sourceId,automatic.id);
+      assert.ok(automaticGrant.apiKey);
+      const universalGrantKey=await admin('POST','/customers/'+winner+'/api-keys',{});
+      assert.deepEqual(await admin('GET',access+'?keyId='+universalGrantKey.id),
+        {status:'CONDITIONAL',reason:'REQUEST_CHECK_REQUIRED'});
+      const legacyKey=await admin('POST','/customers/'+winner+'/api-keys',{});
+      const legacyRow=async()=> (await admin('GET','/customers/'+winner+'/api-keys?keyId='+legacyKey.id)).data[0];
+      const invalidWriter=await db.pool.connect();
+      try {
+        await invalidWriter.query('BEGIN');
+        await invalidWriter.query('SET LOCAL session_replication_role=replica');
+        await invalidWriter.query('UPDATE api_keys SET active=true,revoked_at=now(),expires_at=now()+interval \'1 hour\' WHERE id=$1',[legacyKey.id]);
+        await invalidWriter.query('COMMIT');
+      } finally { await invalidWriter.query('ROLLBACK'); invalidWriter.release(); }
+      assert.equal((await legacyRow()).active,true);
+      assert.equal((await legacyRow()).lifecycle_condition,'REVOKED');
+      const activeKeys=await admin('GET','/customers/'+winner+'/api-keys?status=ACTIVE&keyId='+legacyKey.id);
+      assert.deepEqual(activeKeys.data,[]);
+      await invoke(legacyKey.apiKey,input,401);
+      await db.pool.query("UPDATE api_keys SET expires_at=now()-interval '1 second' WHERE id=$1",[legacyKey.id]);
+      assert.equal((await legacyRow()).lifecycle_condition,'REVOKED');
+      assert.equal((await legacyRow()).active,false);
+      await assert.rejects(db.pool.query('UPDATE api_keys SET revoked_at=NULL WHERE id=$1',[legacyKey.id]),error=>error.code==='23514');
+      await db.pool.query("UPDATE api_keys SET expires_at=now()-interval '1 second',active=false WHERE id=$1",[universalGrantKey.id]);
+      const expired=(await admin('GET','/customers/'+winner+'/api-keys?keyId='+universalGrantKey.id+'&status=EXPIRED')).data[0];
+      assert.equal(expired.lifecycle_condition,'EXPIRED');
+
+      const manual=await prepareHttps('commercial_control','Selector-Manual',published,true,{name:'Zeta manual inventory'});
+      const external=await prepareHttps('commercial_control','Selector-External',published,true,
+        {name:'Alpha purchased inventory',sourceType:'EXTERNAL_PURCHASED'});
+      await prepareHttps('commercial_control','Selector-Incompatible',published,true,{name:'Incompatible inventory',capabilities:[]});
+      await prepareHttps('commercial_control','Selector-Short',published,true,{name:'Short inventory',expiresIn:45});
+      const pageOne=await preflight({strategy:'manual',limit:1,selectedSourceId:external.id});
+      assert.deepEqual(pageOne.sources.map(({id,origin})=>[id,origin]),[[manual.id,'MANUAL']]);
+      assert.equal(pageOne.hasMore,true);
+      assert.equal(pageOne.selectedSource.id,external.id);
+      const pageTwo=await preflight({strategy:'manual',limit:1,offset:1});
+      assert.deepEqual(pageTwo.sources.map(({id,origin})=>[id,origin]),[[external.id,'EXTERNAL_PURCHASED']]);
+      assert.ok(Date.parse(pageTwo.sources[0].verifiedValidUntil)>Date.now());
+      assert.equal(pageTwo.hasMore,false);
+      assert.deepEqual((await preflight({search:'alpha PURCHASED'})).sources.map(row=>row.id),[external.id]);
+      assert.deepEqual((await preflight({search:'No matching Source'})).sources,[]);
+      assert.deepEqual((await preflight({strategy:'automatic'})).sources,[]);
+      assert.equal(JSON.stringify(pageOne).includes(external.raw),false);
+
+      const competingOrder=await admin('POST','/orders',
+        {customerId:loser,planVersionId:published.id,operationReference:randomUUID()});
+      assert.equal(competingOrder.sourceId,manual.id);
+      const lostSelection=await admin('POST',route,{...body,operationId:randomUUID(),sourceId:manual.id},409);
+      assert.equal(lostSelection.error.code,'grant_selected_source_unavailable');
+      const refreshed=await preflight({selectedSourceId:manual.id});
+      assert.equal(refreshed.selectedSource,null);
+      assert.deepEqual(refreshed.sources.map(row=>row.id),[external.id]);
+
+      const shortPlan=await admin('POST','/products/'+product.id+'/plans',
+        {serviceTierId:tier.id,name:'Short complimentary package',durationSeconds:1});
+      const shortVersion=await admin('POST','/plans/'+shortPlan.id+'/versions',
+        {serviceTierId:tier.id,durationSeconds:1,currency:'XTR',priceAmount:'0',initialOnly:true});
+      await prepareHttps('commercial_control','Complimentary-Short',shortVersion,true);
+      const shortGrant=await admin('POST',route,{...body,planVersionId:shortVersion.id,operationId:randomUUID()});
+      await delay(1100);
+      await invoke(shortGrant.apiKey,input,401);
+      assert.equal((await admin('GET','/customers/'+winner+'/entitlements/'+shortGrant.entitlementId)).lifecycle_condition,'EXPIRED');
+      const expiredSubscriptions=(await admin('GET','/customers/'+winner+'/entitlements?lifecycle=EXPIRED')).data;
+      assert.ok(expiredSubscriptions.some(row=>row.id===shortGrant.entitlementId));
+      const activeSubscriptions=(await admin('GET','/customers/'+winner+'/entitlements?lifecycle=ACTIVE')).data;
+      assert.ok(activeSubscriptions.some(row=>row.id===automaticGrant.entitlementId));
+      assert.ok(!activeSubscriptions.some(row=>row.id===shortGrant.entitlementId || row.id===created.entitlementId));
     });
 
     // A verified payment beyond the held window is durable but quarantined.
@@ -1517,7 +1723,8 @@ test('migration 027 upgrades a populated 026 database and keeps onboarding ACLs 
   await migrate(pool);
   await migrate(pool);
   assert.deepEqual((await pool.query("SELECT * FROM schema_migrations WHERE version<'027_' ORDER BY version")).rows,recorded);
-  assert.deepEqual(await sourceSnapshot(),before);
+  const upgraded=await sourceSnapshot();
+  assert.deepEqual(upgraded,{...before,lifecycle_disabled_from:null});
   assert.equal((await pool.query('SELECT count(*) FROM clients WHERE id=$1',[customer])).rows[0].count,'1');
   await pool.query(await readFile(join(__dirname,'../deploy/least-privilege.sql'),'utf8'));
   await pool.query(await readFile(join(__dirname,'../deploy/source-admin-privileges.sql'),'utf8'));
@@ -1538,7 +1745,7 @@ test('migration 027 upgrades a populated 026 database and keeps onboarding ACLs 
   } finally { client.release(); }
   const after=await sourceSnapshot();
   assert.equal(after.expires_at,null);
-  assert.deepEqual({...after,expires_at:before.expires_at,updated_at:before.updated_at},before);
+  assert.deepEqual({...after,expires_at:before.expires_at,updated_at:before.updated_at},upgraded);
   const audit=(await pool.query('SELECT * FROM source_onboarding_remediations WHERE source_id=$1',[source])).rows[0];
   assert.equal(audit.remediated_by,actor);
   assert.deepEqual(audit.prior_expires_at,before.expires_at);

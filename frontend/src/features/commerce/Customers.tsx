@@ -7,10 +7,11 @@ import { PageTitle } from "../../components/shared";
 import { label } from "../sources/data";
 import { CatalogTable, NameField, QueryContent, useDebouncedSearch } from "../catalog/shared";
 import { CommerceTabs } from "./Orders";
+import { GrantSubscription } from "./GrantSubscription";
 import { KeysPanel } from "./Keys";
 import { SubscriptionsPanel } from "./Subscriptions";
 import { customerPath, useCommercePage, useCommerceRead, useCommerceRefresh, type Customer } from "./data";
-import { ActionDrawer, CustomerLink, RecordDetails, State, when } from "./shared";
+import { ActionDrawer, CustomerLink, EffectiveAccess, lifecycleLabel, RecordDetails, State, when } from "./shared";
 
 function CustomerEditor({ customer, close }: { customer?: Customer; close: () => void }) {
   const refresh = useCommerceRefresh();
@@ -51,7 +52,7 @@ export function Customers() {
       </>}
       columns={[
         { title: "Customer", render: (_, row) => <CustomerLink id={row.id} name={row.name} /> },
-        { title: "Status", render: (_, row) => <State value={row.active ? "Active" : "Disabled"} /> },
+        { title: "Status", render: (_, row) => <State value={lifecycleLabel(row.lifecycle_condition)} /> },
         { title: "Created", render: (_, row) => when(row.created_at) },
         { title: "Actions", render: (_, row) => <Button onClick={() => setEditor(row)} aria-label={`Edit ${row.name}`}>Edit</Button> },
       ]} />
@@ -79,7 +80,8 @@ function CustomerRecord({ customer }: { customer: Customer }) {
         { key: "overview", label: "Overview", children: <section className="surface source-panel">
           <RecordDetails fields={[
             identifierField("Customer ID", customer.id),
-            ["Status", <State value={customer.active ? "Active" : "Disabled"} />],
+            ["Status", <State value={lifecycleLabel(customer.lifecycle_condition)} />],
+            ["Account access", <EffectiveAccess customerId={customer.id} />],
             ["Created", when(customer.created_at)],
             ["Last updated", when(customer.updated_at)],
           ]} />
@@ -95,7 +97,7 @@ function CustomerRecord({ customer }: { customer: Customer }) {
               onOk: async () => {
                 try {
                   await api.request(customerPath(customer.id), { method: "PATCH", body: { active: !customer.active } });
-                  void refresh();
+                  await refresh();
                   message.success(customer.active ? "Customer disabled." : "Customer enabled.");
                 } catch (error) {
                   message.error(errorText(error));
@@ -105,12 +107,24 @@ function CustomerRecord({ customer }: { customer: Customer }) {
             })}>{customer.active ? "Disable customer" : "Enable customer"}</Button>
           </Space>
         </section> },
-        { key: "subscriptions", label: "Subscriptions", children: <SubscriptionsPanel customerId={customer.id} /> },
+        { key: "subscriptions", label: "Subscriptions", children: <CustomerSubscriptions customer={customer} /> },
         { key: "keys", label: "API Keys", children: <KeysPanel customer={customer} /> },
         { key: "commerce", label: "Orders & Payments", children: <CommerceTabs customerId={customer.id} /> },
         { key: "sources", label: "Source assignments", children: <AssignmentHistory customerId={customer.id} /> },
       ]} />
     {editing && <CustomerEditor customer={customer} close={() => setEditing(false)} />}
+  </>;
+}
+
+function CustomerSubscriptions({ customer }: { customer: Customer }) {
+  const [grant, setGrant] = useState(false);
+  const refresh = useCommerceRefresh();
+  return <>
+    <div className="catalog-actions subscription-grant-action">
+      <Button type="primary" disabled={!customer.active} onClick={() => setGrant(true)}>Grant subscription</Button>
+    </div>
+    <SubscriptionsPanel customerId={customer.id} />
+    {grant && <GrantSubscription customer={customer} close={() => setGrant(false)} refresh={() => void refresh()} />}
   </>;
 }
 

@@ -1,7 +1,7 @@
 export type Status = "ACTIVE" | "DISABLED";
 export interface Category {
   id: string;
-  code: string;
+  code: string | null;
   name: string;
   description: string | null;
   status: Status;

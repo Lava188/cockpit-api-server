@@ -6,7 +6,7 @@ import { ApiError } from "../../api/client";
 import type { Plan, PlanInventory, PlanPublication, PlanVersion, Product, ServiceTier } from "../../api/contracts";
 import { ErrorState, StatusTag } from "../../components/shared";
 import { useCatalogMutation, useCatalogPage, useCatalogRecord } from "./queries";
-import { CatalogTable, QueryContent, RequirementsDetails, utc } from "./shared";
+import { CatalogTable, QueryContent, RequirementsDetails, operatorTime } from "./shared";
 import { durationLabel, validPrice } from "./terms";
 
 export function Inventory({ plan }: { plan: Plan }) {
@@ -21,7 +21,7 @@ export function Inventory({ plan }: { plan: Plan }) {
         <Descriptions size="small" column={1} items={[
           { key: "stock", label: "Available inventory", children: `${stock.data.stockQuantity} eligible allowance units` },
           { key: "scope", label: "Stock scope", children: "Public" },
-          { key: "checked", label: "Evaluated", children: utc(stock.data.evaluatedAt) },
+          { key: "checked", label: "Evaluated", children: operatorTime(stock.data.evaluatedAt) },
           { key: "version", label: "Evaluated version", children: stock.data.planVersionId
             ? <Link to={`/catalog/plans/${plan.id}?versionId=${stock.data.planVersionId}`}>View version</Link> : "None" },
         ]} />
@@ -54,7 +54,7 @@ export function PlanVersions({ plan }: { plan: Plan }) {
         { title: "Model access", render: (_, row) => row.model_access_policy === "INHERIT_SOURCE"
           ? "Inherited from Source" : "Historical explicit rights" },
         { title: "Status", dataIndex: "publication_status", render: value => <StatusTag status={value} /> },
-        { title: "Published (UTC)", render: (_, row) => row.published_at ? utc(row.published_at) : "—" },
+        { title: "Published", render: (_, row) => row.published_at ? operatorTime(row.published_at) : "—" },
       ]} />
     {detail && <VersionDetail key={detail} plan={plan} id={detail} close={() => setParams({})} />}
     {publishing && <PublishVersion plan={plan} close={() => setPublishing(false)}
@@ -76,8 +76,8 @@ function VersionDetail({ plan, id, close }: { plan: Plan; id: string; close: () 
         { key: "status", label: "Status", children: <StatusTag status={version.publication_status} /> },
         { key: "price", label: "Price", children: `${version.price_amount} ${version.currency}` },
         { key: "duration", label: "Duration", children: durationLabel(version.duration_seconds) },
-        { key: "created", label: "Created", children: utc(version.created_at) },
-        { key: "published", label: "Published", children: version.published_at ? utc(version.published_at) : "—" },
+        { key: "created", label: "Created", children: operatorTime(version.created_at) },
+        { key: "published", label: "Published", children: version.published_at ? operatorTime(version.published_at) : "—" },
       ]} />
       <h2>Model access</h2>
       {version.model_access_policy === "INHERIT_SOURCE" ? <p>{inheritedAccess}</p> : <>

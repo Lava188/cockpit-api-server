@@ -1,3 +1,4 @@
+import { parseOperatorTime } from "../../time";
 import { identifierField } from "../../components/IdentifierValue";
 import { useState } from "react";
 import { Alert, App, Button, Form, Input, Modal, Select, Space, Switch } from "antd";
@@ -5,7 +6,7 @@ import { Link, useParams } from "react-router";
 import { api, ApiError, errorText } from "../../api/client";
 import { ErrorState, PageTitle, Pager } from "../../components/shared";
 import { CatalogTable, QueryContent } from "../catalog/shared";
-import { ActionDrawer, CustomerLink, CustomerPicker, lifecycleLabel, RecordDetails, recordOptions, State, when } from "./shared";
+import { ActionDrawer, CustomerLink, CustomerPicker, EffectiveAccess, lifecycleLabel, RecordDetails, recordOptions, State, when } from "./shared";
 import { customerPath, keyLink, subscriptionLink, useCommercePage, useCommerceRefresh,
   type Customer, type KeyRecord, type Subscription } from "./data";
 
@@ -31,7 +32,8 @@ export function KeysPanel({ customer }: { customer?: Customer }) {
   const [issuing, setIssuing] = useState(false);
   const [result, setResult] = useState<IssuedKey>();
   const [ambiguous, setAmbiguous] = useState(false);
-  const query = useCommercePage<KeyRecord>(customer ? `${customerPath(customer.id)}/api-keys` : "/admin/api-keys", page, { customerId: owner, status });
+  const query = useCommercePage<KeyRecord>(customer ? `${customerPath(customer.id)}/api-keys` : "/admin/api-keys", page,
+    { customerId: owner, status }, true, 30_000);
   return <>
     <CatalogTable query={query} page={page} setPage={setPage} width={customer ? 650 : 780} empty="No API keys match this view."
       toolbar={<>
@@ -67,7 +69,7 @@ function IssueKey({ customer, close, receive, ambiguous }: {
   const refresh = useCommerceRefresh();
   return <ActionDrawer<IssueInput> title="Issue additional Universal key" action="Issue key" close={close}
     submit={async ({ label, expiry }) => {
-      const date = expiry ? new Date(expiry) : null;
+      const date = expiry ? parseOperatorTime(expiry) : null;
       if (date && (!Number.isFinite(date.getTime()) || date.getTime() <= Date.now())) throw new Error("Choose an expiry in the future.");
       try {
         // The plaintext result stays in this open view. A query or mutation cache never receives it.
@@ -87,8 +89,8 @@ function IssueKey({ customer, close, receive, ambiguous }: {
     <Form.Item label="Label" name="label" rules={[{ max: 200 }]}>
       <Input maxLength={200} />
     </Form.Item>
-    <Form.Item label="Expiry (local time, optional)" name="expiry"
-      rules={[{ validator: (_, value) => !value || Date.parse(value) > Date.now() ? Promise.resolve() : Promise.reject(new Error("Choose a valid future date and time.")) }]}>
+    <Form.Item label="Expiry (optional)" name="expiry"
+      rules={[{ validator: (_, value) => !value || parseOperatorTime(value).getTime() > Date.now() ? Promise.resolve() : Promise.reject(new Error("Choose a valid future date and time.")) }]}>
       <Input type="datetime-local" />
     </Form.Item>
   </ActionDrawer>;
@@ -123,7 +125,8 @@ function IssuedKeyDialog({ result, close }: { result: IssuedKey; close: () => vo
 
 export function KeyDetail() {
   const { customerId = "", keyId = "" } = useParams();
-  const query = useCommercePage<KeyRecord>(`${customerPath(customerId)}/api-keys`, 1, { keyId });
+  const query = useCommercePage<KeyRecord>(`${customerPath(customerId)}/api-keys`, 1, { keyId }, true, 30_000);
+  if (query.isError) return <ErrorState error={query.error} retry={() => void query.refetch()} />;
   return <QueryContent query={query}>{page => page.data[0] ? <KeyRecordView key={keyId} record={page.data[0]} />
     : <p>This API key is unavailable for this customer.</p>}</QueryContent>;
 }
@@ -148,6 +151,7 @@ function KeyRecordView({ record }: { record: KeyRecord }) {
         ["Customer", <CustomerLink id={record.client_id} name={record.customer_name} />],
         identifierField("Customer ID", record.client_id),
         ["Status", <State value={lifecycleLabel(record.lifecycle_condition)} />],
+        ["Effective access", <EffectiveAccess customerId={record.client_id} keyId={record.id} />],
         ["Scope", record.policy_type === "RESTRICTED" ? "Restricted to a single subscription" : "Universal"],
         ["Preferred subscription", record.preferred_entitlement_id
           ? <Link to={subscriptionLink(record.client_id, record.preferred_entitlement_id)}>View subscription</Link> : "None"],
@@ -169,7 +173,7 @@ function KeyRecordView({ record }: { record: KeyRecord }) {
           onOk: async () => {
             try {
               await api.request(`${path}/revoke`, { method: "POST", body: {} });
-              void refresh();
+              await refresh();
               message.success("API key revoked.");
             } catch (error) {
               message.error(errorText(error));

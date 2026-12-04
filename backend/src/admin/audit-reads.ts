@@ -18,7 +18,7 @@ export const auditOutcome=`coalesce(${knownCode("a.metadata->>'outcome'")},${kno
   ${knownCode("a.metadata->>'verdict'")},${knownCode("a.metadata#>>'{request,decision}'")})`;
 const auditReason=`coalesce(${knownCode("a.metadata#>>'{request,reason}'")},${knownCode("a.metadata->>'reason'")})`;
 const uuidPattern='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
-const identifiers=['customerId','orderId','sourceId','entitlementId','planVersionId','profileId','allowanceId','attemptId','credentialRevisionId'];
+const identifiers=['customerId','orderId','sourceId','entitlementId','planVersionId','profileId','allowanceId','attemptId','credentialRevisionId','operationId'];
 const idFields=identifiers.map(key=>`'${key}',CASE WHEN a.metadata->>'${key}' ~* '${uuidPattern}' THEN a.metadata->>'${key}' END`);
 export const auditColumns=`a.id,a.admin_id,u.display_name AS actor_name,a.action,a.target_type,a.target_id,a.created_at,
   ${auditOutcome} AS outcome,${auditReason} AS reason,

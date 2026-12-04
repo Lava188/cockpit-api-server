@@ -1,3 +1,11 @@
+# Task 2.6 — System simplification, manual grant and dashboard refinement
+
+Started from accepted Task 2.5 commit `fe23e34fccb8256532408861214765afa977bfef`. Migrations 036–038 add complimentary fulfillment authority, operator-local analytics buckets, and optional legacy Category, Product and Tier codes. The customer subscription tab supports an audited grant with automatic or explicit eligible inventory and one-time Restricted API Key delivery. The [Task 2.6 report](docs/task-2.6-system-simplification-ui-ux.md) records verification, rollout and technical limits. The [operator guide](docs/operator-guide.md) covers current Windows startup and daily use.
+
+The Owner’s manual selection follow-up adds migration 039. Checkout, automatic grants, the paged manual picker and the transactional exact Source lookup share the inventory candidate query. The picker displays origin and verified validity, clears stale selections and returns the operator to the refreshed list after a known claim conflict.
+
+Migration 040 shares lifecycle projections across Admin reads and adds a read-only Gateway access assessment. It enforces permanent Key revocation and permits an audited restoration of a verified commercial Source to its existing allocation. See the [lifecycle verification and Owner acceptance steps](docs/task-2.6-system-simplification-ui-ux.md#lifecycle-and-effective-access).
+
 > Current layout: backend source, migrations, scripts, tests and deployment assets are in `backend/`; the dashboard is in `frontend/`. Root secrets, Compose and shared docs stay at the root. Entries below retain historical evidence; use root README for current commands and `docs/task-2.1-closeout-reorganization.md` for the move verification.
 
 # Task 2.5 — Operations and Monitoring

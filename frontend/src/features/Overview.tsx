@@ -1,3 +1,4 @@
+import { operatorTimeZone } from "../time";
 import { Link } from "react-router";
 import { PageTitle } from "../components/shared";
 import type { Page } from "../api/contracts";
@@ -28,7 +29,7 @@ interface OverviewResult {
 export function Overview() {
   const { dates, setDates, range } = useDateRange();
   const params = new URLSearchParams(range);
-  const query = useOperationsRead<OverviewResult>(`/admin/operations/overview?${params}`);
+  const query = useOperationsRead<OverviewResult>(`/admin/operations/overview?${params}&timeZone=${encodeURIComponent(operatorTimeZone)}`);
   const activity = useOperationsRead<Page<AuditEvent>>(`/admin/audit-logs?${params}&includeTotal=true&limit=5`);
   return <>
     <PageTitle title="Overview" description="Monitor commerce, inventory and Gateway execution." />

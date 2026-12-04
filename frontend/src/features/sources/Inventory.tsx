@@ -1,3 +1,5 @@
+import { useCommerceRefresh } from "../commerce/data";
+import { parseOperatorTime } from "../../time";
 import { identifierItem } from "../../components/IdentifierValue";
 import { useRef, useState } from "react";
 import { Alert, App, Button, Descriptions, Drawer, Form, Input, Select, Space, Table, Tabs } from "antd";
@@ -7,7 +9,7 @@ import { api, ApiError, sourceValidationMessage } from "../../api/client";
 import type { Category, Page, Product, ServiceTier } from "../../api/contracts";
 import { ErrorState, PageTitle, StatusTag } from "../../components/shared";
 import { useCatalogOptions } from "../catalog/queries";
-import { CatalogTable, option, QueryContent, useDebouncedSearch, utc } from "../catalog/shared";
+import { CatalogTable, option, QueryContent, useDebouncedSearch, operatorTime } from "../catalog/shared";
 import { Allocations } from "./Allocations";
 import { Eligibility } from "./Eligibility";
 import { LifecycleActions, SourceActionError, SourceNameField, SourceValidationModel, sourceOrigins } from "./Lifecycle";
@@ -82,9 +84,10 @@ function SourceList({ suppliers, scope }: { suppliers: boolean; scope: URLSearch
         ...(suppliers ? [] : [{ title: "Origin", render: (_: unknown, row: SourceRow) => origin[row.source_type] }]),
         { title: "Supplier reference", render: (_, row) => row.inventory.supplierReference ?? (row.source_type === "MANUAL" ? "—" : "Unspecified") },
         { title: "Source status", render: (_, row) => <StatusTag status={row.status} /> },
-        { title: "Allowance", render: (_, row) => allowanceStatus(row) },
+        { title: "Allowance", render: (_, row) => <Link to={`/sources/${row.id}?tab=${row.inventory.claim ? "allocation" : "eligibility"}`}
+          aria-label={`Review allowance for ${row.name}`}>{allowanceStatus(row)}</Link> },
         ...(!suppliers ? [
-          { title: "Valid until", render: (_: unknown, row: SourceRow) => row.expires_at ? utc(row.expires_at) : "Unspecified" },
+          { title: "Valid until", render: (_: unknown, row: SourceRow) => row.expires_at ? operatorTime(row.expires_at) : "Unspecified" },
           { title: "Discovery", render: (_: unknown, row: SourceRow) => discoveryLabel(row.inventory.discovery) },
           { title: "Execution health", render: (_: unknown, row: SourceRow) => healthText(row) },
         ] : []),
@@ -129,7 +132,7 @@ function ImportSource({ close }: { close: () => void }) {
     try {
       const source = await api.request<{ status: "SAVED"; id: string } | { status: "MODEL_SELECTION_REQUIRED"; models: string[] }>(
         "/admin/sources/validate-and-save", { method: "POST", body: {
-        ...body, ...(expiry && { expiresAt: new Date(expiry).toISOString() }),
+        ...body, ...(expiry && { expiresAt: parseOperatorTime(expiry).toISOString() }),
         ...(values.sourceType === "EXTERNAL_PURCHASED" && supplierReference?.trim() && { supplierReference: supplierReference.trim() }),
       } });
       if (source.status === "MODEL_SELECTION_REQUIRED") {
@@ -192,7 +195,7 @@ function ImportSource({ close }: { close: () => void }) {
         <Input type="password" autoComplete="new-password" maxLength={8192} />
       </Form.Item>
       <SourceValidationModel models={validationModels} />
-      <Form.Item name="expiry" label="Declared validity (local time)" extra="Leave blank if unknown. Commercial eligibility requires verified validity."
+      <Form.Item name="expiry" label="Declared validity" extra="Leave blank if unknown. Commercial eligibility requires verified validity."
         rules={[{ validator: (_, value) => !value || Number.isFinite(Date.parse(value)) ? Promise.resolve() : Promise.reject(new Error("Enter a valid date and time.")) }]}>
         <Input type="datetime-local" />
       </Form.Item>
@@ -216,7 +219,8 @@ export function SourceDetail() {
 function SourceRecord({ source, path }: { source: SourceRow; path: string }) {
   const refresh = useSourceRefresh();
   const { modal } = App.useApp();
-  const disable = useMutation({ mutationFn: () => api.request(`${path}/disable`, { method: "POST", body: {} }), onSuccess: refresh });
+  const refreshAccess = useCommerceRefresh();
+  const disable = useMutation({ mutationFn: () => api.request(`${path}/disable`, { method: "POST", body: {} }), onSuccess: refreshAccess });
   const { inventory } = source;
   const [params, setParams] = useSearchParams();
   const requestedTab = params.get("tab");
@@ -238,7 +242,7 @@ function SourceRecord({ source, path }: { source: SourceRow; path: string }) {
           { key: "tier", label: "Declared service tier", children: inventory.tierName ?? "Unspecified" },
           { key: "supplier", label: "Supplier reference", children: inventory.supplierReference ?? "Unspecified" },
           { key: "base", label: "Base URL", children: <code>{source.base_url}</code> },
-          { key: "expires", label: "Declared validity", children: source.expires_at ? utc(source.expires_at) : "Unspecified" },
+          { key: "expires", label: "Declared validity", children: source.expires_at ? operatorTime(source.expires_at) : "Unspecified" },
         ]} />
         <LifecycleActions source={source} path={path} />
         {disable.isError && <ErrorState error={disable.error} />}
@@ -283,7 +287,7 @@ function SourceHealth({ source }: { source: SourceRow }) {
       field("Latest discovery observation", time(source.inventory.discovery.observedAt)),
       field("Last successful discovery", time(source.inventory.discovery.successAt)),
       field("Import validation", source.importValidation
-        ? <>Responses test passed for <code>{source.importValidation.testedModel}</code> on {utc(source.importValidation.validatedAt)}</>
+        ? <>Responses test passed for <code>{source.importValidation.testedModel}</code> on {operatorTime(source.importValidation.validatedAt)}</>
         : "No current revision test recorded"),
       field("Models", <Link to={`/sources/${source.id}?tab=models`}>View model discovery</Link>),
     ]} />
@@ -304,12 +308,12 @@ function Models({ source, path }: { source: SourceRow; path: string }) {
         onClick={() => fetchModels.mutate()}>Fetch Models</Button>
       {source.inventory.internalOnly && <Alert type="info" showIcon title="Internal Sources use their dedicated discovery authorization." />}
       <p>These identifiers come from the upstream model list. Capability, Responses protocol support and commercial authorization require separate review.</p>
-      {source.importValidation && <p>Responses test passed for <code>{source.importValidation.testedModel}</code> on {utc(source.importValidation.validatedAt)}.</p>}
+      {source.importValidation && <p>Responses test passed for <code>{source.importValidation.testedModel}</code> on {operatorTime(source.importValidation.validatedAt)}.</p>}
       {fetchModels.isError && <ErrorState error={fetchModels.error} />}
       <Alert type={["SUCCESS", "NEVER_DISCOVERED"].includes(observation.status) ? "info" : "warning"} showIcon
-        title={diagnostic ?? discoveryLabel(observation)} description={observation.observedAt ? utc(observation.observedAt) : undefined} />
+        title={diagnostic ?? discoveryLabel(observation)} description={observation.observedAt ? operatorTime(observation.observedAt) : undefined} />
       {observation.models !== null && <>
-        {previous && <div><h2>Previous successful observation</h2><p>{utc(previous)}</p></div>}
+        {previous && <div><h2>Previous successful observation</h2><p>{operatorTime(previous)}</p></div>}
         <Table rowKey="id" size="small" dataSource={observation.models.map(id => ({ id }))}
           pagination={{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
           columns={[{ title: "Model identifier", dataIndex: "id", render: id => <code>{id}</code> }]}

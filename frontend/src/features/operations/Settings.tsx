@@ -2,6 +2,8 @@ import { PageTitle } from "../../components/shared";
 import { operatorTimeZone } from "../../time";
 import { type Runtime, useOperationsRead } from "./data";
 import { DataPanel, DetailSection, formatNumber, RuntimeSummary } from "./shared";
+import { ConnectionSettings } from "../../platform/ConnectionSettings";
+import { desktop } from "../../platform/desktop";
 
 interface SettingsData extends Runtime {
   environment: string | null;
@@ -28,9 +30,12 @@ export function OperationalSettings() {
   const query = useOperationsRead<SettingsData>("/admin/operations/settings");
   return <>
     <PageTitle title="Settings" description="Read-only configuration from the running backend." />
+    {desktop && <DetailSection title="Shop TNS Admin Desktop" items={[
+      { key: "connection", label: "Server connection", children: <ConnectionSettings /> },
+    ]} />}
     <DataPanel title="Runtime status" query={query}>{runtime => <>
       <RuntimeSummary runtime={runtime} />
-      <div className="operations-columns">
+      <div className="operations-columns settings-details">
         <DetailSection title="Application" items={[
           item("Environment", runtime.environment), item("Application version", runtime.version),
           item("Administrative timezone", operatorTimeZone),

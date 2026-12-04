@@ -1,6 +1,6 @@
 # Shop TNS Admin
 
-Local React / TypeScript / Vite dashboard with Refine v5, Ant Design and React Router. Backend now lives in `../backend/`; shared configuration remains at the repository root. No Tauri, Rust, new service or database.
+React / TypeScript / Vite dashboard with Refine v5, Ant Design and React Router. The same dashboard runs in the browser and in the Tauri 2 shell under `src-tauri/`. The Backend remains in `../backend/` with shared configuration at the repository root.
 
 ## Windows startup
 
@@ -35,11 +35,23 @@ npm.cmd run build
 Remove-Item Env:\VITE_ADMIN_API_ORIGIN
 ```
 
-The example is a configuration placeholder, not a deployed endpoint. Production HTTPS API CORS must explicitly authorize the deployed frontend origin through a separately reviewed deployment configuration. `vite preview` has no API proxy; use it only with a configured API origin. Future Tauri can configure this same transport boundary without feature rewrites. Never put secrets in `VITE_*`: values are public build-time configuration.
+The example uses a placeholder origin. Production browser CORS must explicitly authorize the deployed frontend origin through a separately reviewed deployment configuration. `vite preview` requires a configured API origin. `VITE_*` values are public build-time configuration. Desktop uses its own saved connection profile.
+
+## Desktop commands
+
+```powershell
+npm.cmd ci --ignore-scripts
+npm.cmd run tauri dev
+npm.cmd run tauri build -- --target x86_64-pc-windows-msvc --bundles nsis -- --locked
+```
+
+Run from `frontend/`. Native development starts Vite for the UI. The Windows release bundles `dist/` and runs with its own window. macOS uses the same assets and connection UI with a native `.app` and `.dmg`. [Toolchains, connection profiles and acceptance](../docs/task-2.7-desktop-application.md)
+
+The Owner signed in to the installed Windows app against staging and verified Overview, Settings and the local server profile. The updated Windows installer includes the shared Settings fix. Cards give values a dedicated column and stack labels above values when the card narrows. Installed operation with Vite stopped and session reset after restart remain separate acceptance checks. [Windows closeout](../docs/task-2.7-desktop-application.md)
 
 ## Authentication and API
 
-All traffic uses `src/api/client.ts`, native fetch and typed wire contracts. Session credentials exist only in memory. Reload or a new tab requires login again; no remember-me, reset-password or fixed session lifetime is invented. Expiry follows the returned `expiresAt`. Protected pages check identity on entry, window focus and every 60 seconds; API 401 clears memory and redirects, whereas 403 keeps the session and reports access denial. Network errors are recoverable. Logout calls the backend to revoke the current session; a failed request is displayed and can be retried, rather than claiming revocation succeeded.
+All traffic uses `src/api/client.ts` and typed wire contracts. The browser uses fetch and Desktop uses a scoped Rust command. Session credentials exist only in memory. Reload, a new browser tab or a Desktop server switch requires login. Expiry follows `expiresAt`. Protected pages check identity on entry, window focus and every 60 seconds. API 401 clears memory and redirects. API 403 retains the session and reports access denial. Logout calls the backend to revoke the current session and displays failures so the operator can retry.
 
 
 Catalog uses the shared data provider and TanStack Query inside Refine. Keys scope records to the administrator session, resource, parent, filters and page. Writes refresh affected reads. Error messages distinguish validation, authentication, authorization, missing records, conflicts, throttling and network or server failures.

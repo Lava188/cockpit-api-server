@@ -34,6 +34,16 @@ npm.cmd start
 5. Mở PowerShell riêng cho Frontend, vào `D:\cockpit-api-server\frontend`, cài dependency khi cần rồi chạy `npm.cmd run dev`. Mở **http://127.0.0.1:5173/** và đăng nhập.
 6. Kiểm tra `curl.exe -s -o NUL -w '%{http_code}' http://127.0.0.1:3000/health` cho **200**. Chạy cùng lệnh với `/ready` và xác nhận **503** ở chế độ bảo trì. Trong **Settings**, mong đợi **Gateway mode Off**, **Backend Ok**, **Database Ok**, **Readiness Unavailable**. Lỗi kết nối đến `/health` cho thấy cần kiểm tra tiến trình NestJS hoặc port 3000 trước.
 
+## Ứng dụng Shop TNS Admin Desktop
+
+Owner đã xác nhận đăng nhập trên ứng dụng Windows x64 với staging, mở được **Overview** và **Settings**, và kiểm tra kết nối cục bộ khi Gateway ở chế độ **Off**. Bản cài cập nhật sửa cách xuống dòng của nhãn và giá trị trong các thẻ **Settings**. Việc chạy bản đã cài khi tắt Vite, yêu cầu đăng nhập lại sau khi khởi động và gỡ cài đặt đầy đủ vẫn chờ kiểm tra riêng. [Bằng chứng nghiệm thu và bản cài cập nhật](task-2.7-desktop-application.md)
+
+1. Cài bản Windows x64 do Owner kiểm tra, sau đó mở **Shop TNS Admin** từ Start menu. Windows có thể hiện cảnh báo tin cậy với gói thử nghiệm chưa ký. [Yêu cầu cài đặt và quy trình nghiệm thu](task-2.7-desktop-application.md)
+2. Với staging, giữ Docker/PostgreSQL và NestJS hoạt động theo bước 1–4 ở trên. Bản Desktop đã cài mở trực tiếp và không cần Vite hoặc Node.js trên máy khách. Khi phát triển bằng `npm.cmd run tauri dev`, Tauri tự chạy Vite trên cổng 5173.
+3. Ở màn hình đăng nhập chọn **Change server connection → Local development** và dùng `http://127.0.0.1:3000`. Sau khi VPS được triển khai và duyệt, chọn **Remote server** và nhập origin HTTPS có chứng chỉ hợp lệ. Chọn **Test connection**, rồi **Save and sign in**. Đổi server sẽ kết thúc phiên cục bộ và mở lại màn hình đăng nhập.
+4. Nếu mất kết nối, kiểm tra địa chỉ và Backend rồi chọn **Retry connection check**. Nếu Backend truy cập được nhưng Gateway chưa sẵn sàng, vẫn có thể đăng nhập Admin. Xem trạng thái Gateway và PostgreSQL riêng trong **Settings**. Nếu mất phản hồi khi đang ghi dữ liệu, xác minh kết quả hoặc retry cùng operation theo hướng dẫn nghiệp vụ bên dưới.
+5. Đăng nhập lại sau khi ứng dụng đóng hoặc tải lại. Desktop chỉ lưu origin Backend. Mật khẩu, token và key cấp một lần không được lưu trong cấu hình. Giá trị mà người vận hành chủ động sao chép nằm trong clipboard của hệ điều hành.
+
 ## Catalog
 
 1. Trong **Categories**, chọn **Create category** và nhập tên. Tạo **Product** dưới Category tương ứng.

@@ -382,6 +382,19 @@ textarea {
   font-size: 12px;
   color: var(--secondary);
 }
+.desktop-connection {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.login-panel .desktop-connection {
+  margin-bottom: 20px;
+  font-size: 13px;
+  color: var(--secondary);
+}
+.desktop-origin {
+  overflow-wrap: anywhere;
+}
 .skip-link {
   position: fixed;
   left: 12px;
@@ -631,6 +644,28 @@ textarea {
 .operations-detail .ant-descriptions-item-content {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.settings-details .operations-detail {
+  container: settings-card / inline-size;
+}
+.settings-details .ant-descriptions-item-container {
+  display: grid;
+  grid-template-columns: minmax(0, 9fr) minmax(0, 11fr);
+  gap: 4px 12px;
+  align-items: baseline;
+}
+.settings-details .operations-detail .ant-descriptions-item-container > :is(.ant-descriptions-item-label, .ant-descriptions-item-content) {
+  display: block;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+@container settings-card (max-width: 20rem) {
+  .settings-details .ant-descriptions-item-container {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settings-details .ant-descriptions-item-label::after {
+    display: none;
+  }
 }
 .execution-relationship {
   display: grid;

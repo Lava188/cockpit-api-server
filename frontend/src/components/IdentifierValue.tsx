@@ -1,19 +1,20 @@
 import { CopyOutlined } from "@ant-design/icons";
 import { App, Button, Tooltip } from "antd";
 import type { ReactNode } from "react";
+import { copyText } from "../platform/desktop";
 
 const identifierPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function IdentifierValue({ label, value }: { label: string; value: string }) {
+export function CopyableValue({ label, value }: { label: string; value: string }) {
   const { message } = App.useApp();
   const copyLabel = `Copy ${label}`;
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(value);
+      await copyText(value);
       message.success(`${label} copied.`);
     } catch {
-      message.error("Clipboard access failed. Select and copy the identifier manually.");
+      message.error("Clipboard access failed. Select and copy the text manually.");
     }
   }
 
@@ -28,7 +29,7 @@ function IdentifierValue({ label, value }: { label: string; value: string }) {
 
 export function identifierField(label: string, value: string | null | undefined, unavailable = "Not recorded"): [string, ReactNode] {
   return [label, value && identifierPattern.test(value)
-    ? <IdentifierValue label={label} value={value} />
+    ? <CopyableValue label={label} value={value} />
     : <span className="metadata">{unavailable}</span>];
 }
 

@@ -8,7 +8,8 @@
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build",
     "test": "vitest run",
-    "preview": "vite preview --host 127.0.0.1"
+    "preview": "vite preview --host 127.0.0.1",
+    "tauri": "tauri"
   },
   "dependencies": {
     "@ant-design/icons": "^6.0.0",
@@ -17,6 +18,8 @@
     "@refinedev/core": "^5.0.0",
     "@refinedev/react-router": "^2.0.0",
     "@tanstack/react-query": "^5.81.5",
+    "@tauri-apps/api": "2.13.0",
+    "@tauri-apps/plugin-clipboard-manager": "2.5.0",
     "antd": "^6.0.0",
     "dayjs": "^1.11.23",
     "react": "^19.2.0",
@@ -24,6 +27,7 @@
     "react-router": "^7.9.0"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "2.13.0",
     "@testing-library/react": "^16.3.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",

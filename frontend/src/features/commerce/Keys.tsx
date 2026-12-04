@@ -1,4 +1,5 @@
 import { parseOperatorTime } from "../../time";
+import { copyText } from "../../platform/desktop";
 import { identifierField } from "../../components/IdentifierValue";
 import { useState } from "react";
 import { Alert, App, Button, Form, Input, Modal, Select, Space, Switch } from "antd";
@@ -100,7 +101,7 @@ function CopyValue({ value, name }: { value: string; name: string }) {
   const { message } = App.useApp();
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(value);
+      await copyText(value);
       message.success(`${name} copied.`);
     } catch {
       message.error("Clipboard access failed. Select and copy the value manually.");

@@ -21,6 +21,7 @@ import { useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
 import type { Identity } from "../api/contracts";
 import { api, errorText } from "../api/client";
+import { desktop } from "../platform/desktop";
 const operationLabels: Record<string, string> = { usage: "Usage & Executions", audit: "Audit Logs", settings: "Settings" };
 const commerceLabels: Record<string, string> = {
   orders: "Orders & Payments", customers: "Customers", subscriptions: "Subscriptions", keys: "API Keys",
@@ -42,7 +43,10 @@ export function Shell() {
   const operations = operationLabels[section];
   return (
     <Layout className="app-layout">
-      <a className="skip-link" href="#main">
+      <a className="skip-link" href="#main" onClick={desktop ? (event) => {
+        event.preventDefault();
+        document.getElementById("main")?.focus();
+      } : undefined}>
         Skip to main content
       </a>
       <Layout.Sider

@@ -1,4 +1,5 @@
 import type { Session } from "./contracts";
+import { desktop, desktopFetch, DesktopTransportError } from "../platform/desktop";
 const sourceValidationErrors: Record<string, string> = {
   source_restore_unavailable: "The Source can no longer be restored to its existing allocation. Review access and eligibility.",
   source_endpoint_rejected: "Enter a public HTTPS API Base URL or an approved local fixture URL.",
@@ -49,6 +50,7 @@ export function errorText(error: unknown) {
 export class ApiClient {
   private session: Session | null = null;
   private revision = 0;
+  private expired = false;
   private expiryTimer: ReturnType<typeof setTimeout> | undefined;
   private listeners = new Set<() => void>();
   constructor(
@@ -79,26 +81,31 @@ export class ApiClient {
     }
     clearTimeout(this.expiryTimer);
     this.session = session;
+    this.expired = false;
     this.revision++;
     const remaining = Date.parse(session.expiresAt) - Date.now();
     if (!Number.isFinite(remaining) || remaining <= 0) {
-      this.clear();
+      this.clear(true);
       return;
     }
     this.expiryTimer = setTimeout(
-      () => this.clear(),
+      () => this.clear(true),
       Math.min(remaining, 2147483647),
     );
     this.listeners.forEach(fn => fn());
   }
-  clear() {
+  clear(expired = false) {
     clearTimeout(this.expiryTimer);
     this.session = null;
+    this.expired = expired;
     this.revision++;
     this.listeners.forEach((fn) => fn());
   }
   sessionRevision() {
     return this.revision;
+  }
+  sessionExpired() {
+    return this.expired;
   }
   subscribe(fn: () => void) {
     this.listeners.add(fn);
@@ -108,7 +115,7 @@ export class ApiClient {
   }
   hasSession() {
     if (this.session && Date.parse(this.session.expiresAt) <= Date.now())
-      this.clear();
+      this.clear(true);
     return !!this.session;
   }
   async request<T>(
@@ -141,16 +148,16 @@ export class ApiClient {
           ? {}
           : { body: JSON.stringify(options.body) }),
       });
-    } catch {
+    } catch (error) {
       throw new ApiError(
         0,
-        "Cannot reach the Admin API. Check the backend and retry.",
+        error instanceof DesktopTransportError ? error.message : "Cannot reach the Admin API. Check the backend and retry.",
       );
     }
-    if (!options.anonymous && revision !== this.revision)
+    if (revision !== this.revision)
       throw new ApiError(0, "The administrator session changed.");
     if (!response.ok) {
-      if (response.status === 401 && !options.anonymous) this.clear();
+      if (response.status === 401 && !options.anonymous) this.clear(true);
       if (path.startsWith("/admin/sources/") && ["POST", "PATCH"].includes(options.method ?? "")) {
         const body = await response.json().catch(() => null);
         const code = body?.error?.code;
@@ -187,9 +194,9 @@ export class ApiClient {
       );
     }
     const data = await response.json();
-    if (!options.anonymous && revision !== this.revision)
+    if (revision !== this.revision)
       throw new ApiError(0, "The administrator session changed.");
     return data;
   }
 }
-export const api = new ApiClient();
+export const api = desktop ? new ApiClient("", desktopFetch) : new ApiClient();

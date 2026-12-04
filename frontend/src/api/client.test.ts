@@ -39,6 +39,15 @@ describe("central transport", () => {
     expect(fetcher.mock.calls[0][1].headers.Authorization).toBeUndefined();
     client.clear();
   });
+  it("discards a sign-in response when its local session context changed", async () => {
+    let deliver!: (value: Response) => void;
+    const client = new ApiClient("", vi.fn(() => new Promise<Response>(resolve => { deliver = resolve; })));
+    const request = client.request("/admin/auth/login", { anonymous: true, method: "POST" });
+    client.clear();
+    deliver(response());
+    await expect(request).rejects.toThrow("administrator session changed");
+    expect(client.hasSession()).toBe(false);
+  });
   it("clears a revoked session on 401 and notifies listeners", async () => {
     const client = new ApiClient("", vi.fn().mockResolvedValue(response(401)));
     const notify = vi.fn();

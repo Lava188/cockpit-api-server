@@ -53,6 +53,12 @@ npm.cmd run dev
 
 Frontend: **http://127.0.0.1:5173/**. Its proxy remains fixed to loopback port 3000; no CORS or API-path changes.
 
+### Shop TNS Admin Desktop
+
+The Owner accepted Windows x64 connection setup, sign-in, Overview and Settings against local staging. The corrected Windows installer includes responsive wrapping for all four Settings cards. macOS and the approved remote HTTPS deployment remain pending. [Installer, checksum and acceptance record](docs/task-2.7-desktop-application.md)
+
+From `frontend/`, run `npm.cmd run tauri dev` for native development or `npm.cmd run tauri build -- --target x86_64-pc-windows-msvc --bundles nsis -- --locked` for the Windows x64 installer. The development command starts Vite on port 5173. The installed application bundles the dashboard and connects directly to the selected Backend. Keep the local Backend and PostgreSQL running for staging. Select **Remote server** and enter the approved HTTPS origin once a VPS has been deployed separately. [Prerequisites, release outputs and Owner acceptance](docs/task-2.7-desktop-application.md)
+
 Build/test commands (no staging access):
 
 ```powershell
@@ -78,8 +84,8 @@ Root `node_modules/`, `dist/`, `.test-data/`, `release/`, and generated-only `ad
 | --- | --- |
 | 2.5 | Operations & Monitoring, accepted on local staging at migration 035 |
 | 2.6 | Catalog simplification, complimentary subscription grants and dashboard refinement. [Task 2.6 report](docs/task-2.6-system-simplification-ui-ux.md) |
-| 2.7 | Cross-platform desktop application in `frontend/src-tauri/` |
-| 3 | Telegram Shop, payment and fulfillment integration in `telegram-bot/` |
+| 2.7 | Windows Desktop core accepted. [Implementation and acceptance](docs/task-2.7-desktop-application.md) |
+| 3 | Next implementation milestone. Telegram Shop, Payment and Automated Fulfillment in `telegram-bot/` |
 | 4 | VPS deployment |
 | 5 | Automated Source Procurement in `backend/src/procurement/` |
 

@@ -1,3 +1,9 @@
+# Task 2.7 — Shop TNS Admin Desktop
+
+Started from Task 2.6 commit `08ed2de50c4d9b7e9eac33e252eec9c2e875c98b` and schema checkpoint `040_lifecycle_access.sql`. The Tauri 2 shell bundles the existing React dashboard and uses a native transport bound to the saved Backend origin. The dashboard retains its shared API contracts, page state and memory-only Admin session. Task 2.7 requires no Backend change or migration. [Build and verification record](docs/task-2.7-desktop-application.md)
+
+The Owner accepted Windows x64 local connection setup, sign-in, Overview and Settings against staging with Gateway Off. The closeout build corrects label and value wrapping in the shared Settings cards and produces an updated NSIS installer. The macOS build, approved remote HTTPS connection, installed restart/session reset, operation with Vite stopped and full uninstall execution remain pending. Task 3 is the next implementation milestone. [Owner evidence and installer](docs/task-2.7-desktop-application.md)
+
 # Task 2.6 — System simplification, manual grant and dashboard refinement
 
 Started from accepted Task 2.5 commit `fe23e34fccb8256532408861214765afa977bfef`. Migrations 036–038 add complimentary fulfillment authority, operator-local analytics buckets, and optional legacy Category, Product and Tier codes. The customer subscription tab supports an audited grant with automatic or explicit eligible inventory and one-time Restricted API Key delivery. The [Task 2.6 report](docs/task-2.6-system-simplification-ui-ux.md) records verification, rollout and technical limits. The [operator guide](docs/operator-guide.md) covers current Windows startup and daily use.

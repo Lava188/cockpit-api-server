@@ -213,6 +213,7 @@ it("shows Settings loading and retries an Admin API failure", async () => {
       environment: "test", requestBytes: 2048, responseBytes: 65536, concurrentExecutions: 8,
       connectTimeoutMs: 1000, requestTimeoutMs: 3000, sseIdleTimeoutMs: 5000, customerRequestsPerMinute: 60,
       adminLoginLimit: 10, adminIpLoginLimit: 30, modelDiscoveryFreshnessHours: 24,
+      httpGatewayLimits: { pendingResponses: 16, connections: 128 },
     })));
   }));
   mount("/settings");
@@ -221,6 +222,8 @@ it("shows Settings loading and retries an Admin API failure", async () => {
   finish!(new Response("{}", { status: 503 }));
   fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
   expect(await screen.findByText("2,048 bytes per request")).toBeTruthy();
+  expect(screen.getByText("Admitted and pending Responses HTTP requests")).toBeTruthy();
+  expect(screen.getByText("16 per process in an execution mode")).toBeTruthy();
   expect(attempts).toBe(2);
 });
 it("shows category detail and loads related products by category", async () => {

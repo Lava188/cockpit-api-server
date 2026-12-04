@@ -6,8 +6,8 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 5173,
     strictPort: true,
-    // License/document copies do not affect runtime modules; avoid Windows file locks.
-    watch: { ignored: ["**/licenses/**", "**/*.md"] },
+    // Tauri watches its native sources separately. Keep its Windows build files out of Vite's watcher.
+    watch: { ignored: ["**/src-tauri/**", "**/licenses/**", "**/*.md"] },
     proxy: {
       "^/admin/": { target: "http://127.0.0.1:3000", changeOrigin: false },
     },

@@ -1,9 +1,9 @@
-import { Alert, Button, Drawer, Input, Radio, Select, Space, Typography } from "antd";
+import { Alert, Button, Drawer, Input, Radio, Select, Space } from "antd";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router";
 import { ApiError, api } from "../../api/client";
 import type { Category, Plan, PlanVersion, Product, ServiceTier } from "../../api/contracts";
-import { identifierItem } from "../../components/IdentifierValue";
+import { CopyableValue, identifierItem } from "../../components/IdentifierValue";
 import { ErrorState } from "../../components/shared";
 import { useCatalogPage, useCatalogRecord } from "../catalog/queries";
 import { useDebouncedSearch } from "../catalog/shared";
@@ -185,8 +185,8 @@ export function GrantSubscription({ customer, close, refresh }: { customer: Cust
         { ...identifierItem("Allocation ID", issued.allocationId), label: "Allocation ID" },
         { key: "source", label: "Source", children: issued.sourceName },
         { key: "base", label: "Gateway Base URL", children: issued.gatewayBaseUrl
-          ? <Typography.Text copyable>{issued.gatewayBaseUrl}</Typography.Text> : "Unavailable · customer URL is not configured" },
-        ...(issued.apiKey ? [{ key: "key", label: "Restricted API Key", children: <Typography.Text code copyable>{issued.apiKey}</Typography.Text> }] : []),
+          ? <CopyableValue label="Gateway Base URL" value={issued.gatewayBaseUrl} /> : "Unavailable · customer URL is not configured" },
+        ...(issued.apiKey ? [{ key: "key", label: "Restricted API Key", children: <CopyableValue label="Restricted API Key" value={issued.apiKey} /> }] : []),
       ]} />
       <p>In the customer's Responses-compatible AI agent, set the Gateway Base URL and the Restricted API Key. Send the key to the customer through the approved private channel.</p>
       <Space wrap><Link to={subscriptionLink(customer.id, issued.entitlementId)}>Open subscription</Link><Button onClick={close}>Done</Button></Space>
@@ -204,7 +204,7 @@ export function GrantSubscription({ customer, close, refresh }: { customer: Cust
         { key: "reason", label: "Grant reason", children: reason.trim() },
       ]} />
       {uncertain && <Alert showIcon type="warning" title="Grant result could not be confirmed"
-        description={<>Retry this same operation to check whether the grant committed. <Typography.Text copyable>{operation.current?.operationId}</Typography.Text></>} />}
+        description={<>Retry this same operation to check whether the grant committed. {operation.current && <CopyableValue label="operation reference" value={operation.current.operationId} />}</>} />}
       {preflight.data?.blockReason && !uncertain && <Alert showIcon type="warning" title={blockText[preflight.data.blockReason]} />}
       <Space wrap className="catalog-actions">
         <Button disabled={busy || uncertain} onClick={() => { setConfirm(false); setError(undefined); }}>Back</Button>

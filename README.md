@@ -104,8 +104,10 @@ npm.cmd run dev
 
 Open **http://127.0.0.1:5173**. The dashboard proxies Admin requests to **http://127.0.0.1:3000**. Run **npm run build** from **frontend/** to typecheck and package the web dashboard. [Vietnamese operator guide](docs/operator-guide.md) · [Dashboard development](frontend/README.md)
 
+The optional Telegram bot runs in the Backend and is disabled by default. Visitors can open its Vietnamese menu without registering as Customers. Local acceptance uses a private BotFather token, migration 041 and long polling. [Telegram staging setup and acceptance](docs/operator-guide.md#task-31--telegram-bot-trên-staging)
+
 ## Security and project status
 
 Admin sessions stay in memory. Desktop requests use a scoped native transport with TLS validation. Remote connections require HTTPS. The Gateway starts with execution off. Keep Backend environment files and supplier credentials on the server.
 
-The Admin workflows and Windows desktop core have been exercised on local staging. Telegram Shop, automated customer payments and fulfillment, production deployment, and automated procurement are planned.
+The Admin workflows and Windows desktop core have been exercised on local staging. The Owner verified Telegram polling and the Vietnamese menu on staging. The corrected Customer registration behavior awaits an Owner smoke test. Telegram catalog browsing, automated customer payments and fulfillment, production deployment, and automated procurement are planned.

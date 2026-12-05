@@ -14,7 +14,7 @@ const legacy=[
 // an Entitlement discriminator. Keep that assertion in the 1.5.1 snapshot.
 const priorMaintenance=['billing-migration'];
 const remote=['upstream-harness','upstream-direct','upstream-execution','upstream-gateway','upstream-cockpit','upstream-black-box'];
-const transition=['legacy-fulfillment-deactivation','legacy-fulfillment-upgrade','maintenance','subscription-catalog','subscription-migration','subscription-authorization','gateway-transport','protocol-usage','transport-security','source-identity','source-identity-review-safety','commerce','shop-tns-e2e','agent-contract',...remote,'source-operations','upstream-local-real','native-agent-session','operational-gateway'];
+const transition=['legacy-fulfillment-deactivation','legacy-fulfillment-upgrade','maintenance','subscription-catalog','subscription-migration','subscription-authorization','gateway-transport','protocol-usage','transport-security','source-identity','source-identity-review-safety','commerce','shop-tns-e2e','agent-contract',...remote,'source-operations','upstream-local-real','native-agent-session','operational-gateway','source-allocation-read','operations-monitoring','telegram'];
 const paths=names=>names.map(name=>'test/'+name+'.test.cjs');
 const known=paths([...keep,...legacy,...priorMaintenance,...transition]).sort();
 const files=readdirSync('test').filter(name=>name.endsWith('.test.cjs')).map(name=>'test/'+name).sort();

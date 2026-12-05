@@ -1,13 +1,23 @@
 # Task 2.8 — Multi-platform desktop and release preparation
 
-Started from the accepted Task 2.7 Windows checkpoint. The shared Tauri client targets Windows x64, macOS Apple Silicon and Intel, and Ubuntu 24.04 x64. The [Task 2.8 report](docs/task-2.8-multiplatform-release.md) records platform packaging, local verification and Owner acceptance still due. The root README is now the product introduction. The [former README](docs/development-history.md) preserves development context and historical plans.
+Started from the accepted Task 2.7 Windows checkpoint. The shared Tauri client targets Windows x64, macOS Apple Silicon and Intel, and Ubuntu 24.04 x64. The [Task 2.8 report](docs/task-2.8-multiplatform-release.md) records platform packaging, local verification and outstanding platform follow-ups. The root README is now the product introduction. The [former README](docs/development-history.md) preserves development context and historical plans.
 
 ## Current roadmap
 
-1. Finish Task 2.8 desktop release verification and Owner acceptance.
-2. Task 3 covers Telegram Shop, payments and automated fulfillment.
+1. Task 2.8 was Owner-accepted on 2026-12-05 within its documented scope. Desktop release and platform follow-ups remain in the Task 2.8 report.
+2. Task 3.1 implements the Telegram bot foundation and Customer identity. The Owner confirmed real Telegram polling and the Vietnamese menu on staging and applied migration 041. The corrected registration behavior awaits an Owner smoke test. Task 3.2 covers public catalog browsing. Task 3.3 covers checkout, verified payments and automated fulfillment.
 3. Task 4 covers production VPS deployment.
 4. Task 5 covers automated Source procurement.
+
+### Task 3.1 — Telegram bot foundation and Customer identity
+
+Started on `main` at `71959057d6750b218f1266de52caceb0e7ace6c0`. The optional NestJS adapter uses grammY to handle private Telegram commands and inline menus. Visitors can open the Vietnamese menu and use available public information without registration. Navigation only reads existing Telegram links and blocks disabled Customers. Migration `041_telegram_customer_identity.sql` retains existing links. A trusted internal operation can resolve or create and link a Customer atomically and reuse the link on retries. Admin Customer creation and complimentary subscriptions remain supported. [Windows staging commands and Owner smoke test](docs/operator-guide.md#task-31--telegram-bot-trên-staging)
+
+#### Task 3.3 integration requirement
+
+A first-time Buyer can reserve an eligible Source during checkout. Store only the Telegram identity and transaction metadata needed for checkout and reconciliation. After verified payment, resolve or create the Customer, fulfill the purchase and deliver the Restricted TNS API Key and Gateway Base URL. Verified payment must remain durable if Customer resolution or fulfillment fails.
+
+The existing `commerce_orders.customer_id` is a required foreign key to `clients` and scopes checkout idempotency with `operation_key`. The synthetic `commerce_payment_facts` schema also requires the order's Customer ID in its composite foreign key. Task 3.3 needs a checkout and reservation ownership model with idempotency before a Customer exists, a durable verified-payment record tied to that checkout, and a way to associate the verified checkout with the resolved Customer for fulfillment. Preserve the existing reservation, payment replay and reconciliation guarantees when designing that schema adjustment.
 
 # Task 2.7 — Shop TNS Admin Desktop
 

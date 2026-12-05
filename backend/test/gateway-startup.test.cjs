@@ -33,7 +33,7 @@ test('real NestJS startup enforces Gateway ACLs with or without the Admin pool',
   adminUrl.password=randomBytes(24).toString('hex');
   const env={...process.env,ADMIN_DATABASE_URL:'',DATABASE_DIRECT_URL:'',UPSTREAM_BASE_URL:'http://127.0.0.1:1/v1',
     UPSTREAM_API_KEY:'synthetic-startup-upstream',API_KEY_HASH_SECRET:'synthetic-startup-hash-of-sufficient-length',
-    SOURCE_INTERNAL_ENDPOINTS:'[]',SOURCE_PUBLIC_BASE_URLS:'[]',NODE_ENV:'test'};
+    SOURCE_INTERNAL_ENDPOINTS:'[]',SOURCE_PUBLIC_BASE_URLS:'[]',NODE_ENV:'test',TELEGRAM_BOT_ENABLED:'false'};
   const start=(changes={})=>run(process.execPath,['--input-type=module','--eval',startup],{
     env:{...env,...changes},windowsHide:true,timeout:10000
   });
@@ -221,7 +221,7 @@ test('real NestJS startup enforces Gateway ACLs with or without the Admin pool',
         const restricted=new Pool({connectionString:adminUrl.href});
         try {
           const { validateAdminPrivileges }=await import('../dist/admin/privileges.js');
-          await assert.rejects(validateAdminPrivileges(restricted),{message:'Application privilege validation requires migrations 011 through 034'});
+          await assert.rejects(validateAdminPrivileges(restricted),{message:'Application privilege validation requires migrations 011 through 040'});
         } finally { await restricted.end(); }
         await db.pool.query("UPDATE schema_migrations SET version=$1,checksum='fixture-stale' WHERE version='fixture-016-withheld'",[version]);
         await denied(adminEnv);

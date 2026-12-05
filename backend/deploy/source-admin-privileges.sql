@@ -651,4 +651,12 @@ GRANT EXECUTE ON FUNCTION public.admin_operations_executions(text,uuid,timestamp
   public.admin_operations_source_health(uuid[]),public.admin_operations_overview(timestamptz,timestamptz,text[]),
   public.admin_operations_eligible_sources(text[]),public.admin_operations_attention_orders(integer,integer,uuid) TO source_admin;
 
+-- Migration 041 also grants access on upgrades with an existing source_admin.
+DO $$ BEGIN
+  IF to_regclass('public.telegram_customer_identities') IS NOT NULL THEN
+    GRANT SELECT (telegram_user_id,customer_id), INSERT (telegram_user_id,customer_id)
+      ON public.telegram_customer_identities TO source_admin;
+  END IF;
+END $$;
+
 COMMIT;

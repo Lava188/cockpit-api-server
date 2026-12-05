@@ -15,7 +15,7 @@ $check | docker exec -i cockpit-api-server-postgres-1 sh -c 'exec psql -X -v ON_
 if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL SQL readiness check failed' }
 ```
 
-Kết quả của Task 2.6 là `1` và `040_lifecycle_access.sql`. Nếu checkpoint cũ hơn, Owner thực hiện quy trình nâng cấp riêng bên dưới. Các lần khởi động thông thường chỉ đọc checkpoint. [Quy trình nâng cấp Task 2.6](task-2.6-system-simplification-ui-ux.md#owner-rollout-and-acceptance)
+Staging hiện trả về `1` và `041_telegram_customer_identity.sql`. Các lần khởi động thông thường chỉ đọc checkpoint. Với cơ sở dữ liệu cũ hơn, xem quy trình nâng cấp theo checkpoint tương ứng. [Quy trình nâng cấp Task 2.6](task-2.6-system-simplification-ui-ux.md#owner-rollout-and-acceptance)
 
 4. Mở PowerShell mới cho backend. Cài dependency khi checkout lần đầu hoặc lockfile thay đổi. Lệnh staging tự nạp cấu hình, build và khởi động backend với Gateway ở chế độ `off`:
 
@@ -26,6 +26,120 @@ npm.cmd run start:staging
 
 5. Mở PowerShell riêng cho Frontend, vào `D:\cockpit-api-server\frontend`, cài dependency khi cần rồi chạy `npm.cmd run dev`. Mở **http://127.0.0.1:5173/** và đăng nhập.
 6. Kiểm tra `curl.exe -s -o NUL -w '%{http_code}' http://127.0.0.1:3000/health` cho **200**. Chạy cùng lệnh với `/ready` và xác nhận **503** ở chế độ bảo trì. Trong **Settings**, mong đợi **Gateway mode Off**, **Backend Ok**, **Database Ok**, **Readiness Unavailable**. Lỗi kết nối đến `/health` cho thấy cần kiểm tra tiến trình NestJS hoặc port 3000 trước.
+
+## Task 3.1 — Telegram Bot trên staging
+
+Khách truy cập có thể dùng menu tiếng Việt, hướng dẫn và thông tin hỗ trợ trong chat riêng mà không cần đăng ký Customer. Bot đọc liên kết hiện có để chặn tài khoản đã bị vô hiệu hóa. Admin vẫn có thể tạo Customer và cấp gói tặng. Sau này, luồng thanh toán sẽ tìm hoặc tạo Customer sau khi xác minh thanh toán thành công.
+
+Chạy một Backend cho mỗi token. Nếu bot đã có webhook, Backend báo trạng thái và giữ nguyên webhook. Dùng bot thử nghiệm riêng do Owner quản lý. Khi cần tạo bot, gửi `/newbot` và giữ token riêng tư. [@BotFather](https://t.me/BotFather)
+
+### Nâng cấp cơ sở dữ liệu staging còn thiếu migration 041
+
+Owner đã áp dụng 041 trên staging hiện tại. Với bản sửa vòng đời Customer, chuyển thẳng đến phần khởi động và kiểm tra. Quy trình dưới đây dành cho cơ sở dữ liệu staging chưa có 041.
+
+1. Dừng Backend và worker, giữ container và volume PostgreSQL hiện có. Tạo bản sao lưu ngoài repository, kiểm tra danh sách mục trong bản dump và xác minh khôi phục bằng cơ sở dữ liệu dùng một lần theo quy trình hiện có. Dùng tên `shop_tns_staging-before-041-$(Get-Date -Format yyyyMMdd-HHmmss).dump`. [Quy trình sao lưu và kiểm tra](task-2.3-source-inventory-model-discovery.md#owner-acceptance)
+2. Trong PowerShell dành riêng cho migration, nạp quyền migration từ thư mục gốc. Xóa giá trị migration URL được thừa kế trước khi nạp để phát hiện cấu hình thiếu.
+
+```powershell
+Set-Location D:\cockpit-api-server
+$loader = Join-Path $env:LOCALAPPDATA 'ShopTNS-Staging\load-env.ps1'
+Remove-Item Env:DATABASE_DIRECT_URL -ErrorAction SilentlyContinue
+. $loader -Migration | Out-Null
+if (-not $env:DATABASE_DIRECT_URL) { throw 'Local staging migration authority is unavailable' }
+$env:TELEGRAM_BOT_ENABLED = 'false'
+$env:GATEWAY_EXECUTION_MODE = 'off'
+Set-Location backend
+npm.cmd ci --ignore-scripts
+if ($LASTEXITCODE -ne 0) { throw 'Dependency install failed' }
+```
+
+3. Kiểm tra ba URL trong phiên PowerShell và xác nhận database, role và port bằng truy vấn SQL chỉ đọc. Dừng khi có lỗi. File `.env.admin` lịch sử có thể trỏ tới Neon. Cả bước kiểm tra và lệnh migration bên dưới chạy trực tiếp bằng cấu hình staging đã nạp, không nạp file đó.
+
+```powershell
+@'
+import { Client } from 'pg'
+
+const roles = { DATABASE_URL: 'gateway_runtime', ADMIN_DATABASE_URL: 'source_admin', DATABASE_DIRECT_URL: 'shop_tns_owner' }
+for (const [name, role] of Object.entries(roles)) {
+  try {
+    const url = new URL(process.env[name])
+    if (!['postgres:', 'postgresql:'].includes(url.protocol) || url.hostname !== '127.0.0.1' ||
+        (url.port || '5432') !== '5432' || url.pathname !== '/shop_tns_staging' ||
+        decodeURIComponent(url.username) !== role || url.search || url.hash) throw new Error()
+    const client = new Client({ connectionString: url.href, connectionTimeoutMillis: 5000, statement_timeout: 5000 })
+    try {
+      await client.connect()
+      const { rows: [target] } = await client.query(
+        'SELECT current_database() AS db, current_user AS role, inet_server_port() AS port')
+      if (target.db !== 'shop_tns_staging' || target.role !== role || target.port !== 5432) throw new Error()
+    } finally {
+      await client.end()
+    }
+  } catch {
+    console.error(`Unexpected local staging connection for ${name}`)
+    process.exitCode = 1
+    break
+  }
+}
+'@ | node --input-type=module -
+if ($LASTEXITCODE -ne 0) { throw 'Check the private staging database configuration' }
+npm.cmd run build
+if ($LASTEXITCODE -ne 0) { throw 'Backend build failed' }
+node dist/cli.js migrate
+if ($LASTEXITCODE -ne 0) { throw 'Migration failed' }
+$check = "SELECT version FROM public.schema_migrations WHERE version='041_telegram_customer_identity.sql';"
+$version = $check | docker exec -i cockpit-api-server-postgres-1 sh -c 'exec psql -X -v ON_ERROR_STOP=1 -At -U ${POSTGRES_USER:?} -d shop_tns_staging'
+if ($LASTEXITCODE -ne 0 -or $version -ne '041_telegram_customer_identity.sql') { throw 'Staging migration 041 was not confirmed' }
+```
+
+4. Đóng PowerShell dùng cho migration. Mở PowerShell mới và nạp lại cấu hình runtime giới hạn theo phần bên dưới.
+
+### Khởi động lại và kiểm tra
+
+1. Dừng Backend cũ bằng Ctrl+C và giữ PostgreSQL đang chạy. Trong PowerShell dùng cho runtime, nạp cấu hình thường từ thư mục gốc. Cài lại dependency bằng `npm.cmd ci --ignore-scripts` trong `backend` nếu chưa cài hoặc lockfile đã thay đổi.
+
+```powershell
+Set-Location D:\cockpit-api-server
+$loader = Join-Path $env:LOCALAPPDATA 'ShopTNS-Staging\load-env.ps1'
+Remove-Item Env:DATABASE_DIRECT_URL -ErrorAction SilentlyContinue
+. $loader | Out-Null
+if ($env:DATABASE_DIRECT_URL) { throw 'Use the restricted staging runtime environment' }
+$env:HOST = '127.0.0.1'
+$env:PORT = '3000'
+$env:GATEWAY_EXECUTION_MODE = 'off'
+Set-Location backend
+```
+
+2. Nhập token qua dấu nhắc ẩn. Có thể đặt `TELEGRAM_BOT_SUPPORT_CONTACT` bằng thông tin liên hệ đã được duyệt. Giữ token trong phiên PowerShell và tiến trình Backend.
+
+```powershell
+$env:TELEGRAM_BOT_TOKEN = [System.Net.NetworkCredential]::new('', (Read-Host 'BotFather token' -AsSecureString)).Password
+```
+
+Nếu terminal không dán được vào dấu nhắc ẩn, hủy dấu nhắc bằng Ctrl+C. Tắt lịch sử và đồng bộ clipboard của Windows trước khi sao chép token từ BotFather. Đọc token trực tiếp từ clipboard vào biến môi trường rồi xóa nội dung clipboard. Không dán token vào dòng lệnh.
+
+```powershell
+try { $env:TELEGRAM_BOT_TOKEN = (Get-Clipboard -Raw).Trim() }
+finally { Set-Clipboard -Value '' }
+```
+
+3. Bật bot và build lại Backend.
+
+```powershell
+$env:TELEGRAM_BOT_ENABLED = 'true'
+npm.cmd run start:dev
+```
+
+4. Khi thấy `Telegram long polling started.`, ghi lại hai số đếm bằng lệnh dưới đây trong PowerShell riêng.
+
+```powershell
+$check = 'SELECT (SELECT count(*) FROM public.clients), (SELECT count(*) FROM public.telegram_customer_identities);'
+$check | docker exec -i cockpit-api-server-postgres-1 sh -c 'exec psql -X -v ON_ERROR_STOP=1 -At -U ${POSTGRES_USER:?} -d shop_tns_staging'
+if ($LASTEXITCODE -ne 0) { throw 'Staging count check failed' }
+```
+
+5. Từ tài khoản Telegram thử nghiệm chưa từng dùng bot, gửi `/start` trong chat riêng. Tin chào và năm nút phải hiện bằng tiếng Việt, không có dòng mã nhận diện. Gửi lại `/start`, thử `/menu`, `/help`, các nút và **Về menu chính**. Danh mục, gói và đơn hàng vẫn hiện thông báo chưa có trên bot. Chạy lại lệnh đếm khi không có thao tác tạo Customer song song. Hai số đếm phải giữ nguyên.
+6. Nếu có sẵn một tài khoản thử nghiệm đã liên kết và bị vô hiệu hóa, xác nhận `/start` và nút từ menu cũ đều báo tài khoản đã bị vô hiệu hóa. Xác nhận **Settings** hiển thị **Gateway mode Off**. Khi hoàn tất, dừng Backend rồi chạy `Remove-Item Env:TELEGRAM_BOT_TOKEN` và đặt `$env:TELEGRAM_BOT_ENABLED = 'false'` trong PowerShell đã nhập token.
 
 ## Ứng dụng Shop TNS Admin Desktop
 

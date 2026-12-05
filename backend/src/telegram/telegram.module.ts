@@ -1,0 +1,137 @@
+import { Injectable, Logger, Module, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Bot, BotError, GrammyError, HttpError } from 'grammy';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Client } from 'pg';
+import { AdminModule } from '../admin/admin.module.js';
+import { ClientsModule } from '../clients/clients.module.js';
+import { databaseOptions } from '../database/connection.js';
+import { TelegramCustomers } from './telegram-customers.js';
+import { registerTelegramMenu } from './telegram-menu.js';
+
+function telegramError(error: unknown) {
+  return error instanceof BotError ? error.error : error;
+}
+
+@Injectable()
+export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy {
+  private readonly logger = new Logger(TelegramPolling.name);
+  private readonly abort = new AbortController();
+  private worker?: Promise<void>;
+
+  constructor(private readonly config: ConfigService, private readonly customers: TelegramCustomers) {}
+
+  onApplicationBootstrap() {
+    if (!this.config.get<boolean>('TELEGRAM_BOT_ENABLED') || this.worker) return;
+    this.worker = this.poll().catch(error => {
+      if (this.abort.signal.aborted) return;
+      const cause = telegramError(error);
+      if (cause instanceof GrammyError && cause.error_code === 409) {
+        this.logger.error('Telegram polling stopped due to a competing poller or webhook. Check bot configuration and restart the Backend.');
+      } else if (cause instanceof GrammyError && [401, 404].includes(cause.error_code)) {
+        this.logger.error('Telegram polling stopped after Telegram rejected the bot credentials. Check the private token and restart the Backend.');
+      } else {
+        this.logger.error('Telegram polling stopped. Check Telegram connectivity and migration 041 permissions, then restart the Backend.');
+      }
+    });
+  }
+
+  async onModuleDestroy() {
+    this.abort.abort();
+    await this.worker;
+  }
+
+  private async retry<T>(operation: () => Promise<T>): Promise<T> {
+    const signal = this.abort.signal;
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      try {
+        return await operation();
+      } catch (error) {
+        signal.throwIfAborted();
+        const cause = telegramError(error);
+        const retryable = cause instanceof HttpError ||
+          cause instanceof GrammyError && (cause.error_code === 429 || cause.error_code >= 500);
+        const wait = Math.max(1000 * 2 ** attempt,
+          cause instanceof GrammyError ? (cause.parameters.retry_after ?? 0) * 1000 : 0);
+        if (!retryable || attempt >= 4 || wait > 30000) throw error;
+        this.logger.warn(`Telegram API temporarily unavailable. Retrying in ${wait} ms.`);
+        await delay(wait, undefined, { signal });
+      }
+    }
+  }
+
+  private async poll() {
+    const signal = this.abort.signal;
+    const bot = new Bot(this.config.getOrThrow<string>('TELEGRAM_BOT_TOKEN'), {
+      client: { sensitiveLogs: false, timeoutSeconds: 35 },
+    });
+    // grammY types the legacy polyfill, while its Node transport also accepts the native signal.
+    const apiSignal = signal as unknown as NonNullable<Parameters<typeof bot.api.getMe>[0]>;
+    bot.botInfo = await this.retry(() => bot.api.getMe(apiSignal));
+    signal.throwIfAborted();
+
+    // Keep the session lock off the shared pool so Admin can shut down independently.
+    const lock = new Client({
+      ...databaseOptions(this.config.getOrThrow<string>('ADMIN_DATABASE_URL'), 'ADMIN_DATABASE_URL'),
+      statement_timeout: 10000,
+    });
+    lock.on('error', () => {
+      if (signal.aborted) return;
+      this.logger.error('Telegram polling lost its database lock connection. Restart the Backend to resume.');
+      this.abort.abort();
+    });
+    try {
+      await lock.connect();
+      signal.throwIfAborted();
+      const { rows } = await lock.query<{ acquired: boolean }>(
+        'SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS acquired',
+        [`shop-tns:telegram-poll:${bot.botInfo.id}`]);
+      if (!rows[0].acquired) {
+        this.logger.warn('Telegram polling skipped because another Backend holds the bot lock.');
+        return;
+      }
+      await lock.query('SELECT telegram_user_id,customer_id FROM public.telegram_customer_identities LIMIT 0');
+      const webhook = await this.retry(() => bot.api.getWebhookInfo(apiSignal));
+      if (webhook.url) {
+        this.logger.warn('Telegram polling skipped because a webhook is configured. Review the existing webhook and restart the Backend after resolving it.');
+        return;
+      }
+      registerTelegramMenu(bot, userId => this.customers.lookup(userId),
+        this.config.get<string>('TELEGRAM_BOT_SUPPORT_CONTACT') ?? '', apiSignal);
+      console.info('Telegram long polling started.');
+      let offset: number | undefined;
+      while (!signal.aborted) {
+        const updates = await this.retry(() => bot.api.getUpdates({
+          offset, timeout: 25, allowed_updates: ['message', 'callback_query'],
+        }, apiSignal));
+        if (!updates.length) offset = undefined;
+        for (const update of updates) {
+          await this.retry(async () => {
+            try {
+              await bot.handleUpdate(update);
+            } catch (error) {
+              const cause = telegramError(error);
+              // An unavailable chat cannot receive a response, even if the update is replayed.
+              if (cause instanceof GrammyError && cause.method === 'sendMessage' &&
+                  [400, 403].includes(cause.error_code)) {
+                this.logger.warn('Telegram could not deliver a reply to this chat.');
+                return;
+              }
+              throw error;
+            }
+          });
+          offset = update.update_id + 1;
+        }
+      }
+    } finally {
+      await lock.end();
+    }
+  }
+}
+
+@Module({
+  imports: [AdminModule, ClientsModule],
+  providers: [TelegramCustomers, TelegramPolling],
+})
+export class TelegramModule {}

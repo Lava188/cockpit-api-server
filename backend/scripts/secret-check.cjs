@@ -18,7 +18,7 @@ async function checkFiles(base,files){
   const secrets=[],shortSecrets=[];
   for(const name of ['.env','.env.admin']){
     let env;try{env=dotenv.parse(await fs.readFile(join(root,name),'utf8'));}catch(e){if(e.code==='ENOENT')continue;throw e;}
-    for(const [key,value] of Object.entries(env))if(/SECRET|PASSWORD|API_KEY|DATABASE.*URL/.test(key)&&value.length>=8){
+    for(const [key,value] of Object.entries(env))if(/SECRET|PASSWORD|API_KEY|DATABASE.*URL|^TELEGRAM_BOT_TOKEN$/.test(key)&&value.length>=8){
       if(value.length>=12)secrets.push(value);else shortSecrets.push({key,value});
       try{const u=new URL(value);if(u.password)secrets.push(decodeURIComponent(u.password));}catch{}
     }
@@ -35,6 +35,7 @@ async function checkFiles(base,files){
     }
     if(/-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/.test(text))findings.push({file:name,kind:'private key'});
     if(/\bgw_[A-Za-z0-9_-]{43}\b/.test(text))findings.push({file:name,kind:'raw gateway key'});
+    if(/\b\d{5,20}:[A-Za-z0-9_-]{30,}\b/.test(text))findings.push({file:name,kind:'Telegram bot token shape'});
     if(/AGE-SECRET-KEY-1[0-9A-Z]{20,}/.test(text)||/eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/.test(text))findings.push({file:name,kind:'private age identity or JWT-shaped token'});
   }
   if(findings.length){console.error(JSON.stringify({status:'FAIL',findings}));throw new Error('Secret scan failed');}

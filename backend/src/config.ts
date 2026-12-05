@@ -26,6 +26,21 @@ export function validateConfig(env: Record<string, unknown>) {
   databaseOptions(env.DATABASE_URL as string);
   if (env.DATABASE_DIRECT_URL) databaseOptions(env.DATABASE_DIRECT_URL as string, 'DATABASE_DIRECT_URL');
   if (env.ADMIN_DATABASE_URL) databaseOptions(env.ADMIN_DATABASE_URL as string, 'ADMIN_DATABASE_URL');
+  const telegramEnabled = env.TELEGRAM_BOT_ENABLED ?? 'false';
+  if (telegramEnabled !== 'true' && telegramEnabled !== 'false') throw new Error('Invalid TELEGRAM_BOT_ENABLED');
+  value.TELEGRAM_BOT_ENABLED = telegramEnabled === 'true';
+  if (value.TELEGRAM_BOT_ENABLED) {
+    const token = env.TELEGRAM_BOT_TOKEN;
+    if (typeof token !== 'string' || !/^\d+:[A-Za-z0-9_-]{30,}$/.test(token)) {
+      throw new Error('Configure a valid TELEGRAM_BOT_TOKEN');
+    }
+    if (!env.ADMIN_DATABASE_URL) throw new Error('Telegram requires ADMIN_DATABASE_URL');
+    const support = env.TELEGRAM_BOT_SUPPORT_CONTACT ?? '';
+    if (typeof support !== 'string' || support.length > 200 || /[\x00-\x1f\x7f]/.test(support)) {
+      throw new Error('Invalid TELEGRAM_BOT_SUPPORT_CONTACT');
+    }
+    value.TELEGRAM_BOT_SUPPORT_CONTACT = support.trim();
+  }
   if (env.ADMIN_TRUST_PROXY !== undefined) {
     if (typeof env.ADMIN_TRUST_PROXY !== 'string' || !env.ADMIN_TRUST_PROXY.split(',').every(entry=>{
       const [address,prefix,...extra]=entry.trim().split('/');

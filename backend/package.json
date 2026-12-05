@@ -7,6 +7,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/main.js",
     "start:dev": "npm run build && npm start",
+    "start:staging": "powershell.exe -NoProfile -Command \"$ErrorActionPreference = 'Stop'; $backendDirectory = (Get-Location).Path; Set-Location -LiteralPath ..; . (Join-Path $env:LOCALAPPDATA 'ShopTNS-Staging/load-env.ps1'); Set-Location -LiteralPath $backendDirectory; $env:HOST = '127.0.0.1'; $env:PORT = '3000'; $env:GATEWAY_EXECUTION_MODE = 'off'; npm.cmd run start:dev; exit $LASTEXITCODE\"",
     "mock:staging": "node deploy/mock-upstream.cjs",
     "test": "npm run build && node scripts/test-maintenance.cjs",
     "test:integration": "npm run build && node scripts/test-maintenance.cjs --integration",

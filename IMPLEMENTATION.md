@@ -1,3 +1,14 @@
+# Task 2.8 — Multi-platform desktop and release preparation
+
+Started from the accepted Task 2.7 Windows checkpoint. The shared Tauri client targets Windows x64, macOS Apple Silicon and Intel, and Ubuntu 24.04 x64. The [Task 2.8 report](docs/task-2.8-multiplatform-release.md) records platform packaging, local verification and Owner acceptance still due. The root README is now the product introduction. The [former README](docs/development-history.md) preserves development context and historical plans.
+
+## Current roadmap
+
+1. Finish Task 2.8 desktop release verification and Owner acceptance.
+2. Task 3 covers Telegram Shop, payments and automated fulfillment.
+3. Task 4 covers production VPS deployment.
+4. Task 5 covers automated Source procurement.
+
 # Task 2.7 — Shop TNS Admin Desktop
 
 Started from Task 2.6 commit `08ed2de50c4d9b7e9eac33e252eec9c2e875c98b` and schema checkpoint `040_lifecycle_access.sql`. The Tauri 2 shell bundles the existing React dashboard and uses a native transport bound to the saved Backend origin. The dashboard retains its shared API contracts, page state and memory-only Admin session. Task 2.7 requires no Backend change or migration. [Build and verification record](docs/task-2.7-desktop-application.md)
@@ -28,7 +39,7 @@ The Owner accepted the local staging workflow and approved the final Source Allo
 
 The Owner reported an authorized HTTPS Internal Grant, Restricted Key generation 1, real JSON Responses, Native Codex CLI connectivity, and three SSE executions. Four requests finalized with 20,720 tokens, matching Subscription, Allocation and Source attribution, and zero Credit charges. The Owner confirmed the key was active before revoking both the Subscription and key. Discovery subsequently returned 401. Maintenance checks returned 200 on `/health` and 503 on `/ready`, and Admin logout succeeded.
 
-Tool output and tool-output continuation were verified in the controlled automated harness. The Owner's live evidence covers Native Codex connectivity and completed executions. Both builds and focused checks passed at their recorded checkpoints. Historical Admin and privilege fixtures and the older migration-027 snapshot retain their baseline failures. See the [Task 2.4 report](docs/task-2.4-customers-commerce-management.md) and [remaining roadmap](README.md#roadmap-after-task-24).
+Tool output and tool-output continuation were verified in the controlled automated harness. The Owner's live evidence covers Native Codex connectivity and completed executions. Both builds and focused checks passed at their recorded checkpoints. Historical Admin and privilege fixtures and the older migration-027 snapshot retain their baseline failures. See the [Task 2.4 report](docs/task-2.4-customers-commerce-management.md) and [current roadmap](#current-roadmap).
 
 # Task 2.2R ? Source-driven Catalog
 

@@ -6,13 +6,13 @@ React / TypeScript / Vite dashboard with Refine v5, Ant Design and React Router.
 
 See the [Vietnamese operator guide](../docs/operator-guide.md) for SQL readiness, routine Catalog, Source, Commerce and monitoring workflows.
 
-Use the existing PostgreSQL container and start NestJS from `backend/` after loading `%LOCALAPPDATA%\ShopTNS-Staging\load-env.ps1` from the repository root. See the root README for exact commands. Do not recreate the healthy container. Keep `GATEWAY_EXECUTION_MODE=off`. Do not copy that loader or its secrets into this directory. Backend should listen at `http://127.0.0.1:3000` (the backend's default port). If its local port differs, change only the fixed loopback proxy target in `vite.config.ts`.
+Use the existing PostgreSQL container and start NestJS from `backend/` with the [root startup commands](../README.md#development-setup). The Windows staging command loads the Owner-managed environment from the repository root and starts the Backend at `http://127.0.0.1:3000` with Gateway execution off. Use a separate terminal for frontend development.
 
 In a separate PowerShell terminal:
 
 ```powershell
 Set-Location D:\cockpit-api-server\frontend
-npm.cmd ci
+npm.cmd ci --ignore-scripts
 npm.cmd run dev
 ```
 
@@ -45,7 +45,7 @@ npm.cmd run tauri dev
 npm.cmd run tauri build -- --target x86_64-pc-windows-msvc --bundles nsis -- --locked
 ```
 
-Run from `frontend/`. Native development starts Vite for the UI. The Windows release bundles `dist/` and runs with its own window. macOS uses the same assets and connection UI with a native `.app` and `.dmg`. [Toolchains, connection profiles and acceptance](../docs/task-2.7-desktop-application.md)
+Run from `frontend/`. Native development starts Vite. Installed applications bundle `dist/` and share the same connection UI on Windows, macOS and Ubuntu. See the [Task 2.8 build and release guide](../docs/task-2.8-multiplatform-release.md#native-build-and-installation) for architecture-specific commands and acceptance status.
 
 The Owner signed in to the installed Windows app against staging and verified Overview, Settings and the local server profile. The updated Windows installer includes the shared Settings fix. Cards give values a dedicated column and stack labels above values when the card narrows. Installed operation with Vite stopped and session reset after restart remain separate acceptance checks. [Windows closeout](../docs/task-2.7-desktop-application.md)
 

@@ -1,0 +1,198 @@
+name: Desktop packaging
+
+on:
+  workflow_dispatch:
+    inputs:
+      prepare_draft:
+        description: Use a verified build to draft a release for an existing desktop-vX.Y.Z tag
+        type: boolean
+        default: false
+      verified_run_id:
+        description: Successful build-only run ID from the default branch (draft only)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Package ${{ matrix.platform }}
+    if: '!inputs.prepare_draft'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            bundles: nsis
+          - platform: macos-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            bundles: app,dmg
+          - platform: macos-x64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            bundles: app,dmg
+          - platform: ubuntu-amd64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            bundles: deb,appimage
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      RUST_TARGET: ${{ matrix.target }}
+      TAURI_BUNDLES: ${{ matrix.bundles }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Check source versions and ref
+        run: python scripts/desktop-release.py version
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install Ubuntu packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ca-certificates curl file wget libwebkit2gtk-4.1-dev libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Select Rust build toolchain
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target "$RUST_TARGET"
+          rustup override set 1.100.1
+          rustc -vV
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: cargo-1.100.1-${{ matrix.target }}-${{ hashFiles('frontend/src-tauri/Cargo.lock') }}
+      - run: npm ci --ignore-scripts
+      - name: Build and bundle with Cargo.lock
+        shell: bash
+        run: npm run tauri build -- --target "$RUST_TARGET" --bundles "$TAURI_BUNDLES" -- --locked
+      - name: Verify and name packages
+        run: python scripts/desktop-release.py package ${{ matrix.platform }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-package-${{ matrix.platform }}
+          path: frontend/src-tauri/target/desktop-release/${{ matrix.platform }}/release/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: runner.os == 'macOS'
+        with:
+          name: macos-app-${{ matrix.platform }}
+          path: frontend/src-tauri/target/desktop-release/${{ matrix.platform }}/review/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  verify:
+    name: Verify complete release asset set
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: desktop-package-*
+          path: desktop-packages
+      - name: Check package names and SHA-256 digests
+        run: python frontend/scripts/desktop-release.py assemble desktop-packages verified-desktop-release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: verified-desktop-release
+          path: verified-desktop-release/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  draft:
+    name: Prepare unpublished draft
+    if: inputs.prepare_draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_REPO: ${{ github.repository }}
+      DESKTOP_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Check tag and source run
+        id: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREPARE_DRAFT: 'true'
+          RUN_ID: ${{ inputs.verified_run_id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          python frontend/scripts/desktop-release.py version
+          if [[ ! "$RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Supply the numeric ID of a successful build-only run."
+            exit 1
+          fi
+          revision=$(git rev-parse HEAD)
+          workflow_id=$(gh api "repos/$GH_REPO/actions/workflows/desktop-release.yml" --jq .id)
+          if ! gh api "repos/$GH_REPO/actions/runs/$RUN_ID" | jq -e \
+            --arg repository "$GH_REPO" --arg revision "$revision" \
+            --arg branch "$DEFAULT_BRANCH" --argjson workflow_id "$workflow_id" \
+            '.workflow_id == $workflow_id and .event == "workflow_dispatch"
+              and .conclusion == "success" and .head_repository.full_name == $repository
+              and .head_branch == $branch and .head_sha == $revision' >/dev/null; then
+            echo "The build must be a successful run of this workflow on the default branch at the tagged commit."
+            exit 1
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: verified-desktop-release
+          path: verified-desktop-release
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.verified_run_id }}
+      - name: Verify downloads and create draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_REVISION: ${{ steps.source.outputs.revision }}
+        run: |
+          python frontend/scripts/desktop-release.py verify verified-desktop-release
+          current_revision=$(gh api "repos/$GH_REPO/commits/tags/$DESKTOP_TAG" --jq .sha)
+          if [[ "$current_revision" != "$EXPECTED_REVISION" ]]; then
+            echo "The desktop tag no longer points to the verified revision."
+            exit 1
+          fi
+          cd verified-desktop-release
+          gh release create "$DESKTOP_TAG" --verify-tag --draft \
+            --title "Shop TNS Admin ${DESKTOP_TAG#desktop-v}" \
+            --notes "Review these packages on each target OS before publishing. Windows is unsigned. The macOS apps are ad-hoc signed and are pending Developer ID signing and notarization. Verify the installer hashes with SHA256SUMS.txt." \
+            -- ./Shop-TNS-Admin_* ./SHA256SUMS.txt

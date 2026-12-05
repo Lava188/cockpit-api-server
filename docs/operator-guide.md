@@ -17,18 +17,11 @@ if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL SQL readiness check failed' }
 
 Kết quả của Task 2.6 là `1` và `040_lifecycle_access.sql`. Nếu checkpoint cũ hơn, Owner thực hiện quy trình nâng cấp riêng bên dưới. Các lần khởi động thông thường chỉ đọc checkpoint. [Quy trình nâng cấp Task 2.6](task-2.6-system-simplification-ui-ux.md#owner-rollout-and-acceptance)
 
-4. Mở PowerShell mới cho Backend. Nạp loader riêng tại thư mục gốc. Cài dependency theo README khi checkout lần đầu hoặc lockfile thay đổi.
+4. Mở PowerShell mới cho backend. Cài dependency khi checkout lần đầu hoặc lockfile thay đổi. Lệnh staging tự nạp cấu hình, build và khởi động backend với Gateway ở chế độ `off`:
 
 ```powershell
-Set-Location D:\cockpit-api-server
-. "$env:LOCALAPPDATA\ShopTNS-Staging\load-env.ps1"
 Set-Location D:\cockpit-api-server\backend
-$env:HOST = '127.0.0.1'
-$env:PORT = '3000'
-$env:GATEWAY_EXECUTION_MODE = 'off'
-npm.cmd run build
-if ($LASTEXITCODE -ne 0) { throw 'Backend build failed' }
-npm.cmd start
+npm.cmd run start:staging
 ```
 
 5. Mở PowerShell riêng cho Frontend, vào `D:\cockpit-api-server\frontend`, cài dependency khi cần rồi chạy `npm.cmd run dev`. Mở **http://127.0.0.1:5173/** và đăng nhập.

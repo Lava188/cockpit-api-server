@@ -35,7 +35,7 @@ Chạy một Backend cho mỗi token. Nếu bot đã có webhook, Backend báo t
 
 ### Nâng cấp cơ sở dữ liệu staging còn thiếu migration 041
 
-Owner đã áp dụng 041 trên staging hiện tại. Với bản sửa vòng đời Customer, chuyển thẳng đến phần khởi động và kiểm tra. Quy trình dưới đây dành cho cơ sở dữ liệu staging chưa có 041.
+Owner đã áp dụng 041 trên staging hiện tại. Task 3.2 dùng cùng checkpoint và không cần chạy migration. Quy trình dưới đây dành cho cơ sở dữ liệu staging chưa có 041.
 
 1. Dừng Backend và worker, giữ container và volume PostgreSQL hiện có. Tạo bản sao lưu ngoài repository, kiểm tra danh sách mục trong bản dump và xác minh khôi phục bằng cơ sở dữ liệu dùng một lần theo quy trình hiện có. Dùng tên `shop_tns_staging-before-041-$(Get-Date -Format yyyyMMdd-HHmmss).dump`. [Quy trình sao lưu và kiểm tra](task-2.3-source-inventory-model-discovery.md#owner-acceptance)
 2. Trong PowerShell dành riêng cho migration, nạp quyền migration từ thư mục gốc. Xóa giá trị migration URL được thừa kế trước khi nạp để phát hiện cấu hình thiếu.
@@ -130,16 +130,13 @@ $env:TELEGRAM_BOT_ENABLED = 'true'
 npm.cmd run start:dev
 ```
 
-4. Khi thấy `Telegram long polling started.`, ghi lại hai số đếm bằng lệnh dưới đây trong PowerShell riêng.
+## Task 3.2 — Kiểm tra danh mục Telegram
 
-```powershell
-$check = 'SELECT (SELECT count(*) FROM public.clients), (SELECT count(*) FROM public.telegram_customer_identities);'
-$check | docker exec -i cockpit-api-server-postgres-1 sh -c 'exec psql -X -v ON_ERROR_STOP=1 -At -U ${POSTGRES_USER:?} -d shop_tns_staging'
-if ($LASTEXITCODE -ne 0) { throw 'Staging count check failed' }
-```
+1. Khởi động lại Backend với cấu hình Telegram staging hiện có theo phần trên. Giữ Gateway ở chế độ **Off**. Chờ dòng `Telegram long polling started.`.
+2. Trong chat riêng với bot, gửi `/start`, chọn **🛒 Mua gói AI Agent** và mở một gói thật qua danh mục, sản phẩm và cấp dịch vụ. So sánh giá XTR, thời hạn với phiên bản **Published**, rồi đối chiếu tình trạng với Plan inventory cho các endpoint HTTPS thương mại đã duyệt. Gói đã công bố vẫn được hiển thị khi hết Source đủ điều kiện. Nút **Mua gói này** ở gói còn hàng chỉ báo thanh toán chưa có trên bot.
+3. Đổi tên hiển thị của một mục thử nghiệm trong Admin. Mở lại danh mục và kiểm tra tên mới xuất hiện mà không cần khởi động lại Backend. Khôi phục tên sau khi kiểm tra nếu cần.
 
-5. Từ tài khoản Telegram thử nghiệm chưa từng dùng bot, gửi `/start` trong chat riêng. Tin chào và năm nút phải hiện bằng tiếng Việt, không có dòng mã nhận diện. Gửi lại `/start`, thử `/menu`, `/help`, các nút và **Về menu chính**. Danh mục, gói và đơn hàng vẫn hiện thông báo chưa có trên bot. Chạy lại lệnh đếm khi không có thao tác tạo Customer song song. Hai số đếm phải giữ nguyên.
-6. Nếu có sẵn một tài khoản thử nghiệm đã liên kết và bị vô hiệu hóa, xác nhận `/start` và nút từ menu cũ đều báo tài khoản đã bị vô hiệu hóa. Xác nhận **Settings** hiển thị **Gateway mode Off**. Khi hoàn tất, dừng Backend rồi chạy `Remove-Item Env:TELEGRAM_BOT_TOKEN` và đặt `$env:TELEGRAM_BOT_ENABLED = 'false'` trong PowerShell đã nhập token.
+Danh mục đọc tình trạng nguồn tại thời điểm mở trang hoặc chọn gói. Thông báo lỗi tạm thời khác với **Hết hàng**. Bot không gọi upstream khi duyệt hoặc lưu hồ sơ khách truy cập. [Chi tiết Task 3.2](task-3.2-telegram-catalog.md)
 
 ## Ứng dụng Shop TNS Admin Desktop
 

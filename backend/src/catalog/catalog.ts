@@ -8,6 +8,7 @@ import { UpstreamPolicy } from '../sources/upstream-policy.js';
 import { lockCoverage } from './coverage.js';
 import { exactInteger } from './credit.js';
 import { modelIdentifier } from './selection.js';
+import { currentSubscriptionVersion } from './publication.js';
 
 type Queryable=Pick<Pool,'query'>;
 
@@ -110,9 +111,7 @@ LEFT JOIN public.model_tariffs t ON t.id=r.tariff_id WHERE r.plan_version_id=pv.
 
 const planSummary=(includePublication=false)=>`SELECT p.*,${includePublication
   ? 'pv.id AS published_version_id,pv.version AS published_version,pv.currency AS published_currency,' : ''}
-  CASE WHEN p.commercial_kind='SUBSCRIPTION' AND p.status='ACTIVE'
-  AND product.status='ACTIVE' AND category.status='ACTIVE' AND tier.status='ACTIVE'
-  AND public.subscription_models_available(pv.id,p.product_id) THEN pv.id END AS current_version_id
+  CASE WHEN ${currentSubscriptionVersion} THEN pv.id END AS current_version_id
   FROM public.plans p JOIN public.products product ON product.id=p.product_id
   LEFT JOIN public.categories category ON category.id=product.category_id
   LEFT JOIN public.service_tiers tier ON tier.id=p.service_tier_id

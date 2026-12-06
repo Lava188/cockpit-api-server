@@ -4,8 +4,10 @@ import { Bot, BotError, GrammyError, HttpError } from 'grammy';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from 'pg';
 import { AdminModule } from '../admin/admin.module.js';
+import { ShopCatalog } from '../catalog/shop-catalog.js';
 import { ClientsModule } from '../clients/clients.module.js';
 import { databaseOptions } from '../database/connection.js';
+import { SourceConnectionModule } from '../sources/source-connection.module.js';
 import { TelegramCustomers } from './telegram-customers.js';
 import { registerTelegramMenu } from './telegram-menu.js';
 
@@ -19,7 +21,8 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
   private readonly abort = new AbortController();
   private worker?: Promise<void>;
 
-  constructor(private readonly config: ConfigService, private readonly customers: TelegramCustomers) {}
+  constructor(private readonly config: ConfigService, private readonly customers: TelegramCustomers,
+    private readonly catalog: ShopCatalog) {}
 
   onApplicationBootstrap() {
     if (!this.config.get<boolean>('TELEGRAM_BOT_ENABLED') || this.worker) return;
@@ -91,13 +94,12 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
         this.logger.warn('Telegram polling skipped because another Backend holds the bot lock.');
         return;
       }
-      await lock.query('SELECT telegram_user_id,customer_id FROM public.telegram_customer_identities LIMIT 0');
       const webhook = await this.retry(() => bot.api.getWebhookInfo(apiSignal));
       if (webhook.url) {
         this.logger.warn('Telegram polling skipped because a webhook is configured. Review the existing webhook and restart the Backend after resolving it.');
         return;
       }
-      registerTelegramMenu(bot, userId => this.customers.lookup(userId),
+      registerTelegramMenu(bot, userId => this.customers.lookup(userId), this.catalog,
         this.config.get<string>('TELEGRAM_BOT_SUPPORT_CONTACT') ?? '', apiSignal);
       console.info('Telegram long polling started.');
       let offset: number | undefined;
@@ -131,7 +133,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
 }
 
 @Module({
-  imports: [AdminModule, ClientsModule],
-  providers: [TelegramCustomers, TelegramPolling],
+  imports: [AdminModule, ClientsModule, SourceConnectionModule],
+  providers: [TelegramCustomers, ShopCatalog, TelegramPolling],
 })
 export class TelegramModule {}

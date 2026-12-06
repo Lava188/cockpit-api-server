@@ -1,10 +1,11 @@
-import { HttpException } from '@nestjs/common';
+import { HttpException, Logger } from '@nestjs/common';
 import { authoritativeJson, outputBoundIssue, safeReportedModel } from '../protocol/responses.js';
 import { boundedUpstreamJson } from './upstream-json.js';
 import { sourceProbeOutputTokens, type UpstreamPolicy } from './upstream-policy.js';
 import { observeModels, type ModelObservation } from './model-observation.js';
 
 export const validationProbeLimits = { timeoutMs: 8000, maxBytes: 64*1024, maxOutputTokens: sourceProbeOutputTokens } as const;
+const logger = new Logger('SourceValidation');
 
 const importErrors = {
   source_endpoint_rejected: [400, 'Enter a public HTTPS API Base URL or an approved local fixture URL.'],
@@ -60,6 +61,9 @@ export function sourceDiscoveryError(discovery: ModelObservation): keyof typeof 
 export async function validateSourceCandidate(policy:UpstreamPolicy, endpoint:string, credential:string, allowMock:boolean,
   requested?:string, previous?:string) {
   const discovery=await observeModels(policy,endpoint,credential,allowMock,true);
+  if (discovery.outcome === 'UPSTREAM_REJECTED') {
+    logger.warn(`Upstream GET /models returned HTTP ${discovery.upstreamStatus}`);
+  }
   if (discovery.outcome!=='SUCCESS' || !discovery.models.length)
     throw new SourceImportError(sourceDiscoveryError(discovery) ?? 'source_models_failed');
   if (requested && !discovery.models.includes(requested)) throw new SourceImportError('source_validation_model_missing');

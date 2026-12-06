@@ -1,12 +1,15 @@
 import { Bot, GrammyError, InlineKeyboard, type Context } from 'grammy';
+import { Logger } from '@nestjs/common';
+import type { ShopCatalog } from '../catalog/shop-catalog.js';
 import type { TelegramCustomers } from './telegram-customers.js';
+import { catalogScreen, catalogUnavailable, home, parseCatalogAction, shop } from './catalog-menu.js';
 
-const home = 'tns:home';
+const logger = new Logger('TelegramMenu');
 const guidance = 'Dùng /start để bắt đầu hoặc /menu để mở menu chính. Shop TNS cung cấp các gói AI Agent dành cho công việc và lập trình.';
 const privateOnly = 'Vui lòng mở cuộc trò chuyện riêng với bot Shop TNS và dùng /start.';
 const back = new InlineKeyboard().text('↩ Về menu chính', home);
 const main = new InlineKeyboard()
-  .text('🛒 Mua gói AI Agent', 'tns:shop').row()
+  .text('🛒 Mua gói AI Agent', shop).row()
   .text('📦 Gói của tôi', 'tns:packages').row()
   .text('🧾 Đơn hàng của tôi', 'tns:orders').row()
   .text('📘 Hướng dẫn sử dụng', 'tns:guide').row()
@@ -19,22 +22,57 @@ function privateUser(ctx: Context) {
   return String(sender.id);
 }
 
-export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers['lookup'], support: string,
+export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers['lookup'], catalog: ShopCatalog, support: string,
   signal: NonNullable<Parameters<Bot['api']['getMe']>[0]>) {
   const messages = new Map([
-    ['tns:shop', 'Danh mục gói AI Agent sẽ có trong phiên bản tiếp theo.'],
     ['tns:packages', 'Tính năng xem gói của bạn chưa có trên bot.'],
     ['tns:orders', 'Tính năng xem đơn hàng của bạn chưa có trên bot.'],
     ['tns:guide', guidance],
     ['tns:support', support ? `Liên hệ hỗ trợ: ${support}` : 'Shop TNS chưa cấu hình thông tin liên hệ hỗ trợ trên bot.'],
   ]);
-  const showMenu = (ctx: Context) => ctx.reply(
+  const welcome =
     '👋 Chào mừng đến với Shop TNS!\n\n' +
     'Cửa hàng cung cấp các gói AI Agent linh hoạt theo nhu cầu sử dụng.\n\n' +
-    'Bạn muốn làm gì hôm nay?', { reply_markup: main }, signal);
+    'Bạn muốn làm gì hôm nay?';
+  const fallbackMessages = new Set<string>();
+
+  async function editScreen(ctx: Context, text: string, keyboard: InlineKeyboard) {
+    const options = { reply_markup: keyboard, link_preview_options: { is_disabled: true } };
+    try {
+      await ctx.editMessageText(text, options, signal);
+    } catch (error) {
+      if (!(error instanceof GrammyError)) throw error;
+      if (error.error_code === 403) return;
+      if (error.error_code !== 400) throw error;
+      if (/message is not modified/i.test(error.description)) return;
+      if (!/message to edit not found|message can(not|'t) be edited/i.test(error.description)) {
+        logger.warn('Telegram rejected a menu message edit.');
+        return;
+      }
+      const message = ctx.callbackQuery?.message;
+      if (!message) return;
+      const key = `${message.chat.id}:${message.message_id}`;
+      if (fallbackMessages.has(key)) return;
+      if (fallbackMessages.size >= 256) fallbackMessages.delete(fallbackMessages.values().next().value!);
+      fallbackMessages.add(key);
+      try {
+        await ctx.reply(text, options, signal);
+      } catch (replyError) {
+        fallbackMessages.delete(key);
+        throw replyError;
+      }
+    }
+  }
 
   async function canNavigate(ctx: Context, userId: string) {
-    const customer = await lookupCustomer(userId);
+    let customer;
+    try {
+      customer = await lookupCustomer(userId);
+    } catch {
+      logger.warn('Telegram customer status could not be read.');
+      await ctx.reply('Shop TNS tạm thời không truy cập được. Vui lòng thử lại sau.', { reply_markup: back }, signal);
+      return false;
+    }
     if (!customer || customer.active) return true;
     await ctx.reply('Tài khoản Shop TNS của bạn đã bị vô hiệu hóa. ' +
       (support ? `Vui lòng liên hệ ${support} để được hỗ trợ.` : 'Vui lòng liên hệ với cửa hàng để được hỗ trợ.'),
@@ -50,7 +88,7 @@ export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers
     }
     if (!await canNavigate(ctx, userId)) return;
     if (command === 'help') await ctx.reply(guidance, { reply_markup: back }, signal);
-    else await showMenu(ctx);
+    else await ctx.reply(welcome, { reply_markup: main }, signal);
   }
   bot.command('start', ctx => open(ctx, 'start'));
   bot.command('menu', ctx => open(ctx, 'menu'));
@@ -61,7 +99,8 @@ export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers
     const query = ctx.callbackQuery;
     const action = query.data;
     const text = action && messages.get(action);
-    const valid = query.message && query.message.date !== 0 && (action === home || text);
+    const selection = parseCatalogAction(action);
+    const valid = query.message && query.message.date !== 0 && (action === home || text || selection);
     try {
       await ctx.answerCallbackQuery({ text: !userId ? privateOnly : valid ? undefined :
         'Nút này không còn hiệu lực. Vui lòng dùng /menu.' }, signal);
@@ -70,7 +109,16 @@ export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers
       if (!(error instanceof GrammyError && error.error_code === 400)) throw error;
     }
     if (!userId || !valid || !await canNavigate(ctx, userId)) return;
-    if (text) await ctx.reply(text, { reply_markup: back }, signal);
-    else await showMenu(ctx);
+    if (selection) {
+      const screen = await catalogScreen(catalog, selection).catch(() => {
+        logger.warn('Telegram catalog could not be read.');
+        return catalogUnavailable();
+      });
+      await editScreen(ctx, screen.text, screen.keyboard);
+    } else if (text) {
+      await ctx.reply(text, { reply_markup: back }, signal);
+    } else {
+      await editScreen(ctx, welcome, main);
+    }
   });
 }

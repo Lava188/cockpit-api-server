@@ -5,15 +5,24 @@ Started from the accepted Task 2.7 Windows checkpoint. The shared Tauri client t
 ## Current roadmap
 
 1. Task 2.8 was Owner-accepted on 2026-12-05 within its documented scope. Desktop release and platform follow-ups remain in the Task 2.8 report.
-2. Task 3.1 implements the Telegram bot foundation and Customer identity. The Owner confirmed real Telegram polling and the Vietnamese menu on staging and applied migration 041. The corrected registration behavior awaits an Owner smoke test. Task 3.2 covers public catalog browsing. Task 3.3 covers checkout, verified payments and automated fulfillment.
-3. Task 4 covers production VPS deployment.
-4. Task 5 covers automated Source procurement.
+2. Task 3.1, including the Customer identity lifecycle correction, was Owner-accepted and committed as `dc40da159536bd13d8d4ee891f7e95c48166a58b`. Migration 041 was applied to staging.
+3. Task 3.2 implements read-only Telegram Catalog and Customer Experience. Owner review and staging acceptance are pending.
+4. Task 3.3 covers checkout, Source reservation and Telegram Stars payment.
+5. Task 3.4 covers automated fulfillment and key delivery.
+6. Task 3.5 covers Customer self-service and notifications.
+7. Task 3.6 covers end-to-end acceptance.
+8. Task 4 covers production VPS deployment.
+9. Task 5 covers automated Source procurement.
 
 ### Task 3.1 — Telegram bot foundation and Customer identity
 
 Started on `main` at `71959057d6750b218f1266de52caceb0e7ace6c0`. The optional NestJS adapter uses grammY to handle private Telegram commands and inline menus. Visitors can open the Vietnamese menu and use available public information without registration. Navigation only reads existing Telegram links and blocks disabled Customers. Migration `041_telegram_customer_identity.sql` retains existing links. A trusted internal operation can resolve or create and link a Customer atomically and reuse the link on retries. Admin Customer creation and complimentary subscriptions remain supported. [Windows staging commands and Owner smoke test](docs/operator-guide.md#task-31--telegram-bot-trên-staging)
 
-#### Task 3.3 integration requirement
+### Task 3.2 — Telegram Catalog and Customer Experience
+
+Started on `main` at `dc40da159536bd13d8d4ee891f7e95c48166a58b`. The bot reads published subscription versions from Catalog and asks Commerce for public stock with the approved commercial HTTPS policy. Visitors can browse while Gateway is Off. The purchase button displays a payment status message. Migration 041 remains the schema checkpoint. The Admin and Gateway startup validators now check its checksum and identity table privileges when installed. [Task 3.2 details and verification](docs/task-3.2-telegram-catalog.md)
+
+### Task 3.3 integration requirement
 
 A first-time Buyer can reserve an eligible Source during checkout. Store only the Telegram identity and transaction metadata needed for checkout and reconciliation. After verified payment, resolve or create the Customer, fulfill the purchase and deliver the Restricted TNS API Key and Gateway Base URL. Verified payment must remain durable if Customer resolution or fulfillment fails.
 

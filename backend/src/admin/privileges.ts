@@ -267,26 +267,42 @@ const functions = [
 ] as const;
 
 type Queryable=Pick<Pool,'query'>;
-export function validateAdminPrivileges(pool: Queryable) {
-  return validatePrivileges(pool,'admin',adminPolicy);
+export function validateAdminPrivileges(pool: Queryable, requireTelegram = false) {
+  return validatePrivileges(pool,'admin',adminPolicy,requireTelegram);
 }
 export async function validateGatewayPrivileges(pool: Queryable) {
   await validatePrivileges(pool,'gateway',gatewayPolicy);
 }
 
-async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy) {
+async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy, requireTelegram = false) {
   const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql','019_dedicated_allocation_fulfillment.sql','020_fulfillment_safety.sql','021_subscription_execution_admission.sql','022_execution_admission_safety.sql','023_subscription_monitoring.sql','024_subscription_monitoring_safety.sql','025_operational_gateway.sql','026_internal_real_authorization.sql','027_simplified_source_onboarding.sql','028_source_driven_model_access.sql','029_source_inventory_discovery.sql','030_validated_source_import.sql','031_source_lifecycle.sql','032_commerce_dashboard_reads.sql','033_inherited_https_acceptance.sql','034_source_allocation_read.sql'];
   sourceMigrations.push('035_operations_monitoring.sql','036_complimentary_grants.sql','037_operator_timezone.sql','038_optional_catalog_codes.sql','039_grant_source_selection.sql','040_lifecycle_access.sql');
-  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) THEN checksum END AS checksum FROM public.schema_migrations
+  const identityMigration='041_telegram_customer_identity.sql';
+  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version=$2 THEN checksum END AS checksum,
+    to_regclass('public.telegram_customer_identities') IS NOT NULL AS identity_table FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
-      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[])`,[sourceMigrations]);
+      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version=$2`,
+    [sourceMigrations,identityMigration]);
+  const identityApplied=migrations.rows.some(row=>row.version===identityMigration);
+  if (requireTelegram || identityApplied || migrations.rows.some(row=>row.identity_table)) {
+    if (!identityApplied || !migrations.rows[0].identity_table) {
+      throw new Error('Application privilege validation requires migration 041 and the Telegram identity table');
+    }
+    sourceMigrations.push(identityMigration);
+  }
   if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 040');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
     if (migrations.rows.find(row=>row.version===file)?.checksum!==createHash('sha256').update(bytes).digest('hex'))
       throw new Error('Application privilege validation requires the recorded migration '+file.slice(0,3)+' checksum');
   }));
+  const telegramTable='telegram_customer_identities';
   const tables=Object.keys(adminPolicy);
+  if (identityApplied) {
+    tables.push(telegramTable);
+    const identityColumns=['telegram_user_id','customer_id'];
+    if (role==='admin') policy={...policy,[telegramTable]:{SELECT:identityColumns,INSERT:identityColumns}};
+  }
   const flags=await pool.query(`
     SELECT r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls
       OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member=r.oid)
@@ -330,7 +346,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
         OR EXISTS (SELECT 1 FROM aclexplode(c.relacl) WHERE grantee=0)
       )
     END LIMIT 1
-  `,[tables,Object.keys(protectedTables)]);
+  `,[tables,[...Object.keys(protectedTables),...(identityApplied ? [telegramTable] : [])]]);
   if (classes.rowCount) throw new Error('Application database role must be restricted; excessive table or sequence privileges');
 
   const result=await pool.query(`

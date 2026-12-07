@@ -29,6 +29,12 @@ export function validateConfig(env: Record<string, unknown>) {
   const telegramEnabled = env.TELEGRAM_BOT_ENABLED ?? 'false';
   if (telegramEnabled !== 'true' && telegramEnabled !== 'false') throw new Error('Invalid TELEGRAM_BOT_ENABLED');
   value.TELEGRAM_BOT_ENABLED = telegramEnabled === 'true';
+  const telegramEnvironment = env.TELEGRAM_BOT_ENVIRONMENT ?? 'prod';
+  const testPayments = env.TELEGRAM_TEST_PAYMENTS_ENABLED ?? 'false';
+  if (telegramEnvironment !== 'prod' && telegramEnvironment !== 'test') throw new Error('Invalid TELEGRAM_BOT_ENVIRONMENT');
+  if (testPayments !== 'true' && testPayments !== 'false') throw new Error('Invalid TELEGRAM_TEST_PAYMENTS_ENABLED');
+  value.TELEGRAM_BOT_ENVIRONMENT = telegramEnvironment;
+  value.TELEGRAM_TEST_PAYMENTS_ENABLED = testPayments === 'true';
   if (value.TELEGRAM_BOT_ENABLED) {
     const token = env.TELEGRAM_BOT_TOKEN;
     if (typeof token !== 'string' || !/^\d+:[A-Za-z0-9_-]{30,}$/.test(token)) {
@@ -40,6 +46,18 @@ export function validateConfig(env: Record<string, unknown>) {
       throw new Error('Invalid TELEGRAM_BOT_SUPPORT_CONTACT');
     }
     value.TELEGRAM_BOT_SUPPORT_CONTACT = support.trim();
+  }
+  if (testPayments === 'true' && (!value.TELEGRAM_BOT_ENABLED || telegramEnvironment !== 'test'
+    || !value.TELEGRAM_BOT_SUPPORT_CONTACT || env.GATEWAY_EXECUTION_MODE && env.GATEWAY_EXECUTION_MODE !== 'off')) {
+    throw new Error('Telegram test payments require the test bot, support contact and Gateway Off');
+  }
+  if (value.TELEGRAM_BOT_ENABLED && telegramEnvironment === 'test') {
+    for (const name of ['DATABASE_URL','ADMIN_DATABASE_URL']) {
+      const url = parseUrl(env[name] as string);
+      if (url.hostname !== '127.0.0.1' || url.pathname !== '/shop_tns_telegram_test' || url.search || url.hash) {
+        throw new Error('Telegram test bots require the isolated local shop_tns_telegram_test database');
+      }
+    }
   }
   if (env.ADMIN_TRUST_PROXY !== undefined) {
     if (typeof env.ADMIN_TRUST_PROXY !== 'string' || !env.ADMIN_TRUST_PROXY.split(',').every(entry=>{

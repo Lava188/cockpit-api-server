@@ -2,6 +2,7 @@ import { Bot, GrammyError, InlineKeyboard, type Context } from 'grammy';
 import { Logger } from '@nestjs/common';
 import type { ShopCatalog } from '../catalog/shop-catalog.js';
 import type { TelegramCustomers } from './telegram-customers.js';
+import { telegramUser, type BoundTelegramPayments } from './telegram-payments.js';
 import { catalogScreen, catalogUnavailable, home, parseCatalogAction, shop } from './catalog-menu.js';
 
 const logger = new Logger('TelegramMenu');
@@ -16,14 +17,12 @@ const main = new InlineKeyboard()
   .text('💬 Hỗ trợ khách hàng', 'tns:support');
 
 function privateUser(ctx: Context) {
-  const sender = ctx.from;
-  if (ctx.chat?.type !== 'private' || !sender || sender.is_bot ||
-      !Number.isSafeInteger(sender.id) || sender.id <= 0) return undefined;
-  return String(sender.id);
+  const sender = telegramUser(ctx.from);
+  if (ctx.chat?.type === 'private' && String(ctx.chat.id) === sender) return sender;
 }
 
 export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers['lookup'], catalog: ShopCatalog, support: string,
-  signal: NonNullable<Parameters<Bot['api']['getMe']>[0]>) {
+  signal: NonNullable<Parameters<Bot['api']['getMe']>[0]>, payments?: BoundTelegramPayments) {
   const messages = new Map([
     ['tns:packages', 'Tính năng xem gói của bạn chưa có trên bot.'],
     ['tns:orders', 'Tính năng xem đơn hàng của bạn chưa có trên bot.'],
@@ -93,6 +92,8 @@ export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers
   bot.command('start', ctx => open(ctx, 'start'));
   bot.command('menu', ctx => open(ctx, 'menu'));
   bot.command('help', ctx => open(ctx, 'help'));
+  bot.command('paysupport', ctx => ctx.reply(privateUser(ctx) ? messages.get('tns:support')! : privateOnly,
+    { reply_markup: back }, signal));
 
   bot.on('callback_query', async ctx => {
     const userId = privateUser(ctx);
@@ -100,7 +101,8 @@ export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers
     const action = query.data;
     const text = action && messages.get(action);
     const selection = parseCatalogAction(action);
-    const valid = query.message && query.message.date !== 0 && (action === home || text || selection);
+    const checkout = payments?.enabled && action?.startsWith('tns:x:');
+    const valid = query.message && query.message.date !== 0 && (action === home || text || selection || checkout);
     try {
       await ctx.answerCallbackQuery({ text: !userId ? privateOnly : valid ? undefined :
         'Nút này không còn hiệu lực. Vui lòng dùng /menu.' }, signal);
@@ -109,8 +111,15 @@ export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers
       if (!(error instanceof GrammyError && error.error_code === 400)) throw error;
     }
     if (!userId || !valid || !await canNavigate(ctx, userId)) return;
-    if (selection) {
-      const screen = await catalogScreen(catalog, selection).catch(() => {
+    if (checkout && action) {
+      const result = await payments.confirm(userId, action).catch(() => {
+        logger.warn('Telegram checkout could not be completed.');
+        return 'Chưa xác nhận được yêu cầu. Vui lòng thử lại hoặc dùng /paysupport.';
+      });
+      await editScreen(ctx, result, new InlineKeyboard().text('🛒 Mở lại danh mục', shop).row().text('↩ Về menu chính', home));
+    } else if (selection) {
+      const screen = await catalogScreen(catalog, selection, payments?.enabled
+        ? { confirm: version => payments.confirmation(userId, version), support } : undefined).catch(() => {
         logger.warn('Telegram catalog could not be read.');
         return catalogUnavailable();
       });

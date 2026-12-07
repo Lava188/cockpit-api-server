@@ -9,105 +9,14 @@ const { Pool } = require('pg');
 const { database } = require('./helpers.cjs');
 const { migrateThrough } = require('./migration-checkpoint.cjs');
 
-const publicEndpoint = 'https://catalog-source.example.test/v1';
-
-async function catalogFixture(pool, actor) {
-  const value = async (sql, args = []) => (await pool.query(sql, args)).rows[0].result;
-  const category = name => value('INSERT INTO categories(name) VALUES($1) RETURNING id AS result', [name]);
-  const product = (parent, name) => value(
-    "SELECT subscription_create_product($1,NULL,$2,'Mô tả gói thử','ACTIVE') AS result", [parent, name]);
-  const tier = (parent, name) => value("SELECT subscription_create_tier($1,NULL,$2,NULL,'{}') AS result", [parent, name]);
-  let planNumber = 0;
-  async function plan(parent, serviceTier, name, seconds, price, models = null) {
-    const id = await value('SELECT subscription_create_plan($1,$2,$3,$4,$5) AS result',
-      [parent, serviceTier, 'SHOP_TEST_' + ++planNumber, name, seconds]);
-    const publish = amount => value("SELECT subscription_publish_plan($1,$2,$3,$4,'XTR',$5) AS result",
-      [id, serviceTier, seconds, amount, models]);
-    return { id, version: price === null ? undefined : await publish(price), publish };
-  }
-  const categoryId = await category('Danh mục A');
-  const productId = await product(categoryId, 'Sản phẩm A');
-  const tierId = await tier(productId, 'Dịch vụ A');
-  const model = await value("INSERT INTO product_models(product_id,public_model_id,protocol) VALUES($1,'catalog-model','OPENAI_RESPONSES') RETURNING id AS result", [productId]);
-  const eligible = await plan(productId, tierId, 'Gói chính', 86461, '9007199254740993', [model]);
-  const noStock = await plan(productId, tierId, 'Gói hết nguồn', 900, 42);
-  const otherTier = await tier(productId, 'Dịch vụ B');
-  const retired = await plan(productId, otherTier, 'Gói nghỉ', 900, 45);
-  const allocatable = await plan(productId, otherTier, 'Gói cấp riêng', 900, 46, [model]);
-  const inherited = await plan(productId, otherTier, 'Gói theo nguồn', 1200, 49);
-  const otherProduct = await product(categoryId, 'Sản phẩm B');
-  const otherProductTier = await tier(otherProduct, 'Dịch vụ riêng');
-  await plan(otherProduct, otherProductTier, 'Gói còn công bố', 1800, 50);
-  const disabledProduct = await product(categoryId, 'Sản phẩm ẩn');
-  await plan(disabledProduct, await tier(disabledProduct, 'Dịch vụ ẩn'), 'Gói ẩn', 900, 43);
-  await pool.query("UPDATE products SET status='DISABLED' WHERE id=$1", [disabledProduct]);
-  const disabledTier = await tier(productId, 'Dịch vụ ẩn');
-  await plan(productId, disabledTier, 'Gói ẩn', 900, 44);
-  await pool.query("UPDATE service_tiers SET status='DISABLED' WHERE id=$1", [disabledTier]);
-  const disabledPlan = await plan(productId, tierId, 'Gói vô hiệu hóa', 900, 43);
-  await pool.query("UPDATE plans SET status='RETIRED' WHERE id=$1", [disabledPlan.id]);
-  await plan(productId, tierId, 'Gói miễn phí không bán', 900, 0);
-  const draft = await plan(productId, tierId, 'Gói nháp', 901, null);
-  await pool.query(`INSERT INTO plan_versions(plan_id,product_id,service_tier_id,version,duration_seconds,
-    price_amount,currency,publication_status,commercial_kind,tier_snapshot,model_access_policy)
-    SELECT $1,$2,$3,1,901,41,'XTR','DRAFT','SUBSCRIPTION',tier_snapshot,'INHERIT_SOURCE' FROM plan_versions WHERE id=$4`,
-  [draft.id, productId, tierId, noStock.version]);
-  const legacy = await value("INSERT INTO plans(product_id,code,name) VALUES($1,'LEGACY','Gói Credit') RETURNING id AS result", [productId]);
-  const legacyVersion = await value(`INSERT INTO plan_versions(plan_id,product_id,version,credit_units,duration_seconds,
-    price_amount,currency,publication_status) VALUES($1,$2,1,100,900,45,'XTR','DRAFT') RETURNING id AS result`, [legacy, productId]);
-  const tariff = await value(`INSERT INTO model_tariffs(product_model_id,version,input_rate_units,output_rate_units)
-    VALUES($1,1,1,1) RETURNING id AS result`, [model]);
-  await pool.query('INSERT INTO plan_version_models(plan_version_id,product_id,product_model_id,tariff_id) VALUES($1,$2,$3,$4)',
-    [legacyVersion, productId, model, tariff]);
-  await pool.query("UPDATE plan_versions SET publication_status='PUBLISHED',published_at=now() WHERE id=$1", [legacyVersion]);
-  const disabledCategory = await category('Danh mục ẩn');
-  const disabledCategoryProduct = await product(disabledCategory, 'Sản phẩm ẩn');
-  await plan(disabledCategoryProduct, await tier(disabledCategoryProduct, 'Dịch vụ ẩn'), 'Gói ẩn', 900, 40);
-  await pool.query("UPDATE categories SET status='DISABLED' WHERE id=$1", [disabledCategory]);
-  await category('Danh mục rỗng');
-  for (const letter of 'BCDEFG') {
-    const next = await product(await category('Danh mục ' + letter), 'Sản phẩm ' + letter);
-    await plan(next, await tier(next, 'Dịch vụ'), 'Gói', 3600, 52);
-  }
-
-  await pool.query("INSERT INTO source_provider_policies VALUES ('catalog','reviewed','ORGANIZATION',3600,60,false,true)");
-  await pool.query("INSERT INTO source_adapter_policies VALUES ('catalog','reviewed','direct',1,$1,true)", [publicEndpoint]);
-  const { SourceCredentials } = await import('../dist/sources/credentials.js');
-  const credentials = new SourceCredentials();
-  const time = seconds => new Date(Date.now() + seconds * 1000);
-  async function source(resource, versions, expiry, { type = 'MANUAL', inherit = false } = {}) {
-    const id = randomUUID();
-    const encrypted = credentials.encrypt('synthetic-catalog-' + id, id);
-    await pool.query('SELECT source_import_unverified($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)',
-      [id, 'Private Source ' + resource, 'fixture', publicEndpoint, type, ['catalog-upstream'], time(expiry),
-        100, encrypted.credential, encrypted.nonce, encrypted.auth_tag, encrypted.key_version, encrypted.fingerprint]);
-    await pool.query("SELECT source_associate_identity($1,'catalog','reviewed','ORGANIZATION','Account',$2,'direct',1,$3)",
-      [id, resource, actor]);
-    if (!versions.length) return id;
-    const profile = await value(`SELECT source_submit_profile($1,$2,$3,'{}',NULL,NULL,$4,$5,$6,$7) AS result`,
-      [id, productId, versions, time(120000), inherit ? [] : [model], inherit ? [] : ['catalog-upstream'], actor]);
-    for (const kind of ['IDENTITY', 'INDEPENDENCE', 'PRODUCT_TIER', inherit ? 'RESPONSES_PROTOCOL' : 'MODEL_MAPPINGS', 'AGENT_CAPABILITY',
-      'ALLOWANCE_RESET', 'SOURCE_VALIDITY', 'COMMERCIAL_AUTHORIZATION']) {
-      await pool.query("SELECT source_submit_evidence($1,$2,$3,'OWNER_REVIEW',$4,$5,$6,$7)",
-        [id, profile, kind, createHash('sha256').update(kind).digest('hex'), time(-2), time(1800), actor]);
-    }
-    await pool.query("SELECT source_review_profile($1,$2,'APPROVED','REVIEWED',$3)", [id, profile, actor]);
-    return id;
-  }
-  const manual = await source('shared', [eligible.version], 120000);
-  const alias = await source('shared', [eligible.version], 120000, { type: 'EXTERNAL_PURCHASED' });
-  const short = await source('short', [eligible.version], 86560);
-  await source('unreviewed', [], 120000);
-  const allocatedSource = await source('allocatable', [allocatable.version], 120000);
-  const inheritedSource = await source('inherited', [inherited.version], 120000, { inherit: true });
-  return { categoryId, productId, tierId, otherTier, disabledCategory, eligible, retired, allocatable,
-    inherited, manual, alias, short, allocatedSource, inheritedSource };
-}
+const { catalogFixture, publicEndpoint } = require('./fixtures/telegram-catalog.cjs');
 
 test('Telegram configuration is opt-in and reports validation errors without the token', async () => {
   const { validateConfig } = await import('../dist/config.js');
   const env = { DATABASE_URL: 'postgresql://localhost/test', API_KEY_HASH_SECRET: 'a'.repeat(32) };
   assert.equal(validateConfig(env).TELEGRAM_BOT_ENABLED, false);
+  assert.equal(validateConfig(env).TELEGRAM_TEST_PAYMENTS_ENABLED, false);
+  assert.throws(() => validateConfig({ ...env, TELEGRAM_TEST_PAYMENTS_ENABLED: 'true' }), /require the test bot/);
   assert.throws(() => validateConfig({ ...env, TELEGRAM_BOT_ENABLED: 'yes' }), /Invalid TELEGRAM_BOT_ENABLED/);
   const enabled = { ...env, TELEGRAM_BOT_ENABLED: 'true' };
   const invalid = 'private malformed token';
@@ -116,6 +25,29 @@ test('Telegram configuration is opt-in and reports validation errors without the
   const token = ['123456', 'a'.repeat(35)].join(':');
   assert.throws(() => validateConfig({ ...enabled, TELEGRAM_BOT_TOKEN: token }), /requires ADMIN_DATABASE_URL/);
   assert.equal(validateConfig({ ...enabled, TELEGRAM_BOT_TOKEN: token, ADMIN_DATABASE_URL: env.DATABASE_URL }).TELEGRAM_BOT_ENABLED, true);
+  assert.throws(() => validateConfig({ ...enabled, TELEGRAM_BOT_TOKEN: token, ADMIN_DATABASE_URL: env.DATABASE_URL,
+    TELEGRAM_BOT_ENVIRONMENT: 'test', TELEGRAM_TEST_PAYMENTS_ENABLED: 'true', TELEGRAM_BOT_SUPPORT_CONTACT: 'Test support',
+  }), /isolated local shop_tns_telegram_test/);
+});
+
+test('local migration preflight rejects missing authority, Neon and mismatched roles', async () => {
+  const { localMigrationOptions } = await import('../dist/database/migrate-local.js');
+  const key = 'DATABASE_DIRECT_URL';
+  for (const url of [undefined,'postgresql://shop_tns_owner@example.neon.tech/shop_tns_staging',
+    'postgresql://gateway_runtime@127.0.0.1/shop_tns_staging','postgresql://shop_tns_owner@127.0.0.1:5433/shop_tns_staging',
+    'postgresql://shop_tns_owner@127.0.0.1/shop_tns_staging?options=unsafe',
+    'postgresql://shop_tns_owner@127.0.0.1/shop_tns_telegram_test']) {
+    assert.throws(() => localMigrationOptions({ [key]:url },key,'shop_tns_staging'));
+  }
+  assert.ok(localMigrationOptions({ [key]:'postgresql://shop_tns_owner@127.0.0.1/shop_tns_staging' },key,'shop_tns_staging'));
+});
+
+test('Stars validation preserves exact positive integers within the local ceiling', async () => {
+  const {validStars} = await import('../dist/telegram/catalog-menu.js');
+  for (const amount of ['1','49','999999999999']) assert.equal(validStars(amount),true);
+  for (const amount of ['0','-1','1.5','1e2','01',' 1','1000000000000','9007199254740993']) {
+    assert.equal(validStars(amount),false);
+  }
 });
 
 test('Telegram polling, PostgreSQL catalog, identity and Admin Customer lifecycle', { timeout: 90000 }, async t => {
@@ -164,6 +96,12 @@ test('Telegram polling, PostgreSQL catalog, identity and Admin Customer lifecycl
     const actor = await bootstrapAdmin(db.pool, login, password);
 
     const { Api, Bot, GrammyError, HttpError } = await import('grammy');
+    const handled = new Set();
+    const handleUpdate = Bot.prototype.handleUpdate;
+    t.mock.method(Bot.prototype, 'handleUpdate', async function (update) {
+      try { return await handleUpdate.call(this, update); }
+      finally { handled.add(update.update_id); }
+    });
     const pending = [], replies = [], edits = [], acknowledgments = [], polls = [];
     const bot = { id: 123456, is_bot: true, first_name: 'Shop TNS', username: 'SyntheticTnsBot' };
     let getMeCalls = 0, preflightCalls = 0, webhook = '', conflict = false, pollAbortCount = 0;
@@ -258,7 +196,7 @@ test('Telegram polling, PostgreSQL catalog, identity and Admin Customer lifecycl
     }
     async function deliver(update) {
       pending.push(update);
-      await until(() => polls.some(call => call.offset === update.update_id + 1));
+      await until(() => handled.has(update.update_id) && polls.some(call => call.offset === update.update_id + 1));
     }
     const counts = async () => (await db.pool.query(`
       SELECT (SELECT count(*) FROM clients)::int AS customers,
@@ -285,7 +223,7 @@ test('Telegram polling, PostgreSQL catalog, identity and Admin Customer lifecycl
     let app = await start();
     await until(() => polls.length > 0);
     assert.equal(polls[0].offset, undefined);
-    assert.deepEqual(polls[0].allowed_updates, ['message', 'callback_query']);
+    assert.deepEqual(polls[0].allowed_updates, ['message', 'callback_query','pre_checkout_query']);
     assert.match(warnings[0], /temporarily unavailable/);
     const competing = await start();
     await until(() => warnings.some(message => message.includes('holds the bot lock')));

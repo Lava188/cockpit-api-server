@@ -200,3 +200,76 @@ Owner đã xác nhận đăng nhập trên ứng dụng Windows x64 với stagin
 | Danh sách model của khách hết hạn | Đọc trạng thái **Models** và revision. Khi được phép, refresh thủ công. Việc quan sát cũ ảnh hưởng danh sách model của inherited package. Quyền thực thi vẫn qua các kiểm tra Source và Gateway độc lập. |
 | Mất kết quả grant hoặc key | Retry cùng operation trong cửa sổ hiện tại, hoặc kiểm tra Subscription, Allocation và Audit Logs trước khi reissue key. |
 | Bảng trống hoặc truy vấn thất bại | Kiểm tra bộ lọc, timezone và range. Dùng **Refresh** khi có lỗi tải và đối chiếu Settings nếu nhiều trang cùng lỗi. |
+
+## Task 3.3 — Checkout và Stars thử nghiệm
+
+### Nâng staging từ 041 lên 042 sau khi duyệt
+
+1. Dừng Backend và worker. Giữ container và volume PostgreSQL hiện có. Tạo bản sao lưu ngoài repository với tên `shop_tns_staging-before-042-<timestamp>.dump`. Kiểm tra danh sách mục của bản sao lưu và xác minh khôi phục trên cơ sở dữ liệu dùng một lần theo quy trình hiện có. [Sao lưu và xác minh khôi phục](task-2.3-source-inventory-model-discovery.md#owner-acceptance)
+2. Dùng PowerShell riêng cho migration. Lệnh kiểm tra ba URL, database, owner, ba role kết nối, cổng PostgreSQL và checkpoint trước khi ghi. Lệnh chỉ dùng cấu hình Owner vừa nạp.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+Set-Location D:\cockpit-api-server
+$loader = Join-Path $env:LOCALAPPDATA 'ShopTNS-Staging\load-env.ps1'
+foreach ($name in @('DATABASE_URL','ADMIN_DATABASE_URL','DATABASE_DIRECT_URL')) {
+  Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+}
+. $loader -Migration | Out-Null
+Set-Location backend
+npm.cmd run migrate:staging
+if ($LASTEXITCODE -ne 0) { throw 'Migration 042 failed or target validation refused the connection' }
+$checkpoint = "SELECT version FROM public.schema_migrations ORDER BY version DESC LIMIT 1;"
+$version = $checkpoint | docker exec -i cockpit-api-server-postgres-1 sh -c 'exec psql -X -v ON_ERROR_STOP=1 -At -U ${POSTGRES_USER:?} -d shop_tns_staging'
+if ($LASTEXITCODE -ne 0 -or $version -ne '042_telegram_stars_checkout.sql') {
+  throw 'Staging migration 042 was not confirmed'
+}
+```
+
+3. Đóng PowerShell migration. Mở PowerShell runtime mới, giữ `TELEGRAM_TEST_PAYMENTS_ENABLED=false` và chạy `npm.cmd run start:staging` trong `backend/`. Backend kiểm tra quyền và checksum lúc khởi động. Kiểm tra Dashboard mở được khi Gateway Off.
+
+### Kiểm tra tích hợp Telegram test
+
+**Owner chuẩn bị.** Dùng Node.js 24. Dừng Backend staging đang nghe cổng 3000 và giữ nguyên PostgreSQL staging. Trong Telegram, chuyển sang **Test Server**, tạo tài khoản test và dùng BotFather trên máy chủ đó để tạo bot riêng. Bot staging thông thường dùng cấu hình hiện có của Owner. Bot test có token và tài khoản riêng. [Cách tạo bot trên Telegram Test Server](https://core.telegram.org/bots/webapps#using-bots-in-the-test-environment)
+
+**PowerShell 1 — chạy Backend thử nghiệm.** Mở cửa sổ riêng và nhập mật khẩu Admin mới dành riêng cho buổi thử, ít nhất 12 ký tự. Cả hai giá trị được nhập ẩn.
+
+```powershell
+Set-Location D:\cockpit-api-server\backend
+npm.cmd ci --ignore-scripts
+if ($LASTEXITCODE -ne 0) { throw 'Backend dependency install failed' }
+try {
+  $env:SHOP_TNS_TEST_ADMIN_PASSWORD = [Net.NetworkCredential]::new('', (Read-Host 'Test Admin password (at least 12 characters)' -AsSecureString)).Password
+  $env:SHOP_TNS_TEST_BOT_TOKEN = [Net.NetworkCredential]::new('', (Read-Host 'Test Server BotFather token' -AsSecureString)).Password
+  npm.cmd run accept:telegram
+  if ($LASTEXITCODE -ne 0) { throw 'Telegram test setup failed' }
+} finally {
+  Remove-Item Env:SHOP_TNS_TEST_ADMIN_PASSWORD,Env:SHOP_TNS_TEST_BOT_TOKEN -ErrorAction SilentlyContinue
+}
+```
+
+Launcher dùng PostgreSQL đi kèm bộ kiểm thử để tạo instance loopback và database mới `shop_tns_telegram_test`. Launcher xác minh database, owner và cổng trước khi áp dụng migrations đến 042 và cấp quyền giới hạn. Nó tạo Admin `telegram-acceptance@example.test` bằng mật khẩu vừa nhập, xuất bản **Gói thử Stars** giá **1 XTR** trong **20 phút** và tạo một allowance thử. Nguồn `Synthetic Telegram test allowance` dùng thông tin và credential giả tại miền dành riêng `.test`. Bộ kiểm tra Catalog và Commerce dùng cùng quy tắc dành cho Source công bố để kiểm tra fixture trong database riêng. Dữ liệu này chỉ dùng cho kiểm thử thanh toán. Launcher tạo thông tin kết nối tạm trong tiến trình, giữ Gateway Off và bỏ qua cấu hình `.env` cùng loader staging. Chạy lại tạo phiên test mới. Giữ cửa sổ mở cho đến khi đã đối chiếu bằng chứng trong Admin.
+
+**PowerShell 2 — chạy Web Admin.** Dùng cửa sổ riêng hoặc dùng Web Admin đang chạy ở cổng 5173. Tải lại trang để đăng nhập vào Backend test.
+
+```powershell
+Set-Location D:\cockpit-api-server\frontend
+npm.cmd ci --ignore-scripts
+if ($LASTEXITCODE -ne 0) { throw 'Frontend dependency install failed' }
+npm.cmd run dev
+```
+
+1. Chờ Backend báo `Telegram long polling started.` rồi mở **http://127.0.0.1:5173** và đăng nhập bằng `telegram-acceptance@example.test`.
+2. Trong chat riêng với bot test, gửi `/start`, chọn **Mua gói AI Agent → Thử nghiệm Telegram Stars → Shop TNS Test → Dịch vụ thử nghiệm → Gói thử Stars**. Kiểm tra **1 XTR** và **20 phút**, rồi chọn **Mua gói này → Xác nhận thanh toán thử**.
+3. Thanh toán hóa đơn bằng Stars của **Test Server** nếu client test hỗ trợ. Nếu client chưa có Stars thử, xác nhận phần gửi hóa đơn và giữ bước thanh toán ở trạng thái chờ.
+4. Trong **Orders & Payments → Telegram**, đối chiếu giá, Plan Version và claim. Sau thanh toán, kiểm tra trạng thái đã xác minh, đơn **Paid Pending Fulfillment**, Customer và charge ID trong **Payment evidence**. Phiên thử chỉ có một allowance, nên thử nghiệm một giao dịch trước khi kết thúc phiên.
+5. Sau khi đã đối chiếu tại Admin, nhấn **Ctrl+C** ở PowerShell 1 để dừng Backend và hủy database dùng một lần. Mở PowerShell mới để chạy lại staging với cấu hình hạn chế do Owner quản lý và bot thường. Tải lại Web Admin và dùng tài khoản staging.
+
+```powershell
+Set-Location D:\cockpit-api-server\backend
+$env:TELEGRAM_BOT_ENVIRONMENT = 'prod'
+$env:TELEGRAM_TEST_PAYMENTS_ENABLED = 'false'
+npm.cmd run start:staging
+```
+
+Để chạy xác minh tự động riêng cho launcher, dùng `npm.cmd run accept:telegram -- --verify` trong `backend/`. Chế độ này kiểm tra database, migration, quyền, tài khoản Admin, fixture và Gateway Off. Telegram tắt trong bước xác minh này.

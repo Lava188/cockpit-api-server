@@ -13,9 +13,9 @@ type Selection =
   | { screen: 'l'; product: string; tier: string; offset: number }
   | { screen: 'd' | 'b'; tier: string; version: string };
 
-const encode = (id: string) => Buffer.from(id.replaceAll('-', ''), 'hex').toString('base64url');
+export const encode = (id: string) => Buffer.from(id.replaceAll('-', ''), 'hex').toString('base64url');
 
-function decode(value: string) {
+export function decode(value: string) {
   if (!/^[A-Za-z0-9_-]{22}$/.test(value)) return undefined;
   const bytes = Buffer.from(value, 'base64url');
   if (bytes.length !== 16 || bytes.toString('base64url') !== value) return undefined;
@@ -65,6 +65,9 @@ const stars = new Intl.NumberFormat('vi-VN');
 const priceLabel = (price: string) => '⭐ ' + stars.format(BigInt(price));
 const stockLabel = (available: boolean) => available ? '🟢 Còn hàng' : '🔴 Hết hàng';
 const paymentPending = 'Thanh toán chưa có trên bot. Bạn có thể xem thông tin gói trong danh mục.';
+// Local checkout ceiling follows TDLib's generic currency amount validation.
+// The Bot API does not publish a maximum for a one-time XTR invoice.
+export const validStars = (price: string) => /^[1-9]\d{0,11}$/.test(price);
 
 function finish(keyboard: InlineKeyboard, back?: string) {
   if (back) keyboard.text('⬅ Quay lại', back);
@@ -94,7 +97,8 @@ function listPage<T>(rows: T[], offset: number, text: string, label: (row: T) =>
   return { text, keyboard: finish(keyboard, back) };
 }
 
-export async function catalogScreen(catalog: ShopCatalog, action: Selection) {
+export async function catalogScreen(catalog: ShopCatalog, action: Selection,
+  checkout?: { confirm: (version: string) => string; support: string }) {
   switch (action.screen) {
     case 'c': {
       const rows = await catalog.categories(action.offset);
@@ -136,6 +140,13 @@ export async function catalogScreen(catalog: ShopCatalog, action: Selection) {
       const keyboard = new InlineKeyboard();
       if (row.available && action.screen === 'd') keyboard.text('🛒 Mua gói này',
         detailAction('b', row.tierId, row.versionId)).row();
+      if (checkout && action.screen === 'b') {
+        if (row.available && validStars(row.price)) {
+          keyboard.text('Xác nhận thanh toán thử', checkout.confirm(row.versionId)).row();
+        } else {
+          keyboard.text('🔄 Mở lại danh mục', shop).row();
+        }
+      }
       const details = [
         row.productName,
         `Cấp dịch vụ: ${row.tierName}\nGói: ${row.name}\nThời hạn: ${duration(row.durationSeconds)}\n` +
@@ -146,7 +157,10 @@ export async function catalogScreen(catalog: ShopCatalog, action: Selection) {
           : 'Quyền truy cập model theo cấu hình của phiên bản gói.'),
         'Thời hạn sẽ bắt đầu khi thanh toán thành công được xác minh. Khi tính năng mua và giao gói hoạt động, ' +
           'bạn sẽ nhận Restricted TNS API Key và Gateway Base URL để cấu hình công cụ tương thích.',
-        action.screen === 'b' ? paymentPending : 'Bot hiện hỗ trợ xem danh mục. Tình trạng nguồn có thể thay đổi.',
+        action.screen === 'b' && checkout
+          ? (validStars(row.price) ? 'Điều khoản thử nghiệm (test-v1). Chỉ dùng Stars thử nghiệm. Gói và khóa API chưa được giao trong đợt thử này.'
+            : 'Giá của gói nằm ngoài giới hạn hóa đơn thử.') + '\nHỗ trợ thanh toán: /paysupport · ' + checkout.support
+          : action.screen === 'b' ? paymentPending : 'Tình trạng nguồn có thể thay đổi.',
       ];
       return {
         text: details.filter(Boolean).join('\n\n'),

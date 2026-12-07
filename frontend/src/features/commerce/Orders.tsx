@@ -1,4 +1,4 @@
-import { identifierField } from "../../components/IdentifierValue";
+import { CopyableValue, identifierField } from "../../components/IdentifierValue";
 import { useState } from "react";
 import { Alert, Segmented, Tabs } from "antd";
 import { Link, useParams, useSearchParams } from "react-router";
@@ -58,13 +58,87 @@ export function CommerceTabs({ customerId, tab, view, changeTab }: {
 }) {
   const [localTab, setLocalTab] = useState("orders");
   const requested = tab ?? localTab;
+  const tabs = ["payments", "fulfillment", "reservations", ...(!customerId ? ["telegram"] : [])];
   return <Tabs destroyOnHidden className="commerce-tabs"
-    activeKey={["payments", "fulfillment", "reservations"].includes(requested) ? requested : "orders"}
+    activeKey={tabs.includes(requested) ? requested : "orders"}
     onChange={changeTab ?? setLocalTab} items={[
       { key: "orders", label: "Orders", children: <OrdersTable customerId={customerId} reconciliation={view === "reconciliation"} /> },
       { key: "payments", label: "Payments", children: <PaymentsTable customerId={customerId} /> },
       { key: "fulfillment", label: "Fulfillment", children: <FulfillmentTables customerId={customerId} outstanding={view === "outstanding"} /> },
       { key: "reservations", label: "Reservations", children: <OrdersTable key="reservations" customerId={customerId} reservations /> },
+      ...(!customerId ? [{ key: "telegram", label: "Telegram", children: <TelegramCommerce /> }] : []),
+    ]} />;
+}
+
+type TelegramCheckout = {
+  id: string; planName: string; planVersionId: string; amount: string; durationSeconds: number;
+  customerId: string | null; customerName: string | null; sourceId: string; sourceName: string;
+  orderStatus: string; claimState: string; invoiceState: string; paymentState: string;
+  requiresReview: boolean; chargeId: string | null; paymentDeadline: string;
+  approvalConfirmedAt: string | null; eventTime: string | null;
+};
+type TelegramObservation = {
+  id: string; checkoutId: string | null; chargeId: string; environment: string; recordedAt: string;
+  eventKey: string; amount: string; currency: string; disposition: string; buyerId: string | null;
+  eventTime: string; botId: string;
+};
+
+function TelegramCommerce() {
+  const [view, setView] = useState<"Checkouts" | "Payment evidence">("Checkouts");
+  return <>
+    <Segmented aria-label="Telegram commerce view" value={view} options={["Checkouts", "Payment evidence"]} onChange={setView} />
+    {view === "Checkouts" ? <TelegramCheckoutTable /> : <TelegramObservationTable />}
+  </>;
+}
+
+function TelegramCheckoutTable() {
+  const [page, setPage] = useState(1);
+  const query = useCommercePage<TelegramCheckout>("/admin/telegram-commerce/checkouts", page);
+  return <CatalogTable query={query} rowKey="id" page={page} setPage={setPage} width={1150}
+    empty="No Telegram test checkouts recorded." columns={[
+      { title: "Test checkout", render: (_, row) => <>
+        {row.orderStatus === "PAID_PENDING_FULFILLMENT" ? <Link to={orderLink(row.id)}>{row.planName}</Link> : row.planName}
+        <div><CopyableValue label="Checkout ID" value={row.id} /></div>
+        <div><CopyableValue label="Plan Version ID" value={row.planVersionId} /></div>
+        <div>{row.amount} XTR · {durationLabel(row.durationSeconds)}</div>
+      </> },
+      { title: "Customer", render: (_, row) => row.customerId
+        ? <CustomerLink id={row.customerId} name={row.customerName ?? undefined} /> : "Buyer unlinked" },
+      { title: "Source claim", render: (_, row) => <>
+        <Link to={`/sources/${row.sourceId}`}>{row.sourceName}</Link>
+        <div>{label(row.claimState)} · {label(row.orderStatus)}</div>
+      </> },
+      { title: "Invoice and payment", render: (_, row) => <>
+        <div>{label(row.invoiceState)} · {label(row.paymentState)}</div>
+        {row.requiresReview && <State value="Needs reconciliation" />}
+        {row.approvalConfirmedAt && <div>Approval acknowledged {when(row.approvalConfirmedAt)}</div>}
+        {row.chargeId && <div><CopyableValue label="Telegram charge ID" value={row.chargeId} /></div>}
+        {row.eventTime && <div>Paid {when(row.eventTime)}</div>}
+      </> },
+      { title: "Checkout expiry", render: (_, row) => when(row.paymentDeadline) },
+    ]} />;
+}
+
+function TelegramObservationTable() {
+  const [page, setPage] = useState(1);
+  const query = useCommercePage<TelegramObservation>("/admin/telegram-commerce/observations", page);
+  return <CatalogTable query={query} rowKey="id" page={page} setPage={setPage} width={1000}
+    empty="No Telegram payment evidence recorded." columns={[
+      { title: "Telegram charge", render: (_, row) => <>
+        {row.chargeId ? <CopyableValue label="Telegram charge ID" value={row.chargeId} /> : "Unavailable"}
+        <div>{label(row.environment)} · Bot {row.botId}</div>
+      </> },
+      { title: "Checkout", render: (_, row) => row.checkoutId
+        ? <CopyableValue label="Checkout ID" value={row.checkoutId} /> : "Unmatched" },
+      { title: "Evidence", render: (_, row) => <>
+        <State value={label(row.disposition)} />
+        <div>{row.amount} {row.currency} · {row.eventKey}</div>
+        {row.buyerId && <div>Buyer {row.buyerId}</div>}
+      </> },
+      { title: "Times", render: (_, row) => <>
+        {/^[0-9]{1,11}$/.test(row.eventTime) && <div>Event {when(new Date(Number(row.eventTime) * 1000).toISOString())}</div>}
+        <div>Recorded {when(row.recordedAt)}</div>
+      </> },
     ]} />;
 }
 

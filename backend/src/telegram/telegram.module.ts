@@ -10,6 +10,7 @@ import { databaseOptions } from '../database/connection.js';
 import { SourceConnectionModule } from '../sources/source-connection.module.js';
 import { TelegramCustomers } from './telegram-customers.js';
 import { registerTelegramMenu } from './telegram-menu.js';
+import { TelegramPayments } from './telegram-payments.js';
 
 function telegramError(error: unknown) {
   return error instanceof BotError ? error.error : error;
@@ -22,7 +23,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
   private worker?: Promise<void>;
 
   constructor(private readonly config: ConfigService, private readonly customers: TelegramCustomers,
-    private readonly catalog: ShopCatalog) {}
+    private readonly catalog: ShopCatalog, private readonly payments: TelegramPayments) {}
 
   onApplicationBootstrap() {
     if (!this.config.get<boolean>('TELEGRAM_BOT_ENABLED') || this.worker) return;
@@ -34,7 +35,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
       } else if (cause instanceof GrammyError && [401, 404].includes(cause.error_code)) {
         this.logger.error('Telegram polling stopped after Telegram rejected the bot credentials. Check the private token and restart the Backend.');
       } else {
-        this.logger.error('Telegram polling stopped. Check Telegram connectivity and migration 041 permissions, then restart the Backend.');
+        this.logger.error('Telegram polling stopped. Check Telegram connectivity and database permissions, then restart the Backend.');
       }
     });
   }
@@ -48,7 +49,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
     const signal = this.abort.signal;
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
-      try {
+              try {
         return await operation();
       } catch (error) {
         signal.throwIfAborted();
@@ -66,8 +67,10 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
 
   private async poll() {
     const signal = this.abort.signal;
-    const bot = new Bot(this.config.getOrThrow<string>('TELEGRAM_BOT_TOKEN'), {
-      client: { sensitiveLogs: false, timeoutSeconds: 35 },
+    const token = this.config.getOrThrow<string>('TELEGRAM_BOT_TOKEN');
+    const environment = this.config.get<'prod' | 'test'>('TELEGRAM_BOT_ENVIRONMENT') ?? 'prod';
+    const bot = new Bot(token, {
+      client: { sensitiveLogs: false, timeoutSeconds: 35, environment },
     });
     // grammY types the legacy polyfill, while its Node transport also accepts the native signal.
     const apiSignal = signal as unknown as NonNullable<Parameters<typeof bot.api.getMe>[0]>;
@@ -89,7 +92,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
       signal.throwIfAborted();
       const { rows } = await lock.query<{ acquired: boolean }>(
         'SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS acquired',
-        [`shop-tns:telegram-poll:${bot.botInfo.id}`]);
+        [`shop-tns:telegram-poll:${environment === 'test' ? 'test:' : ''}${bot.botInfo.id}`]);
       if (!rows[0].acquired) {
         this.logger.warn('Telegram polling skipped because another Backend holds the bot lock.');
         return;
@@ -99,32 +102,73 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
         this.logger.warn('Telegram polling skipped because a webhook is configured. Review the existing webhook and restart the Backend after resolving it.');
         return;
       }
+      const payments = this.payments.bind(bot, environment,
+        this.config.get<boolean>('TELEGRAM_TEST_PAYMENTS_ENABLED') === true, token, signal);
       registerTelegramMenu(bot, userId => this.customers.lookup(userId), this.catalog,
-        this.config.get<string>('TELEGRAM_BOT_SUPPORT_CONTACT') ?? '', apiSignal);
+        this.config.get<string>('TELEGRAM_BOT_SUPPORT_CONTACT') ?? '', apiSignal, payments);
       console.info('Telegram long polling started.');
+      let navigation = Promise.resolve();
+      let queued = 0;
+      let maintenance: Promise<void> | undefined;
+      let scanAfter = 0;
+      const maintain = () => {
+        if (maintenance || environment !== 'test') return;
+        const scan = Date.now() >= scanAfter;
+        if (scan) scanAfter = Date.now() + 60_000;
+        maintenance = payments.maintain(scan)
+          .catch(() => this.logger.warn('Telegram checkout maintenance will retry.'))
+          .finally(() => { maintenance = undefined; });
+      };
+      maintain();
+      const timer = setInterval(maintain, 5000);
       let offset: number | undefined;
-      while (!signal.aborted) {
-        const updates = await this.retry(() => bot.api.getUpdates({
-          offset, timeout: 25, allowed_updates: ['message', 'callback_query'],
-        }, apiSignal));
-        if (!updates.length) offset = undefined;
-        for (const update of updates) {
-          await this.retry(async () => {
-            try {
-              await bot.handleUpdate(update);
-            } catch (error) {
-              const cause = telegramError(error);
-              // An unavailable chat cannot receive a response, even if the update is replayed.
-              if (cause instanceof GrammyError && cause.method === 'sendMessage' &&
-                  [400, 403].includes(cause.error_code)) {
-                this.logger.warn('Telegram could not deliver a reply to this chat.');
-                return;
+      try {
+        while (!signal.aborted) {
+          const updates = await this.retry(() => bot.api.getUpdates({
+            offset, limit: 25, timeout: 25, allowed_updates: ['message', 'callback_query', 'pre_checkout_query'],
+          }, apiSignal));
+          // Pre-checkout answers run as soon as the batch arrives. Menu edits, invoice sends
+          // and post-payment association cannot hold up the payment protocol.
+          const answers = Promise.all(updates.flatMap(update => update.pre_checkout_query
+            ? [payments.precheckout(update.pre_checkout_query)] : []));
+          const financial = updates.filter(update => update.message?.successful_payment);
+          try {
+            for (const update of financial) {
+              for (;;) {
+                signal.throwIfAborted();
+                try {
+                  await payments.successful(update);
+                  break;
+                } catch {
+                  this.logger.warn('Telegram payment evidence could not be committed. The update remains unacknowledged.');
+                  await delay(2000, undefined, { signal });
+                }
               }
-              throw error;
             }
-          });
-          offset = update.update_id + 1;
+          } finally {
+            await answers;
+          }
+          for (const update of updates) {
+            if (update.pre_checkout_query || update.message?.successful_payment) continue;
+            // Navigation is best-effort. Buyers can repeat an action after restart, with the
+            // same confirmation carrying its durable operation identity.
+            if (queued >= 100) continue;
+            queued++;
+            navigation = navigation.then(async () => {
+              if (signal.aborted) return;
+              try {
+                await bot.handleUpdate(update);
+              } catch {
+                this.logger.warn('Telegram navigation could not be processed.');
+              }
+            }).finally(() => { queued--; });
+          }
+          const last = updates.at(-1);
+          offset = last ? last.update_id + 1 : undefined;
         }
+      } finally {
+        clearInterval(timer);
+        await Promise.all([navigation, maintenance]);
       }
     } finally {
       await lock.end();
@@ -134,6 +178,6 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
 
 @Module({
   imports: [AdminModule, ClientsModule, SourceConnectionModule],
-  providers: [TelegramCustomers, ShopCatalog, TelegramPolling],
+  providers: [TelegramCustomers, ShopCatalog, TelegramPayments, TelegramPolling],
 })
 export class TelegramModule {}

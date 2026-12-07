@@ -23,8 +23,8 @@ export class TelegramCustomers {
   }
 
   // Internal write operation for trusted callers after payment verification.
-  resolveOrCreate(userId: string) {
-    return this.db.transaction(async connection => {
+  resolveOrCreate(userId: string, transaction?: PoolClient): Promise<TelegramCustomer> {
+    const resolve = async (connection: PoolClient) => {
       // Serialize the first Customer creation for this Telegram user across transactions.
       await connection.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
         [`shop-tns:telegram-user:${userId}`]);
@@ -36,6 +36,7 @@ export class TelegramCustomers {
         INSERT INTO public.telegram_customer_identities(telegram_user_id,customer_id) VALUES($1,$2)
       `, [userId, id]);
       return { id, active: true };
-    });
+    };
+    return transaction ? resolve(transaction) : this.db.transaction(resolve);
   }
 }

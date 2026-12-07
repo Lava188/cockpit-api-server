@@ -7,6 +7,7 @@ import { Pool } from 'pg';
 import { ConfigService } from '@nestjs/config';
 import { validateConfig } from './config.js';
 import { migrate } from './database/migrate.js';
+import { migrateLocal } from './database/migrate-local.js';
 import { ClientsRepository } from './clients/clients.module.js';
 import { ApiKeysRepository } from './api-keys/api-keys.module.js';
 import { DatabaseService } from './database/database.module.js';
@@ -15,9 +16,15 @@ import { UpstreamPolicy } from './sources/upstream-policy.js';
 import { databaseOptions } from './database/connection.js';
 import { migrationOptions } from './database/connection.js';
 class CommandUnavailable extends Error {}
-loadDotEnv({ path: environmentFile(), quiet: true });
 async function main() {
   const [command, argument, expiration] = process.argv.slice(2);
+  if (command === 'migrate-local') {
+    if (argument !== 'shop_tns_staging' && argument !== 'shop_tns_telegram_test') throw new Error('Unexpected database');
+    await migrateLocal(process.env, argument);
+    console.log('Local migrations applied to ' + argument);
+    return;
+  }
+  loadDotEnv({ path: environmentFile(), quiet: true });
   if (command==='billing-recover') throw new Error('Command unavailable');
   if (['source-import','source-assign','source-replace','source-end'].includes(command)) throw new CommandUnavailable();
   const config = new ConfigService(validateConfig(process.env));

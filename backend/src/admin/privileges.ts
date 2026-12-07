@@ -267,28 +267,50 @@ const functions = [
 ] as const;
 
 type Queryable=Pick<Pool,'query'>;
-export function validateAdminPrivileges(pool: Queryable, requireTelegram = false) {
-  return validatePrivileges(pool,'admin',adminPolicy,requireTelegram);
+const telegramPaymentFunctions = [
+  'public.telegram_reserve(bigint,bigint,uuid,text,text[])',
+  'public.telegram_dispatch(uuid,bigint)',
+  'public.telegram_authorize(bigint,bigint,uuid,text,bigint,text,text[])',
+  'public.telegram_note_approval(bigint,text)',
+  'public.telegram_observe(text,bigint,text,jsonb)',
+  'public.telegram_attach_payment(uuid,uuid)',
+  'public.telegram_checkout_maintenance(bigint)',
+  'public.telegram_commerce_read(text,integer,integer)',
+] as const;
+const telegramPaymentTables = ['telegram_checkouts','telegram_payment_observations'];
+
+export function validateAdminPrivileges(pool: Queryable, requireTelegram = false, requirePayments = false) {
+  return validatePrivileges(pool,'admin',adminPolicy,requireTelegram,requirePayments);
 }
 export async function validateGatewayPrivileges(pool: Queryable) {
   await validatePrivileges(pool,'gateway',gatewayPolicy);
 }
 
-async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy, requireTelegram = false) {
+async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy,
+  requireTelegram = false, requirePayments = false) {
   const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql','019_dedicated_allocation_fulfillment.sql','020_fulfillment_safety.sql','021_subscription_execution_admission.sql','022_execution_admission_safety.sql','023_subscription_monitoring.sql','024_subscription_monitoring_safety.sql','025_operational_gateway.sql','026_internal_real_authorization.sql','027_simplified_source_onboarding.sql','028_source_driven_model_access.sql','029_source_inventory_discovery.sql','030_validated_source_import.sql','031_source_lifecycle.sql','032_commerce_dashboard_reads.sql','033_inherited_https_acceptance.sql','034_source_allocation_read.sql'];
   sourceMigrations.push('035_operations_monitoring.sql','036_complimentary_grants.sql','037_operator_timezone.sql','038_optional_catalog_codes.sql','039_grant_source_selection.sql','040_lifecycle_access.sql');
   const identityMigration='041_telegram_customer_identity.sql';
-  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version=$2 THEN checksum END AS checksum,
-    to_regclass('public.telegram_customer_identities') IS NOT NULL AS identity_table FROM public.schema_migrations
+  const paymentMigration='042_telegram_stars_checkout.sql';
+  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3) THEN checksum END AS checksum,
+    to_regclass('public.telegram_customer_identities') IS NOT NULL AS identity_table,
+    to_regclass('public.telegram_checkouts') IS NOT NULL OR to_regclass('public.telegram_payment_observations') IS NOT NULL
+      OR to_regprocedure('public.telegram_commerce_read(text,integer,integer)') IS NOT NULL AS payment_schema
+    FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
-      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version=$2`,
-    [sourceMigrations,identityMigration]);
+      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3)`,
+    [sourceMigrations,identityMigration,paymentMigration]);
   const identityApplied=migrations.rows.some(row=>row.version===identityMigration);
   if (requireTelegram || identityApplied || migrations.rows.some(row=>row.identity_table)) {
     if (!identityApplied || !migrations.rows[0].identity_table) {
       throw new Error('Application privilege validation requires migration 041 and the Telegram identity table');
     }
     sourceMigrations.push(identityMigration);
+  }
+  const paymentApplied=migrations.rows.some(row=>row.version===paymentMigration);
+  if (requirePayments || paymentApplied || migrations.rows.some(row=>row.payment_schema)) {
+    if (!paymentApplied || !identityApplied) throw new Error('Telegram payment privilege validation requires migration 042');
+    sourceMigrations.push(paymentMigration);
   }
   if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 040');
   await Promise.all(sourceMigrations.map(async file=>{
@@ -298,6 +320,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
   }));
   const telegramTable='telegram_customer_identities';
   const tables=Object.keys(adminPolicy);
+  if (paymentApplied) tables.push(...telegramPaymentTables);
   if (identityApplied) {
     tables.push(telegramTable);
     const identityColumns=['telegram_user_id','customer_id'];
@@ -346,7 +369,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
         OR EXISTS (SELECT 1 FROM aclexplode(c.relacl) WHERE grantee=0)
       )
     END LIMIT 1
-  `,[tables,[...Object.keys(protectedTables),...(identityApplied ? [telegramTable] : [])]]);
+  `,[tables,[...Object.keys(protectedTables),...(identityApplied ? [telegramTable] : []),
+    ...(paymentApplied ? telegramPaymentTables : [])]]);
   if (classes.rowCount) throw new Error('Application database role must be restricted; excessive table or sequence privileges');
 
   const result=await pool.query(`
@@ -359,7 +383,9 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
       OR p.proowner<>(SELECT relowner FROM pg_class WHERE oid='public.schema_migrations'::regclass)
       OR NOT EXISTS (SELECT 1 FROM unnest(p.proconfig) s WHERE replace(s,' ','')='search_path=pg_catalog,pg_temp')
     LIMIT 1
-  `,[functions.map(([signature])=>signature),functions.map(([,grant])=>grant===role),functions.map(([,,definer])=>definer)]);
+  `,[[...functions.map(([signature])=>signature),...(paymentApplied ? telegramPaymentFunctions : [])],
+    [...functions.map(([,grant])=>grant===role),...(paymentApplied ? telegramPaymentFunctions.map(()=>role==='admin') : [])],
+    [...functions.map(([,,definer])=>definer),...(paymentApplied ? telegramPaymentFunctions.map(()=>true) : [])]]);
   if (result.rowCount) throw new Error('Application database role must be restricted; function privileges mismatch');
 
   const triggers=await pool.query(`
@@ -405,4 +431,10 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
     LIMIT 1
   `);
   if (triggers.rowCount) throw new Error('Application privilege validation requires active Source identity and commerce guards');
+  if (paymentApplied) {
+    const evidenceGuard=await pool.query(`SELECT 1 FROM pg_trigger WHERE tgrelid='public.telegram_payment_observations'::regclass
+      AND tgname='telegram_payment_evidence_immutable' AND tgenabled IN ('O','A') AND tgtype=27
+      AND tgfoid='public.catalog_forbid_history_change()'::regprocedure`);
+    if (!evidenceGuard.rowCount) throw new Error('Telegram payment privilege validation requires immutable evidence');
+  }
 }

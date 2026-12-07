@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { App } from "antd";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -6,7 +6,7 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { api } from "../../api/client";
 import { CustomerDetail } from "./Customers";
 import { KeyDetail } from "./Keys";
-import { OrderDetail, PaymentDetail } from "./Orders";
+import { OrderDetail, OrdersAndPayments, PaymentDetail } from "./Orders";
 import { SubscriptionDetail } from "./Subscriptions";
 
 const uuid = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
@@ -21,6 +21,31 @@ const allocation = {
 };
 
 afterEach(() => vi.restoreAllMocks());
+
+it("shows a Telegram Buyer without a Customer and exposes unresolved charge evidence", async () => {
+  const checkout = { id: orderId, planName: "Test package", planVersionId: versionId, amount: "49", durationSeconds: 1200,
+    customerId: null, sourceId, sourceName: "Fixture Source", orderStatus: "PAYMENT_RECONCILIATION",
+    claimState: "QUARANTINED", invoiceState: "DISPATCH_UNCERTAIN", paymentState: "UNRESOLVED",
+    requiresReview: true, paymentDeadline: now };
+  const observation = { id: paymentId, chargeId: "synthetic-charge", environment: "test", botId: "319",
+    disposition: "AMOUNT_MISMATCH", amount: "50", currency: "XTR", checkoutId: orderId,
+    recordedAt: now, eventKey: "update:10" };
+  vi.spyOn(api, "request").mockImplementation(async path => ({
+    data: path.startsWith("/admin/telegram-commerce/checkouts?") ? [checkout]
+      : path.startsWith("/admin/telegram-commerce/observations?") ? [observation] : [],
+    limit: 20, offset: 0,
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><App><MemoryRouter initialEntries={["/orders?tab=telegram"]}>
+    <OrdersAndPayments />
+  </MemoryRouter></App></QueryClientProvider>);
+  expect(await screen.findByText("Buyer unlinked")).toBeTruthy();
+  expect(screen.getByText("Needs reconciliation")).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "Buyer unlinked" })).toBeNull();
+  fireEvent.click(screen.getByText("Payment evidence", { exact: true }));
+  expect(await screen.findByText("synthetic-charge")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Copy Telegram charge ID" })).toBeTruthy();
+});
 
 it.each([
   [`/customers/${customerId}`, [["Customer ID", customerId]]],

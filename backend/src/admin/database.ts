@@ -16,7 +16,8 @@ export class AdminDatabase implements OnModuleInit, OnModuleDestroy {
   get pool(): Pool { if (!this.connection) throw new ServiceUnavailableException('Admin API unavailable'); return this.connection; }
   async onModuleInit() {
     if (!this.connection) return;
-    await validateAdminPrivileges(this.connection, this.config.get<boolean>('TELEGRAM_BOT_ENABLED') === true);
+    await validateAdminPrivileges(this.connection, this.config.get<boolean>('TELEGRAM_BOT_ENABLED') === true,
+      this.config.get('TELEGRAM_BOT_ENVIRONMENT') === 'test');
   }
   async transaction<T>(run: (c: PoolClient)=>Promise<T>): Promise<T> {
     const c=await this.pool.connect();

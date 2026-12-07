@@ -6,8 +6,8 @@ Started from the accepted Task 2.7 Windows checkpoint. The shared Tauri client t
 
 1. Task 2.8 was Owner-accepted on 2026-12-05 within its documented scope. Desktop release and platform follow-ups remain in the Task 2.8 report.
 2. Task 3.1, including the Customer identity lifecycle correction, was Owner-accepted and committed as `dc40da159536bd13d8d4ee891f7e95c48166a58b`. Migration 041 was applied to staging.
-3. Task 3.2 implements read-only Telegram Catalog and Customer Experience. Owner review and staging acceptance are pending.
-4. Task 3.3 covers checkout, Source reservation and Telegram Stars payment.
+3. The Owner accepted Task 3.2 Telegram Catalog and Customer Experience at `fd61da1f32fe95b581cdbe65dbd4b7407cda1492`.
+4. Task 3.3 implements checkout, Source reservation and Telegram test Stars payments. Technical review accepted the design in principle. Owner acceptance is pending.
 5. Task 3.4 covers automated fulfillment and key delivery.
 6. Task 3.5 covers Customer self-service and notifications.
 7. Task 3.6 covers end-to-end acceptance.
@@ -22,11 +22,11 @@ Started on `main` at `71959057d6750b218f1266de52caceb0e7ace6c0`. The optional Ne
 
 Started on `main` at `dc40da159536bd13d8d4ee891f7e95c48166a58b`. The bot reads published subscription versions from Catalog and asks Commerce for public stock with the approved commercial HTTPS policy. Visitors can browse while Gateway is Off. The purchase button displays a payment status message. Migration 041 remains the schema checkpoint. The Admin and Gateway startup validators now check its checksum and identity table privileges when installed. [Task 3.2 details and verification](docs/task-3.2-telegram-catalog.md)
 
-### Task 3.3 integration requirement
+### Task 3.3 — Checkout, Reservation & Stars Payment
 
-A first-time Buyer can reserve an eligible Source during checkout. Store only the Telegram identity and transaction metadata needed for checkout and reconciliation. After verified payment, resolve or create the Customer, fulfill the purchase and deliver the Restricted TNS API Key and Gateway Base URL. Verified payment must remain durable if Customer resolution or fulfillment fails.
+Migration 042 keeps the canonical allowance claim on the Commerce order and permits an unlinked Buyer in the Telegram test channel. The append-only observation ledger commits trusted payment evidence before polling acknowledgment. An independent transaction resolves the Customer and creates the single test payment fact for an order awaiting fulfillment. The Admin Telegram view exposes unpaid, paid and reconciliation states. Staging remains at migration 041 pending Owner rollout. [Lifecycle, recovery and Task 3.4 handoff](docs/task-3.3-telegram-stars-checkout.md)
 
-The existing `commerce_orders.customer_id` is a required foreign key to `clients` and scopes checkout idempotency with `operation_key`. The synthetic `commerce_payment_facts` schema also requires the order's Customer ID in its composite foreign key. Task 3.3 needs a checkout and reservation ownership model with idempotency before a Customer exists, a durable verified-payment record tied to that checkout, and a way to associate the verified checkout with the resolved Customer for fulfillment. Preserve the existing reservation, payment replay and reconciliation guarantees when designing that schema adjustment.
+The Windows acceptance launcher provisions an isolated local database, an Admin login and one synthetic 1-XTR package. Live verification uses a separate Telegram Test Server account and bot. [Owner acceptance commands](docs/operator-guide.md#kiểm-tra-tích-hợp-telegram-test)
 
 # Task 2.7 — Shop TNS Admin Desktop
 

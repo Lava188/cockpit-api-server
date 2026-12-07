@@ -224,6 +224,17 @@ export class CommerceReads {
     return this.read(v.uuid(id),1,0,false,null);
   }
 
+  async telegram(kind: 'checkouts' | 'observations', query: unknown) {
+    const {limit,offset}=v.page(v.object(query,['limit','offset']));
+    try {
+      return (await this.db.pool.query('SELECT public.telegram_commerce_read($1,$2,$3) AS result',
+        [kind,limit,offset])).rows[0].result;
+    } catch (error) {
+      if ((error as { code?: string }).code==='42883') throw new ServiceUnavailableException('Telegram commerce requires migration 042');
+      businessError(error);
+    }
+  }
+
   async fulfillment(kind: 'payments'|'obligations'|'allocations', query: unknown, id?: string) {
     const detail=id!==undefined;
     const parsed=v.object(query,detail?[]:['limit','offset','customerId','orderId']);
@@ -319,6 +330,12 @@ export class CommerceReadController {
 
   @Get('orders/:orderId')
   order(@Param('orderId') id:string,@Query() query:unknown) { return this.commerce.order(id,query); }
+
+  @Get('telegram-commerce/checkouts')
+  telegramCheckouts(@Query() query:unknown) { return this.commerce.telegram('checkouts',query); }
+
+  @Get('telegram-commerce/observations')
+  telegramObservations(@Query() query:unknown) { return this.commerce.telegram('observations',query); }
 
   @Get('inventory/reservations')
   reservations(@Query() query:unknown) { return this.commerce.orders(query,true); }

@@ -104,10 +104,10 @@ npm.cmd run dev
 
 Open **http://127.0.0.1:5173**. The dashboard proxies Admin requests to **http://127.0.0.1:3000**. Run **npm run build** from **frontend/** to typecheck and package the web dashboard. [Vietnamese operator guide](docs/operator-guide.md) · [Dashboard development](frontend/README.md)
 
-The optional Telegram bot runs in the Backend and is disabled by default. In a private chat, visitors can use `/start` or `/menu` and choose **🛒 Mua gói AI Agent** to browse published packages without registering. The bot shows the exact published duration and Stars price, plus availability from the existing commercial Source inventory. Telegram checkout is planned for Task 3.3. [Telegram staging setup and smoke test](docs/operator-guide.md#task-32--kiểm-tra-danh-mục-telegram)
+The optional Telegram bot runs in the Backend and is disabled by default. Visitors can browse published packages and Source availability in a private chat without registering. Task 3.3 adds an opt-in checkout with Source reservation and Telegram Stars payments in the isolated Telegram test environment. Commercial payments remain unavailable while automated fulfillment is pending. [Telegram checkout and operator notes](docs/task-3.3-telegram-stars-checkout.md)
 
 ## Security and project status
 
 Admin sessions stay in memory. Desktop requests use a scoped native transport with TLS validation. Remote connections require HTTPS. The Gateway starts with execution off. Keep Backend environment files and supplier credentials on the server.
 
-The Admin workflows and Windows desktop core have been exercised on local staging. The Owner accepted the Task 3.1 Telegram foundation and Customer identity lifecycle. Task 3.2 Telegram catalog browsing is ready for Owner review on Windows staging. Automated customer payments and fulfillment, production deployment, and automated procurement are planned.
+The Admin workflows and Windows desktop core have been exercised on local staging. The Owner accepted Tasks 3.1 and 3.2 for Telegram navigation, Customer identity and Catalog browsing. Task 3.3 checkout and test Stars payments await Owner acceptance. The Windows acceptance launcher provisions the isolated test database and test Catalog. Automated fulfillment, production deployment and automated procurement are planned. [Owner acceptance commands](docs/operator-guide.md#kiểm-tra-tích-hợp-telegram-test)

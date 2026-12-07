@@ -545,4 +545,19 @@ REVOKE ALL ON FUNCTION public.admin_operations_executions(text,uuid,timestamptz,
   public.admin_operations_source_health(uuid[]),public.admin_operations_overview(timestamptz,timestamptz,text[]),
   public.admin_operations_eligible_sources(text[]),public.admin_operations_attention_orders(integer,integer,uuid) FROM PUBLIC, gateway_runtime;
 
+-- Migration 042 may be absent during a historical deployment or upgrade.
+DO $$ BEGIN
+  IF to_regclass('public.telegram_checkouts') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.telegram_checkouts,public.telegram_payment_observations FROM PUBLIC, gateway_runtime;
+    REVOKE ALL ON FUNCTION public.telegram_reserve(bigint,bigint,uuid,text,text[]),
+      public.telegram_dispatch(uuid,bigint),
+      public.telegram_authorize(bigint,bigint,uuid,text,bigint,text,text[]),
+      public.telegram_note_approval(bigint,text),
+      public.telegram_observe(text,bigint,text,jsonb),
+      public.telegram_attach_payment(uuid,uuid),
+      public.telegram_checkout_maintenance(bigint),
+      public.telegram_commerce_read(text,integer,integer) FROM PUBLIC, gateway_runtime;
+  END IF;
+END $$;
+
 COMMIT;

@@ -7,7 +7,7 @@ const run = (file,args)=>new Promise((resolve,reject)=>{
   const child=spawn(file,args,{windowsHide:true,stdio:'ignore'});
   child.once('error',reject);child.once('exit',code=>code===0?resolve():reject(new Error(`Test PostgreSQL command exited ${code}`)));
 });
-async function database({ migrateSchema=true, provisionRuntime=true, smoke=false }={}) {
+async function database({ migrateSchema=true, provisionRuntime=true, smoke=false, name, isolatedEnvironment=false }={}) {
   const { default: EmbeddedPostgres } = await import('embedded-postgres');
   const probe = net.createServer(); await new Promise(r=>probe.listen(0,'127.0.0.1',r));
   const port = probe.address().port; await new Promise(r=>probe.close(r));
@@ -24,9 +24,11 @@ async function database({ migrateSchema=true, provisionRuntime=true, smoke=false
   const clean=()=>rm(directory,{recursive:true,force:true,maxRetries:8,retryDelay:100});
   try { await pg.initialise(); await start(); } catch(error) { await clean(); throw error; }
   const initial = `postgresql://gateway_test:${password}@127.0.0.1:${port}/postgres`;
-  const url = smoke ? initial.replace(/\/postgres$/, '/gateway_smoke_local') : initial;
+  const databaseName = smoke ? 'gateway_smoke_local' : name;
+  if (databaseName && !/^[a-z][a-z0-9_]+$/.test(databaseName)) throw new Error('Invalid test database name');
+  const url = databaseName ? initial.replace(/\/postgres$/, '/' + databaseName) : initial;
   const { Pool } = await import('pg');
-  if (!smoke) {
+  if (!smoke && !isolatedEnvironment) {
     process.env.SOURCE_ENCRYPTION_KEYS = JSON.stringify({v1:'11'.repeat(32)});
     process.env.SOURCE_ENCRYPTION_VERSION = 'v1';
     process.env.SOURCE_FINGERPRINT_KEY = '22'.repeat(32);
@@ -43,9 +45,9 @@ async function database({ migrateSchema=true, provisionRuntime=true, smoke=false
   const close = async()=>{ await pool.end(); await stop(); await clean(); };
   let runtimeUrl;
   try {
-    if (smoke) {
+    if (databaseName) {
       const setup = new Pool({connectionString:initial});
-      try { await setup.query('CREATE DATABASE gateway_smoke_local'); } finally { await setup.end(); }
+      try { await setup.query('CREATE DATABASE ' + databaseName); } finally { await setup.end(); }
     }
     const { migrate } = await import('../dist/database/migrate.js');
     if (migrateSchema) {
@@ -59,7 +61,7 @@ async function database({ migrateSchema=true, provisionRuntime=true, smoke=false
         runtime.username='gateway_runtime';
         runtime.password=runtimePassword;
         runtimeUrl=runtime.href;
-        if (!smoke) process.env.DATABASE_URL=runtimeUrl;
+        if (!smoke && !isolatedEnvironment) process.env.DATABASE_URL=runtimeUrl;
       }
     }
     return {pool, url, runtimeUrl, restart:async()=>{ await stop(); await start(); }, close};

@@ -8,9 +8,9 @@ Started from the accepted Task 2.7 Windows checkpoint. The shared Tauri client t
 2. Task 3.1, including the Customer identity lifecycle correction, was Owner-accepted and committed as `dc40da159536bd13d8d4ee891f7e95c48166a58b`. Migration 041 was applied to staging.
 3. The Owner accepted Task 3.2 Telegram Catalog and Customer Experience at `fd61da1f32fe95b581cdbe65dbd4b7407cda1492`.
 4. Task 3.3 checkout, Source reservation and Telegram Stars payment has technical acceptance at `30e90c05d588e48a46e72acf6388c9f0a701fe4f`. Live payment verification is deferred.
-5. Task 3.4 implements automatic fulfillment and Restricted key delivery for isolated Telegram test purchases. Owner review is pending.
-6. Task 3.5 covers Customer self-service and notifications.
-7. Task 3.6 covers end-to-end acceptance.
+5. Task 3.4 technical closeout for isolated test fulfillment and Restricted key delivery is committed at `61e956d5e8f7ea7274f21f6f1899421d60ab8ce8`.
+6. Task 3.5 Customer self-service and notifications. **Technically accepted — Live Telegram payment, credential delivery and real AI Agent verification deferred**.
+7. Task 3.6 covers the remaining commercial integration and safety requirements and end-to-end verification.
 8. Task 4 covers production VPS deployment.
 9. Task 5 covers automated Source procurement.
 
@@ -31,6 +31,10 @@ Migration 042 keeps the canonical allowance claim on the Commerce order and perm
 Migration 043 extends the shared Commerce writer for a committed and matched Telegram test payment. It finalizes the existing canonical claim and commits one Subscription, one Restricted key and a credential delivery obligation. The worker processes bounded database leases. Telegram delivery runs after commit, and the original buyer can request one replacement at a time through `/recover`. Admin shows payment, fulfillment and delivery state separately. Disposable PostgreSQL and mocked Telegram transport exercise the lifecycle. [Architecture, verification and acceptance](docs/task-3.4-telegram-fulfillment.md)
 
 The Windows acceptance launcher provisions an isolated local database, an Admin login and one synthetic 1-XTR package. Live verification uses a separate Telegram Test Server account and bot. [Owner acceptance commands](docs/operator-guide.md#kiểm-tra-tích-hợp-telegram-test)
+
+### Task 3.5 — Customer Self-service and Notifications
+
+Migration 044 adds ownership-scoped Telegram package and order reads, private generation-bound recovery confirmation, an optional reminder preference, and durable notice tracking. Migration 045 corrects historical Source status. Both recovery entry points use the same confirmation. Source status is informational. Gateway authorization and canonical allocation still use the existing domain checks. Admin can retry an eligible terminal test Order through the existing worker after revalidation. [Behavior, verification, and launch gates](docs/task-3.5-telegram-self-service.md)
 
 # Task 2.7 — Shop TNS Admin Desktop
 

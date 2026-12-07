@@ -57,6 +57,8 @@ async function provision(db, password) {
 
   const { migrate } = await import('../dist/database/migrate.js');
   await migrate(db.pool);
+  // Only this disposable 20-minute demo uses short reminder thresholds.
+  await db.pool.query('INSERT INTO public.telegram_reminder_policy VALUES(1200,600,120)');
   const runtimeUrls = {};
   for (const [role, script] of [['gateway_runtime','least-privilege.sql'],['source_admin','source-admin-privileges.sql']]) {
     const rolePassword = secret();
@@ -75,7 +77,7 @@ async function provision(db, password) {
   const admin = new Pool({ connectionString:runtimeUrls.source_admin });
   const gateway = new Pool({ connectionString:runtimeUrls.gateway_runtime });
   try {
-    await Promise.all([validateAdminPrivileges(admin,true,true),validateGatewayPrivileges(gateway)]);
+    await Promise.all([validateAdminPrivileges(admin,true,true,true),validateGatewayPrivileges(gateway)]);
     const {rows:[{stock, commercial}]} = await admin.query(
       'SELECT public.telegram_test_stock($1,$2) AS stock,public.commerce_public_stock($1,$2) AS commercial',[plan,[publicEndpoint]]);
     assert.equal(stock.planVersionId,version);
@@ -100,6 +102,9 @@ async function verify(app, password) {
   const checkouts = await fetch(origin+'/admin/telegram-commerce/checkouts',{headers:{authorization:'Bearer '+token}});
   assert.equal(checkouts.status,200);
   assert.deepEqual((await checkouts.json()).data,[]);
+  const notifications = await fetch(origin+'/admin/telegram-commerce/notifications',{headers:{authorization:'Bearer '+token}});
+  assert.equal(notifications.status,200);
+  assert.deepEqual((await notifications.json()).data,[]);
   console.log('Isolated PostgreSQL migrations, ACLs, Admin login, XTR package, stock and Gateway Off verified. Telegram was disabled.');
 }
 

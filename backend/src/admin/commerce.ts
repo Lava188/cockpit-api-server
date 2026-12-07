@@ -5,7 +5,7 @@ import { internalGatewayAllowed } from '../config.js';
 import { UpstreamPolicy } from '../sources/upstream-policy.js';
 import { AdminGuard, AdminTransportGuard, type AdminRequest } from './auth.js';
 import { AdminDatabase } from './database.js';
-import { AdminActionConflict, auditedMutation, businessError } from './mutation.js';
+import { AdminActionConflict, auditedMutation, businessError, TelegramRetryConflict } from './mutation.js';
 import * as v from './validation.js';
 
 @Injectable()
@@ -227,11 +227,46 @@ export class CommerceReads {
   async telegram(kind: 'checkouts' | 'observations', query: unknown) {
     const {limit,offset}=v.page(v.object(query,['limit','offset']));
     try {
+      if (kind === 'checkouts') {
+        try {
+          return (await this.db.pool.query('SELECT public.telegram_admin_checkouts($1,$2) AS result',[limit,offset])).rows[0].result;
+        } catch (error) {
+          if ((error as { code?: string }).code!=='42883') throw error;
+        }
+      }
       return (await this.db.pool.query('SELECT public.telegram_commerce_read($1,$2,$3) AS result',
         [kind,limit,offset])).rows[0].result;
     } catch (error) {
       if ((error as { code?: string }).code==='42883') throw new ServiceUnavailableException('Telegram commerce requires migration 042');
       businessError(error);
+    }
+  }
+
+  async telegramNotifications(query: unknown) {
+    const {limit,offset}=v.page(v.object(query,['limit','offset']));
+    try {
+      return (await this.db.pool.query('SELECT public.telegram_notification_read($1,$2) AS result',[limit,offset])).rows[0].result;
+    } catch (error) {
+      if ((error as { code?: string }).code==='42883') throw new ServiceUnavailableException('Telegram notifications require migration 044');
+      businessError(error);
+    }
+  }
+
+  async retryTelegramFulfillment(actor: string, order: string, input: unknown) {
+    const id = v.uuid(order);
+    const token = v.uuid(v.object(input,['retryToken']).retryToken);
+    const approved = this.commercialEndpoints();
+    try {
+      return await auditedMutation(this.db,actor,'commerce.telegram.fulfillment.retry','order',async client=>{
+        const {rows} = await client.query('SELECT public.telegram_fulfillment_retry_request($1,$2,$3) AS result',
+          [id,token,approved]);
+        const result = rows[0].result;
+        if (!result.scheduled) throw new TelegramRetryConflict(result.reason);
+        return {id,result,metadata:{outcome:'RETRY_SCHEDULED',reason:result.previousReason,previousAttempts:result.previousAttempts}};
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code==='42883') throw new ServiceUnavailableException('Telegram fulfillment retry requires migration 044');
+      throw error;
     }
   }
 
@@ -336,6 +371,14 @@ export class CommerceReadController {
 
   @Get('telegram-commerce/observations')
   telegramObservations(@Query() query:unknown) { return this.commerce.telegram('observations',query); }
+
+  @Get('telegram-commerce/notifications')
+  telegramNotifications(@Query() query:unknown) { return this.commerce.telegramNotifications(query); }
+
+  @Post('telegram-commerce/checkouts/:orderId/retry-fulfillment')
+  retryTelegramFulfillment(@Req() request:AdminRequest,@Param('orderId') id:string,@Body() body:unknown) {
+    return this.commerce.retryTelegramFulfillment(request.admin.id,id,body);
+  }
 
   @Get('inventory/reservations')
   reservations(@Query() query:unknown) { return this.commerce.orders(query,true); }

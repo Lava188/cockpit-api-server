@@ -80,17 +80,6 @@ export class TelegramPayments {
       });
     };
 
-    const notify = async (buyer: string, matched: boolean) => {
-      try {
-        await bot.api.sendMessage(Number(buyer), matched
-          ? 'Đã ghi nhận thanh toán thử bằng Stars. Shop TNS đang xử lý cấp gói. Dùng /recover để tìm mã đơn và cấp lại khóa khi cần.'
-          : 'Đã nhận thông tin thanh toán. Shop TNS cần đối soát. Vui lòng dùng /paysupport.',
-        {}, boundedSignal(signal, 2000));
-      } catch {
-        this.logger.warn('Telegram payment notice could not be delivered.');
-      }
-    };
-
     return {
       enabled: enabledInTest,
       confirmation,
@@ -146,17 +135,13 @@ export class TelegramPayments {
         const payment = message?.successful_payment;
         if (!message || !payment) return;
         const buyer = telegramUser(message.from);
-        const result = await observe('update:' + update.update_id, {
+        await observe('update:' + update.update_id, {
           origin: 'update', buyer, payload: payment.invoice_payload, amount: String(payment.total_amount),
           fraction: '0', currency: payment.currency, charge: payment.telegram_payment_charge_id,
           time: message.date, eligible: message.chat.type === 'private' && String(message.chat.id) === buyer
             && !payment.is_recurring && !payment.is_first_recurring,
         });
-        // The evidence commit is the polling acknowledgment boundary. Association and notices are retried independently.
-        if (!result.replayed && result.state !== 'REPLAY' && buyer
-          && message.chat.type === 'private' && String(message.chat.id) === buyer) {
-          void notify(buyer, result.state === 'MATCHED');
-        }
+        // The evidence commit is the polling acknowledgment boundary. The database records any notice with the evidence.
       },
       maintain: async (scanHistory: boolean) => {
         if (environment !== 'test') return;
@@ -173,12 +158,11 @@ export class TelegramPayments {
           const payer = entry.source;
           if (payer?.type !== 'user' || payer.transaction_type !== 'invoice_payment') continue;
           const buyer = telegramUser(payer.user);
-          const result = await observe('history:' + entry.id, {
+          await observe('history:' + entry.id, {
             origin: 'history', buyer, payload: payer.invoice_payload ?? null,
             amount: String(entry.amount), fraction: String(entry.nanostar_amount ?? 0),
             currency: 'XTR', charge: entry.id, time: entry.date, eligible: payer.subscription_period === undefined,
           });
-          if (buyer && result.state === 'MATCHED' && !result.replayed) void notify(buyer,true);
         }
       },
     };

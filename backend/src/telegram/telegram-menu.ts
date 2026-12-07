@@ -3,7 +3,7 @@ import { Logger } from '@nestjs/common';
 import type { ShopCatalog } from '../catalog/shop-catalog.js';
 import type { TelegramCustomers } from './telegram-customers.js';
 import { telegramUser, type BoundTelegramPayments } from './telegram-payments.js';
-import type { BoundTelegramFulfillment } from './telegram-fulfillment.js';
+import { parseSelfService, type BoundTelegramSelfService } from './telegram-self-service.js';
 import { catalogScreen, catalogUnavailable, home, parseCatalogAction, shop } from './catalog-menu.js';
 
 const logger = new Logger('TelegramMenu');
@@ -24,10 +24,10 @@ function privateUser(ctx: Context) {
 
 export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers['lookup'], catalog: ShopCatalog, support: string,
   signal: NonNullable<Parameters<Bot['api']['getMe']>[0]>, payments?: BoundTelegramPayments,
-  fulfillment?: BoundTelegramFulfillment) {
+  selfService?: BoundTelegramSelfService) {
   const messages = new Map([
-    ['tns:packages', 'Tính năng xem gói của bạn chưa có trên bot.'],
-    ['tns:orders', 'Tính năng xem đơn hàng của bạn chưa có trên bot.'],
+    ['tns:packages', 'Bạn chưa có gói nào trên bot này.'],
+    ['tns:orders', 'Bạn chưa có đơn hàng nào trên bot này.'],
     ['tns:guide', guidance],
     ['tns:support', support ? `Liên hệ hỗ trợ: ${support}` : 'Shop TNS chưa cấu hình thông tin liên hệ hỗ trợ trên bot.'],
   ]);
@@ -88,15 +88,22 @@ export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers
       return;
     }
     if (!await canNavigate(ctx, userId)) return;
-    if (command === 'help') await ctx.reply(guidance, { reply_markup: back }, signal);
+    if (command === 'help') {
+      const screen = await selfService?.(userId,{ kind: 'guide' });
+      await ctx.reply(screen?.text ?? guidance, { reply_markup: screen?.keyboard ?? back }, signal);
+    }
     else await ctx.reply(welcome, { reply_markup: main }, signal);
   }
   bot.command('start', ctx => open(ctx, 'start'));
   bot.command('menu', ctx => open(ctx, 'menu'));
   bot.command('help', ctx => open(ctx, 'help'));
-  bot.command('paysupport', ctx => ctx.reply(privateUser(ctx) ? messages.get('tns:support')! : privateOnly,
-    { reply_markup: back }, signal));
-  if (fulfillment) {
+  bot.command('paysupport', async ctx => {
+    const userId = privateUser(ctx);
+    const screen = userId ? await selfService?.(userId,{ kind: 'general' }) : undefined;
+    await ctx.reply(userId ? screen?.text ?? messages.get('tns:support')! : privateOnly,
+      { reply_markup: screen?.keyboard ?? back },signal);
+  });
+  if (selfService) {
     bot.command('recover', async ctx => {
       const userId = privateUser(ctx);
       if (!userId) {
@@ -104,11 +111,11 @@ export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers
         return;
       }
       if (!await canNavigate(ctx, userId)) return;
-      const result = await fulfillment.recover(userId, ctx.match, ctx.update.update_id).catch(() => {
-        logger.warn('Telegram credential recovery could not be confirmed.');
-        return 'Chưa xác nhận được yêu cầu cấp lại. Kiểm tra cuộc trò chuyện hoặc dùng /paysupport.';
+      const screen = await selfService(userId,{ kind: 'recover', argument: ctx.match }).catch(() => {
+        logger.warn('Telegram credential recovery prompt could not be loaded.');
+        return { text: 'Chưa thể mở xác nhận cấp lại. Vui lòng thử lại hoặc dùng /paysupport.', keyboard: back };
       });
-      if (result) await ctx.reply(result, { protect_content: true }, signal);
+      await ctx.reply(screen.text, { reply_markup: screen.keyboard, protect_content: true }, signal);
     });
   }
 
@@ -118,8 +125,9 @@ export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers
     const action = query.data;
     const text = action && messages.get(action);
     const selection = parseCatalogAction(action);
+    const self = selfService && parseSelfService(action);
     const checkout = payments?.enabled && action?.startsWith('tns:x:');
-    const valid = query.message && query.message.date !== 0 && (action === home || text || selection || checkout);
+    const valid = query.message && query.message.date !== 0 && (action === home || text || selection || checkout || self);
     try {
       await ctx.answerCallbackQuery({ text: !userId ? privateOnly : valid ? undefined :
         'Nút này không còn hiệu lực. Vui lòng dùng /menu.' }, signal);
@@ -141,6 +149,12 @@ export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers
         return catalogUnavailable();
       });
       await editScreen(ctx, screen.text, screen.keyboard);
+    } else if (self) {
+      const screen = await selfService(userId,self).catch(() => {
+        logger.warn('Telegram self-service action could not be completed.');
+        return { text: 'Chưa xác nhận được yêu cầu. Kiểm tra cuộc trò chuyện, mở lại menu hoặc dùng /paysupport.', keyboard: back };
+      });
+      await editScreen(ctx,screen.text,screen.keyboard);
     } else if (text) {
       await ctx.reply(text, { reply_markup: back }, signal);
     } else {

@@ -17,7 +17,7 @@ export class AdminDatabase implements OnModuleInit, OnModuleDestroy {
   async onModuleInit() {
     if (!this.connection) return;
     await validateAdminPrivileges(this.connection, this.config.get<boolean>('TELEGRAM_BOT_ENABLED') === true,
-      this.config.get('TELEGRAM_BOT_ENVIRONMENT') === 'test');
+      this.config.get('TELEGRAM_BOT_ENVIRONMENT') === 'test', this.config.get<boolean>('TELEGRAM_BOT_ENABLED') === true);
   }
   async transaction<T>(run: (c: PoolClient)=>Promise<T>): Promise<T> {
     const c=await this.pool.connect();

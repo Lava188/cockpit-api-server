@@ -712,3 +712,33 @@ DO $$ BEGIN
     public.telegram_paid_references(bigint,bigint) TO source_admin;
   END IF;
 END $$;
+
+DO $$ BEGIN
+  IF to_regclass('public.telegram_notifications') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.telegram_notifications, public.telegram_notification_preferences, public.telegram_reminder_policy FROM PUBLIC, source_admin;
+    REVOKE ALL ON FUNCTION public.telegram_checkout_labels(),
+    public.telegram_owned_orders(bigint,bigint,text),
+    public.telegram_recovery_status(bigint,uuid),
+    public.telegram_confirm_recovery(bigint,bigint,text,integer,uuid,uuid,text),
+    public.telegram_customer_orders(bigint,bigint,text,text,integer),
+    public.telegram_customer_packages(bigint,bigint,text,uuid,text,integer,text,text[]),
+    public.telegram_reminder_preference(bigint,bigint,text,boolean),
+    public.telegram_schedule_expiry(uuid),
+    public.telegram_record_notification(),
+    public.telegram_notification_useful(public.telegram_notifications),
+    public.telegram_claim_notification(bigint),
+    public.telegram_finish_notification(bigint,uuid,integer,text,bigint,integer),
+    public.telegram_notification_read(integer,integer),
+    public.telegram_fulfillment_retry_request(uuid,uuid,text[]),
+    public.telegram_admin_checkouts(integer,integer) FROM PUBLIC, source_admin;
+    GRANT EXECUTE ON FUNCTION public.telegram_confirm_recovery(bigint,bigint,text,integer,uuid,uuid,text),
+    public.telegram_customer_orders(bigint,bigint,text,text,integer),
+    public.telegram_customer_packages(bigint,bigint,text,uuid,text,integer,text,text[]),
+    public.telegram_reminder_preference(bigint,bigint,text,boolean),
+    public.telegram_claim_notification(bigint),
+    public.telegram_finish_notification(bigint,uuid,integer,text,bigint,integer),
+    public.telegram_notification_read(integer,integer),
+    public.telegram_fulfillment_retry_request(uuid,uuid,text[]),
+    public.telegram_admin_checkouts(integer,integer) TO source_admin;
+  END IF;
+END $$;

@@ -280,3 +280,12 @@ Settings checks Gateway database connectivity separately from Gateway readiness.
 `GET /admin/telegram-commerce/checkouts?limit=20&offset=0` returns a paged checkout projection. Migration 043 adds `reference`, `environment`, `syntheticOnly`, `fulfillmentState`, `fulfillmentAttempts`, `fulfillmentReason`, fulfillment attempt and retry timestamps, and `fulfilledAt`. It exposes identifiers for the Customer, canonical allowance, allocation, Source assignment, Subscription and Restricted key when available. `deliveryState`, `deliveryGeneration`, `deliveryAttemptedAt` and `deliveryResolvedAt` report the current credential generation. `TELEGRAM_ACCEPTED` means the Bot API accepted the message. It carries no read receipt.
 
 `GET /admin/telegram-commerce/observations?limit=20&offset=0` exposes append-only payment evidence and dispositions. A conflicting checkout can have recorded payment evidence and still require reconciliation. Payment and allocation detail endpoints retain their existing routes. Allocation metadata adds `telegramDeliveryState` when applicable. The Admin read APIs return key metadata and never return the plaintext issued by Telegram fulfillment or recovery.
+
+
+### Task 3.5 Telegram operations
+
+| Admin endpoint | Contract |
+| --- | --- |
+| GET `/telegram-commerce/checkouts` | Adds a nullable `retryToken` for isolated test checkouts with a candidate terminal failure. The request revalidates current eligibility. |
+| POST `/telegram-commerce/checkouts/:orderId/retry-fulfillment` | Body `{retryToken}`. Returns `{scheduled:true,previousReason,previousAttempts}` and writes the retry audit event atomically. A stale lease, unresolved payment, expired interval or ineligible reserved Source returns 409 with a safe code. |
+| GET `/telegram-commerce/notifications` | Paginated notice metadata with Checkout and Subscription references, test provenance, notice type, send state, attempts, retry time and safe reason. Requires migration 044. |

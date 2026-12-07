@@ -1,12 +1,13 @@
 import { CopyableValue, identifierField } from "../../components/IdentifierValue";
 import { useState } from "react";
-import { Alert, Segmented, Tabs } from "antd";
+import { Alert, App, Button, Segmented, Tabs } from "antd";
 import { Link, useParams, useSearchParams } from "react-router";
+import { api, ApiError } from "../../api/client";
 import { PageTitle } from "../../components/shared";
 import { CatalogTable, QueryContent } from "../catalog/shared";
 import { durationLabel } from "../catalog/terms";
 import { label } from "../sources/data";
-import { keyLink, subscriptionLink, useCommercePage, useCommerceRead, type Allocation, type Fulfillment, type Order, type Payment } from "./data";
+import { keyLink, subscriptionLink, useCommercePage, useCommerceRead, useCommerceRefresh, type Allocation, type Fulfillment, type Order, type Payment } from "./data";
 import { CustomerLink, CustomerPicker, EffectiveAccess, lifecycleLabel, RecordDetails, RecordScope, State, when } from "./shared";
 
 function orderPayment(order: Order) {
@@ -47,7 +48,7 @@ export function OrdersAndPayments() {
   const [params, setParams] = useSearchParams();
   return <>
     <PageTitle title="Orders & Payments" description="Review reservations, verified payment records and delivery outcomes." />
-    <Alert type="info" showIcon title="Commerce records are read-only in the dashboard." />
+    <Alert type="info" showIcon title="Eligible test checkout exceptions can be retried from the Telegram tab." />
     <CommerceTabs key={params.toString()} tab={params.get("tab") ?? undefined} view={params.get("view") ?? undefined}
       changeTab={tab => setParams(tab === "orders" ? {} : { tab }, { replace: true })} />
   </>;
@@ -80,7 +81,7 @@ type TelegramCheckout = {
   lastFulfillmentAttemptAt?: string | null; nextFulfillmentAttemptAt?: string | null; fulfilledAt?: string | null;
   subscriptionId?: string | null; allowanceId?: string | null; allocationId?: string | null; assignmentId?: string | null;
   keyId?: string | null; deliveryGeneration?: number | null; deliveryState?: string;
-  deliveryAttemptedAt?: string | null; deliveryResolvedAt?: string | null;
+  deliveryAttemptedAt?: string | null; deliveryResolvedAt?: string | null; retryToken?: string | null;
 };
 const telegramDeliveryLabels: Record<string, string> = {
   NOT_STARTED: "Not started",
@@ -98,10 +99,12 @@ type TelegramObservation = {
 };
 
 function TelegramCommerce() {
-  const [view, setView] = useState<"Checkouts" | "Payment evidence">("Checkouts");
+  const [view, setView] = useState<"Checkouts" | "Payment evidence" | "Notifications">("Checkouts");
   return <>
-    <Segmented aria-label="Telegram commerce view" value={view} options={["Checkouts", "Payment evidence"]} onChange={setView} />
-    {view === "Checkouts" ? <TelegramCheckoutTable /> : <TelegramObservationTable />}
+    <Segmented aria-label="Telegram commerce view" value={view} options={["Checkouts", "Payment evidence", "Notifications"]} onChange={setView} />
+    {view === "Checkouts" && <TelegramCheckoutTable />}
+    {view === "Payment evidence" && <TelegramObservationTable />}
+    {view === "Notifications" && <TelegramNotificationTable />}
   </>;
 }
 
@@ -142,6 +145,7 @@ function TelegramCheckoutTable() {
         {row.lastFulfillmentAttemptAt && <div>Last attempt {when(row.lastFulfillmentAttemptAt)}</div>}
         {row.nextFulfillmentAttemptAt && <div>Retry after {when(row.nextFulfillmentAttemptAt)}</div>}
         {row.fulfillmentReason && row.fulfillmentState === "NEEDS_ATTENTION" && <div>{reasonText(row.fulfillmentReason)}</div>}
+        {row.retryToken && <TelegramRetryButton orderId={row.id} reference={row.reference} retryToken={row.retryToken} />}
         {row.fulfilledAt && <div>{when(row.fulfilledAt)}</div>}
         {row.customerId && row.subscriptionId && <Link to={subscriptionLink(row.customerId, row.subscriptionId)}>View subscription</Link>}
       </> },
@@ -150,6 +154,57 @@ function TelegramCheckoutTable() {
         {row.deliveryAttemptedAt && <div>Attempted {when(row.deliveryAttemptedAt)}</div>}
         {row.deliveryResolvedAt && <div>Recorded {when(row.deliveryResolvedAt)}</div>}
         {row.customerId && row.keyId && <Link to={keyLink(row.customerId, row.keyId)}>View key · generation {row.deliveryGeneration}</Link>}
+      </> },
+    ]} />;
+}
+
+function TelegramRetryButton({ orderId, reference, retryToken }: { orderId:string; reference?:string; retryToken:string }) {
+  const { modal, message } = App.useApp();
+  const refresh = useCommerceRefresh();
+
+  return <Button size="small" onClick={() => modal.confirm({
+    title: "Retry fulfillment for this test order?",
+    content: `The worker will recheck payment and fulfill the original reserved allowance if eligible.${reference ? " Order " + reference + "." : ""}`,
+    okText: "Schedule retry",
+    onOk: async () => {
+      try {
+        await api.request(`/admin/telegram-commerce/checkouts/${encodeURIComponent(orderId)}/retry-fulfillment`,
+          { method:"POST", body:{ retryToken } });
+        void message.success("Fulfillment retry scheduled. The request is recorded in Audit.");
+      } catch (error) {
+        const reason = error instanceof ApiError ? error.message : undefined;
+        void message.error(reason ?? "Could not schedule fulfillment retry. Review the current checkout status.");
+      } finally {
+        await refresh();
+      }
+    },
+  })}>Retry fulfillment</Button>;
+}
+
+type TelegramNotification = {
+  id:string; orderId:string; reference:string; subscriptionId:string|null; environment:string;
+  kind:string; state:string; attempts:number; dueAt:string; nextAttemptAt:string|null; reason:string|null;
+};
+
+function TelegramNotificationTable() {
+  const [page,setPage] = useState(1);
+  const query = useCommercePage<TelegramNotification>("/admin/telegram-commerce/notifications",page);
+  return <CatalogTable query={query} rowKey="id" page={page} setPage={setPage} width={850}
+    empty="No Telegram notifications recorded." columns={[
+      { title:"Notification", render:(_,row) => <>{label(row.kind)}<div>{label(row.environment)}</div></> },
+      { title:"Order", render:(_,row) => <>
+        <CopyableValue label="Customer order reference" value={row.reference} />
+        <div><CopyableValue label="Checkout ID" value={row.orderId} /></div>
+        {row.subscriptionId && <div><CopyableValue label="Subscription ID" value={row.subscriptionId} /></div>}
+      </> },
+      { title:"Delivery", render:(_,row) => <>
+        <State value={row.state === "ACCEPTED" ? "Accepted by Telegram" : label(row.state)} />
+        <div>Attempts {row.attempts}</div>
+        {row.reason && <div>{label(row.reason)}</div>}
+      </> },
+      { title:"Timing", render:(_,row) => <>
+        <div>Due {when(row.dueAt)}</div>
+        {row.nextAttemptAt && row.attempts>0 && <div>Retry after {when(row.nextAttemptAt)}</div>}
       </> },
     ]} />;
 }

@@ -12,6 +12,8 @@ import { SourceConnectionModule } from '../sources/source-connection.module.js';
 import { TelegramCustomers } from './telegram-customers.js';
 import { registerTelegramMenu } from './telegram-menu.js';
 import { TelegramPayments } from './telegram-payments.js';
+import { TelegramNotifications } from './telegram-notifications.js';
+import { TelegramSelfService } from './telegram-self-service.js';
 import { TelegramFulfillment } from './telegram-fulfillment.js';
 
 function telegramError(error: unknown) {
@@ -26,7 +28,8 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
 
   constructor(private readonly config: ConfigService, private readonly customers: TelegramCustomers,
     private readonly catalog: ShopCatalog, private readonly payments: TelegramPayments,
-    private readonly fulfillment: TelegramFulfillment) {}
+    private readonly fulfillment: TelegramFulfillment, private readonly selfService: TelegramSelfService,
+    private readonly notifications: TelegramNotifications) {}
 
   onApplicationBootstrap() {
     if (!this.config.get<boolean>('TELEGRAM_BOT_ENABLED') || this.worker) return;
@@ -109,12 +112,14 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
         this.config.get<boolean>('TELEGRAM_TEST_PAYMENTS_ENABLED') === true, token, signal);
       const fulfillment = this.fulfillment.bind(bot, signal);
       registerTelegramMenu(bot, userId => this.customers.lookup(userId), this.catalog,
-        this.config.get<string>('TELEGRAM_BOT_SUPPORT_CONTACT') ?? '', apiSignal, payments, fulfillment);
+        this.config.get<string>('TELEGRAM_BOT_SUPPORT_CONTACT') ?? '', apiSignal, payments,
+        this.selfService.bind(String(bot.botInfo.id), environment, token, fulfillment));
       console.info('Telegram long polling started.');
       let navigation = Promise.resolve();
       let queued = 0;
       let maintenance: Promise<void> | undefined;
       let fulfillmentWork: Promise<void> | undefined;
+      let notificationWork: Promise<void> | undefined;
       let scanAfter = 0;
       const maintain = () => {
         if (maintenance || environment !== 'test') return;
@@ -130,9 +135,15 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
           .catch(() => this.logger.warn('Telegram fulfillment maintenance will retry.'))
           .finally(() => { fulfillmentWork = undefined; });
       };
-      maintain();
-      fulfill();
-      const timer = setInterval(() => { maintain(); fulfill(); }, 5000);
+      const notify = () => {
+        if (notificationWork || environment !== 'test') return;
+        notificationWork = this.notifications.dispatch(bot,signal)
+          .catch(() => this.logger.warn('Telegram notification maintenance will retry.'))
+          .finally(() => { notificationWork = undefined; });
+      };
+      const tick = () => { maintain(); fulfill(); notify(); };
+      tick();
+      const timer = setInterval(tick,5000);
       let offset: number | undefined;
       try {
         while (!signal.aborted) {
@@ -180,7 +191,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
         }
       } finally {
         clearInterval(timer);
-        await Promise.all([navigation, maintenance, fulfillmentWork]);
+        await Promise.all([navigation, maintenance, fulfillmentWork, notificationWork]);
       }
     } finally {
       await lock.end();
@@ -190,6 +201,6 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
 
 @Module({
   imports: [AdminModule, ApiKeysModule, ClientsModule, SourceConnectionModule],
-  providers: [TelegramCustomers, ShopCatalog, TelegramPayments, TelegramFulfillment, TelegramPolling],
+  providers: [TelegramCustomers, ShopCatalog, TelegramPayments, TelegramFulfillment, TelegramSelfService, TelegramNotifications, TelegramPolling],
 })
 export class TelegramModule {}

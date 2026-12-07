@@ -18,7 +18,7 @@ async function migrateThrough(t,pool,latest) {
 
 function assertCurrentMigrationHistory(current,historical) {
   assert.deepEqual(current.map(record=>Number(record.version.slice(0,3))),
-    Array.from({length:43},(_,index)=>index+1));
+    Array.from({length:45},(_,index)=>index+1));
   assert.deepEqual(current.slice(0,historical.length),historical);
 }
 

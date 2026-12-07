@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { App } from "antd";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -52,6 +52,33 @@ it("shows a Telegram Buyer without a Customer and exposes unresolved charge evid
   fireEvent.click(screen.getByText("Payment evidence", { exact: true }));
   expect(await screen.findByText("synthetic-charge")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Copy Telegram charge ID" })).toBeTruthy();
+});
+
+it("schedules only an eligible Telegram checkout retry and displays safe notification metadata", async () => {
+  const retryToken = uuid(50);
+  const retry = `/admin/telegram-commerce/checkouts/${orderId}/retry-fulfillment`;
+  const checkout = { id: orderId, planName: "Test package", planVersionId: versionId, amount: "1", durationSeconds: 1200,
+    customerId, customerName: "Test Customer", sourceId, sourceName: "Fixture Source", orderStatus: "PAID_PENDING_FULFILLMENT",
+    claimState: "QUARANTINED", invoiceState: "SENT", paymentState: "VERIFIED_PAID", requiresReview: true,
+    paymentDeadline: now, reference: "0123456789ABCDEF0123", fulfillmentState: "NEEDS_ATTENTION", retryToken };
+  const notification = { id: uuid(51), orderId, reference: checkout.reference, subscriptionId: entitlementId,
+    kind: "RECOVERY_REQUIRED", environment: "test", state: "ACCEPTED", attempts: 1, dueAt: now, reason: null };
+  const request = vi.spyOn(api, "request").mockImplementation(async path => {
+    if (path === retry) return { scheduled:true };
+    return { data: path.startsWith("/admin/telegram-commerce/notifications?") ? [notification] : [checkout], limit:20, offset:0 };
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><App><MemoryRouter initialEntries={["/orders?tab=telegram"]}>
+    <OrdersAndPayments />
+  </MemoryRouter></App></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole("button", { name:"Retry fulfillment" }));
+  expect(request.mock.calls.some(([path]) => path === retry)).toBe(false);
+  fireEvent.click(await screen.findByRole("button", { name:"Schedule retry" }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith(retry,{ method:"POST", body:{ retryToken } }));
+  fireEvent.click(screen.getByText("Notifications",{ exact:true }));
+  expect(await screen.findByText("Accepted by Telegram")).toBeTruthy();
+  expect(screen.getByText("Attempts 1")).toBeTruthy();
+  expect(screen.getByRole("button",{ name:"Copy Customer order reference" })).toBeTruthy();
 });
 
 it.each([

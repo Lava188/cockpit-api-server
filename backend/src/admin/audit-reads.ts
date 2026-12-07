@@ -11,6 +11,7 @@ const codes=[
   'CLAIM_RELEASED','PRICE_MISMATCH','CURRENCY_MISMATCH','FREE_PURCHASE_UNAVAILABLE',
   'PAYMENT_BEFORE_AUTHORIZATION','PAYMENT_AFTER_DEADLINE','ADDITIONAL_PAYMENT',
   'APPROVED','REJECTED','REVOKED','ACTIVE','DISABLED',
+  'DATABASE_RETRY_EXHAUSTED','CUSTOMER_DISABLED','SOURCE_DISABLED','ALLOWANCE_DISPUTED','COMPATIBILITY_LOST','RETRY_SCHEDULED',
 ].map(code=>`'${code}'`).join(',');
 
 const knownCode=(expression:string) => `CASE WHEN ${expression} IN (${codes}) THEN ${expression} END`;
@@ -26,6 +27,8 @@ export const auditColumns=`a.id,a.admin_id,u.display_name AS actor_name,a.action
     'caseId',CASE WHEN a.metadata#>>'{request,caseId}' ~* '${uuidPattern}' THEN a.metadata#>>'{request,caseId}' END,
     'active',CASE WHEN jsonb_typeof(a.metadata->'active')='boolean' THEN a.metadata->'active' END,
     'modelCount',CASE WHEN a.metadata->>'modelCount' ~ '^[0-9]{1,4}$' THEN (a.metadata->>'modelCount')::integer END,
+    'previousAttempts',CASE WHEN a.action='commerce.telegram.fulfillment.retry' AND a.metadata->>'previousAttempts' ~ '^[1-8]$'
+      THEN (a.metadata->>'previousAttempts')::integer END,
     'generation',CASE WHEN a.metadata->>'generation' ~ '^[0-9]{1,9}$' THEN (a.metadata->>'generation')::integer END,
     'upstreamHttpStatus',CASE WHEN a.metadata#>>'{request,upstreamHttpStatus}' ~ '^[1-5][0-9]{2}$'
       THEN (a.metadata#>>'{request,upstreamHttpStatus}')::integer END,

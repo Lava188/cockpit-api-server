@@ -4,6 +4,25 @@ import type { PoolClient } from 'pg';
 import type { AdminDatabase } from './database.js';
 import type { Input } from './validation.js';
 
+export const telegramRetryErrors = {
+  RETRY_UNAVAILABLE: 'The checkout is no longer eligible for retry.',
+  PAYMENT_RECONCILIATION: 'The payment must be reconciled before fulfillment can resume.',
+  CUSTOMER_DISABLED: 'The Customer is disabled.',
+  SOURCE_DISABLED: 'The reserved Source is disabled.',
+  INVALID_RESERVED_CLAIM: 'The original reserved claim cannot be used.',
+  SUBSCRIPTION_INTERVAL_ELAPSED: 'The purchased validity interval has elapsed.',
+  COMPATIBILITY_LOST: 'The reserved Source still fails fulfillment eligibility.',
+  OUTSIDE_TEST_SCOPE: 'Fulfillment retry is only available for isolated Telegram test orders.',
+} as const;
+
+export class TelegramRetryConflict extends ConflictException {
+  readonly reason: keyof typeof telegramRetryErrors;
+  constructor(reason: string) {
+    super('Telegram fulfillment retry unavailable');
+    this.reason = Object.hasOwn(telegramRetryErrors,reason) ? reason as keyof typeof telegramRetryErrors : 'RETRY_UNAVAILABLE';
+  }
+}
+
 export class AdminActionConflict extends ConflictException {
   constructor(readonly reason: 'customer_disabled'|'entitlement_outside_customer'|'package_key_scope'
     |'grant_customer_disabled'|'grant_package_unavailable'|'grant_source_unavailable'|'grant_selected_source_unavailable'

@@ -259,10 +259,14 @@ Trong `backend/`, chạy `npm.cmd run test:telegram`. Bộ kiểm thử tạo Po
 
 Trong **Orders & Payments → Telegram → Checkouts**, kiểm tra trạng thái thanh toán, cấp gói và gửi khóa. **Accepted by Telegram** nghĩa là API Telegram đã nhận tin. Bot gửi khóa qua cuộc trò chuyện riêng. Khách có thể dùng `/recover` để lấy mã đơn đã thanh toán và `/recover <mã đơn>` để cấp lại khóa. Khóa cũ bị thu hồi khi cấp lại. Dùng **Payment evidence** khi có trạng thái cần đối soát. [Trạng thái và xử lý ngoại lệ](task-3.4-telegram-fulfillment.md)
 
-### Owner nâng cấp staging lên 043 sau khi duyệt
+<a name="owner-nâng-cấp-staging-lên-043-sau-khi-duyệt"></a>
 
-1. Dừng Backend và worker. Giữ container và volume PostgreSQL hiện tại. Sao lưu ngoài repository với tên `shop_tns_staging-before-043-<timestamp>.dump`, kiểm tra archive và xác minh khôi phục vào database dùng một lần theo quy trình đã có. [Quy trình sao lưu](task-2.3-source-inventory-model-discovery.md#owner-acceptance)
-2. Mở PowerShell riêng và chạy các lệnh sau. Chạy một lần từ checkpoint đã xác minh 041 hoặc 042. Migration runner kiểm tra ba URL, địa chỉ loopback, cổng 5432, tên database, Owner và các role. Từ 041, runner áp dụng tuần tự 042 rồi 043.
+<a name="owner-nâng-cấp-staging-lên-044-sau-khi-duyệt"></a>
+
+### Owner nâng cấp staging lên 045 sau khi duyệt
+
+1. Dừng Backend và worker. Giữ container và volume PostgreSQL hiện tại. Sao lưu ngoài repository với tên `shop_tns_staging-before-045-<timestamp>.dump`, kiểm tra archive và xác minh khôi phục vào database dùng một lần theo quy trình đã có. [Quy trình sao lưu](task-2.3-source-inventory-model-discovery.md#owner-acceptance)
+2. Mở PowerShell riêng và chạy các lệnh sau. Chạy một lần từ checkpoint đã xác minh 041, 042, 043 hoặc 044. Migration runner kiểm tra ba URL, địa chỉ loopback, cổng 5432, tên database, Owner và các role. Từ 041, runner áp dụng tuần tự 042, 043, 044 rồi 045.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -277,9 +281,20 @@ npm.cmd run migrate:staging
 if ($LASTEXITCODE -ne 0) { throw 'Checked staging migration failed' }
 $checkpoint = "SELECT version FROM public.schema_migrations ORDER BY version DESC LIMIT 1;"
 $version = $checkpoint | docker exec -i cockpit-api-server-postgres-1 sh -c 'exec psql -X -v ON_ERROR_STOP=1 -At -U ${POSTGRES_USER:?} -d shop_tns_staging'
-if ($LASTEXITCODE -ne 0 -or $version -ne '043_telegram_fulfillment.sql') {
-  throw 'Staging migration 043 was not confirmed'
+if ($LASTEXITCODE -ne 0 -or $version -ne '045_telegram_package_source_status.sql') {
+  throw 'Staging migration 045 was not confirmed'
 }
 ```
 
 3. Đóng phiên PowerShell migration để bỏ quyền Owner. Mở phiên mới, đặt `TELEGRAM_TEST_PAYMENTS_ENABLED=false` và chạy `npm.cmd run start:staging` trong `backend/`. Lệnh nạp cấu hình runtime giới hạn và giữ Gateway Off. Kiểm tra Backend và Dashboard khởi động với hai role runtime. Thanh toán thử và dữ liệu thử chỉ dùng database cô lập.
+
+
+## Task 3.5 — Tự phục vụ và thông báo trên Telegram
+
+Mở chat riêng và dùng `/menu`. **Gói của tôi** hiển thị các gói riêng biệt, thời hạn và quyền truy cập hiện tại. **Đơn hàng của tôi** hiển thị cả hóa đơn thử của chính Người mua trước khi có Customer. Chọn mã đơn để xem riêng trạng thái thanh toán, cấp gói và gửi khóa. Nếu đã thanh toán và đơn cần xử lý, dùng **Hỗ trợ đơn hàng** hoặc `/paysupport` và cung cấp mã đơn. Giữ kín API Key và mật khẩu.
+
+Muốn thay khóa, mở gói hoặc đơn đã cấp, chọn **Cấp lại API Key**, rồi xác nhận. Khóa cũ bị thu hồi khi giao dịch cấp lại thành công. Thời hạn và nguồn của gói giữ theo lần mua gốc. Lệnh `/recover <mã đơn>` mở cùng bước xác nhận. Chờ ít nhất một phút sau khi xác định kết quả lần gửi gần nhất. Giới hạn thử nghiệm là năm lần thay khóa trên một đơn. Mở **Tùy chọn nhắc hết hạn** để bật hoặc tắt thông báo nhắc trước hạn trong Bot thử nghiệm.
+
+Trong **Orders & Payments → Telegram → Checkouts**, xử lý nguyên nhân trước khi chọn **Retry fulfillment**. Backend xác minh lại khoản thanh toán, Customer, Source, lần thử và thời hạn, rồi đưa đơn gốc lại vào lịch của worker. Kiểm tra sự kiện `commerce.telegram.fulfillment.retry` trong **Audit**. Dùng **Telegram → Notifications** để xem loại thông báo, kết quả, số lần thử và lịch thử lại. **Accepted by Telegram** là xác nhận từ Bot API.
+
+Backend bật Telegram cần checkpoint 045. Staging bền vững được ghi nhận lần cuối ở 041. Checkpoint hiện tại chưa được xác minh lại. Sau khi Owner duyệt lịch nâng cấp, dùng kiểm tra đúng danh tính cơ sở dữ liệu và lệnh `migrate:staging` trong quy trình Task 3.4. Kết quả dự kiến sau khi nâng cấp là `045_telegram_package_source_status.sql`, rồi kiểm tra lại quyền và khởi động với Gateway Off. Task 3.5 đã được chấp nhận về kỹ thuật dựa trên rà soát mã nguồn và kết quả kiểm thử đã ghi nhận với cơ sở dữ liệu dùng một lần. Xác minh thanh toán Telegram, gửi khóa và chạy AI Agent thực tế vẫn được hoãn. Thanh toán thương mại vẫn tắt. [Task 3.5](task-3.5-telegram-self-service.md)

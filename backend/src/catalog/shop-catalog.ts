@@ -8,7 +8,7 @@ export const shopPageSize = 6;
 
 type Node = { id: string; name: string };
 type Product = Node & { categoryId: string };
-type Tier = Node & { productId: string; categoryId: string };
+type Tier = Node & { productId: string; productName: string; categoryId: string };
 type Package = Node & {
   versionId: string;
   categoryId: string;
@@ -60,7 +60,7 @@ export class ShopCatalog {
   }
 
   tiers(categoryId: string, productId: string, offset: number) {
-    return this.list<Tier>('tier.id,tier.name,product.id AS "productId",category.id AS "categoryId"',
+    return this.list<Tier>('tier.id,tier.name,product.id AS "productId",product.name AS "productName",category.id AS "categoryId"',
       'AND category.id=$1 AND product.id=$2', [categoryId, productId], offset);
   }
 

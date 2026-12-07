@@ -51,7 +51,7 @@ function shorten(text: string, length: number) {
   return chars.length > length ? chars.slice(0, length - 1).join('') + '…' : text;
 }
 
-function duration(seconds: number) {
+export function duration(seconds: number) {
   const parts: string[] = [];
   for (const [size, label] of [[86400, 'ngày'], [3600, 'giờ'], [60, 'phút'], [1, 'giây']] as const) {
     const value = Math.floor(seconds / size);
@@ -117,7 +117,7 @@ export async function catalogScreen(catalog: ShopCatalog, action: Selection,
     case 't': {
       const ids = [action.category, action.product];
       const rows = await catalog.tiers(action.category, action.product, action.offset);
-      return listPage(rows, action.offset, rows.length ? 'Chọn cấp dịch vụ.'
+      return listPage(rows, action.offset, rows.length ? shorten(rows[0].productName,150) + '\n\nChọn cấp dịch vụ.'
         : 'Trang này chưa có cấp dịch vụ với gói đã công bố.',
       row => shorten(row.name, 60), row => pageAction('l', [row.productId, row.id]),
       offset => pageAction('t', ids, offset), pageAction('p', [action.category]));
@@ -129,7 +129,7 @@ export async function catalogScreen(catalog: ShopCatalog, action: Selection,
       return listPage(rows, action.offset, first
         ? `${first.productName} · ${first.tierName}\n\nChọn gói theo thời hạn, giá và tình trạng nguồn.`
         : 'Trang này chưa có gói đã công bố.',
-      row => `${shorten(row.name, 32)} · ${priceLabel(row.price)} · ${stockLabel(row.available)}`,
+      row => `${shorten(row.name, 32)} · ${duration(row.durationSeconds)} · ${priceLabel(row.price)} · ${stockLabel(row.available)}`,
       row => detailAction('d', row.tierId, row.versionId), offset => pageAction('l', ids, offset),
       first ? pageAction('t', [first.categoryId, first.productId]) : shop);
     }
@@ -158,7 +158,7 @@ export async function catalogScreen(catalog: ShopCatalog, action: Selection,
         'Thời hạn sẽ bắt đầu khi thanh toán thành công được xác minh. Khi tính năng mua và giao gói hoạt động, ' +
           'bạn sẽ nhận Restricted TNS API Key và Gateway Base URL để cấu hình công cụ tương thích.',
         action.screen === 'b' && checkout
-          ? (validStars(row.price) ? 'Điều khoản thử nghiệm (test-v1). Chỉ dùng Stars thử nghiệm. Gói và khóa API chưa được giao trong đợt thử này.'
+          ? (validStars(row.price) ? 'Điều khoản thử nghiệm (test-v1). Chỉ dùng Stars thử nghiệm. Gói và khóa API thử nghiệm không dùng để chạy suy luận AI.'
             : 'Giá của gói nằm ngoài giới hạn hóa đơn thử.') + '\nHỗ trợ thanh toán: /paysupport · ' + checkout.support
           : action.screen === 'b' ? paymentPending : 'Tình trạng nguồn có thể thay đổi.',
       ];

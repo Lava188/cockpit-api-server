@@ -296,30 +296,54 @@ const telegramFulfillmentFunctions = [
 const telegramFulfillmentTables = ['telegram_fulfillment_work','telegram_credential_deliveries'];
 
 
-export function validateAdminPrivileges(pool: Queryable, requireTelegram = false, requirePayments = false) {
-  return validatePrivileges(pool,'admin',adminPolicy,requireTelegram,requirePayments);
+const telegramSelfServiceFunctions = [
+  ['public.telegram_checkout_labels()',false],
+  ['public.telegram_owned_orders(bigint,bigint,text)',false],
+  ['public.telegram_recovery_status(bigint,uuid)',false],
+  ['public.telegram_confirm_recovery(bigint,bigint,text,integer,uuid,uuid,text)',true],
+  ['public.telegram_customer_orders(bigint,bigint,text,text,integer)',true],
+  ['public.telegram_customer_packages(bigint,bigint,text,uuid,text,integer,text,text[])',true],
+  ['public.telegram_reminder_preference(bigint,bigint,text,boolean)',true],
+  ['public.telegram_schedule_expiry(uuid)',false],
+  ['public.telegram_record_notification()',false],
+  ['public.telegram_notification_useful(public.telegram_notifications)',false],
+  ['public.telegram_claim_notification(bigint)',true],
+  ['public.telegram_finish_notification(bigint,uuid,integer,text,bigint,integer)',true],
+  ['public.telegram_notification_read(integer,integer)',true],
+  ['public.telegram_fulfillment_retry_request(uuid,uuid,text[])',true],
+  ['public.telegram_admin_checkouts(integer,integer)',true],
+] as const;
+const telegramSelfServiceTables = ['telegram_notifications', 'telegram_notification_preferences', 'telegram_reminder_policy'];
+
+export function validateAdminPrivileges(pool: Queryable, requireTelegram = false, requirePayments = false, requireSelfService = false) {
+  return validatePrivileges(pool,'admin',adminPolicy,requireTelegram,requirePayments,requireSelfService);
 }
 export async function validateGatewayPrivileges(pool: Queryable) {
   await validatePrivileges(pool,'gateway',gatewayPolicy);
 }
 
 async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy,
-  requireTelegram = false, requirePayments = false) {
+  requireTelegram = false, requirePayments = false, requireSelfService = false) {
   const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql','019_dedicated_allocation_fulfillment.sql','020_fulfillment_safety.sql','021_subscription_execution_admission.sql','022_execution_admission_safety.sql','023_subscription_monitoring.sql','024_subscription_monitoring_safety.sql','025_operational_gateway.sql','026_internal_real_authorization.sql','027_simplified_source_onboarding.sql','028_source_driven_model_access.sql','029_source_inventory_discovery.sql','030_validated_source_import.sql','031_source_lifecycle.sql','032_commerce_dashboard_reads.sql','033_inherited_https_acceptance.sql','034_source_allocation_read.sql'];
   sourceMigrations.push('035_operations_monitoring.sql','036_complimentary_grants.sql','037_operator_timezone.sql','038_optional_catalog_codes.sql','039_grant_source_selection.sql','040_lifecycle_access.sql');
   const identityMigration='041_telegram_customer_identity.sql';
   const paymentMigration='042_telegram_stars_checkout.sql';
   const fulfillmentMigration='043_telegram_fulfillment.sql';
-  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4) THEN checksum END AS checksum,
+  const selfServiceMigration='044_telegram_self_service.sql';
+  const sourceStatusMigration='045_telegram_package_source_status.sql';
+  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6) THEN checksum END AS checksum,
     to_regclass('public.telegram_customer_identities') IS NOT NULL AS identity_table,
     to_regclass('public.telegram_checkouts') IS NOT NULL OR to_regclass('public.telegram_payment_observations') IS NOT NULL
       OR to_regprocedure('public.telegram_commerce_read(text,integer,integer)') IS NOT NULL AS payment_schema,
     to_regclass('public.telegram_fulfillment_work') IS NOT NULL OR to_regclass('public.telegram_credential_deliveries') IS NOT NULL
-      OR to_regprocedure('public.telegram_test_stock(uuid,text[])') IS NOT NULL AS fulfillment_schema
+      OR to_regprocedure('public.telegram_test_stock(uuid,text[])') IS NOT NULL AS fulfillment_schema,
+    to_regclass('public.telegram_notifications') IS NOT NULL OR to_regclass('public.telegram_notification_preferences') IS NOT NULL
+      OR to_regclass('public.telegram_reminder_policy') IS NOT NULL
+      OR to_regprocedure('public.telegram_customer_orders(bigint,bigint,text,text,integer)') IS NOT NULL AS self_service_schema
     FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
-      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4)`,
-    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration]);
+      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6)`,
+    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration]);
   const identityApplied=migrations.rows.some(row=>row.version===identityMigration);
   if (requireTelegram || identityApplied || migrations.rows.some(row=>row.identity_table)) {
     if (!identityApplied || !migrations.rows[0].identity_table) {
@@ -337,6 +361,16 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
     if (!fulfillmentApplied || !paymentApplied) throw new Error('Telegram fulfillment privilege validation requires migration 043');
     sourceMigrations.push(fulfillmentMigration);
   }
+  const selfServiceApplied=migrations.rows.some(row=>row.version===selfServiceMigration);
+  if (requireSelfService || selfServiceApplied || migrations.rows.some(row=>row.self_service_schema)) {
+    if (!selfServiceApplied || !fulfillmentApplied) throw new Error('Telegram self-service requires migration 044');
+    sourceMigrations.push(selfServiceMigration);
+  }
+  const sourceStatusApplied=migrations.rows.some(row=>row.version===sourceStatusMigration);
+  if (requireSelfService || sourceStatusApplied) {
+    if (!sourceStatusApplied || !selfServiceApplied) throw new Error('Telegram package Source status requires migration 045');
+    sourceMigrations.push(sourceStatusMigration);
+  }
   if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 040');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
@@ -347,6 +381,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
   const tables=Object.keys(adminPolicy);
   const telegramProtectedTables = [
     ...(paymentApplied ? telegramPaymentTables : []), ...(fulfillmentApplied ? telegramFulfillmentTables : []),
+    ...(selfServiceApplied ? telegramSelfServiceTables : []),
   ];
   tables.push(...telegramProtectedTables);
   if (identityApplied) {
@@ -404,6 +439,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
   const telegramFunctions: ReadonlyArray<readonly [string, boolean]> = [
     ...(paymentApplied ? telegramPaymentFunctions.map(signature=>[signature,true] as const) : []),
     ...(fulfillmentApplied ? telegramFulfillmentFunctions : []),
+    ...(selfServiceApplied ? telegramSelfServiceFunctions : []),
   ];
   const result=await pool.query(`
     WITH expected AS (SELECT * FROM unnest($1::text[],$2::boolean[],$3::boolean[]) AS f(signature,allowed,definer))
@@ -468,5 +504,17 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
       AND tgname='telegram_payment_evidence_immutable' AND tgenabled IN ('O','A') AND tgtype=27
       AND tgfoid='public.catalog_forbid_history_change()'::regprocedure`);
     if (!evidenceGuard.rowCount) throw new Error('Telegram payment privilege validation requires immutable evidence');
+  }
+  if (selfServiceApplied) {
+    const missing = await pool.query(`
+      WITH expected(relation,name,signature,kind) AS (VALUES
+        ('public.telegram_checkouts','telegram_checkout_labels','public.telegram_checkout_labels()',7),
+        ('public.telegram_payment_observations','telegram_notify_payment','public.telegram_record_notification()',5),
+        ('public.telegram_fulfillment_work','telegram_notify_fulfillment','public.telegram_record_notification()',21),
+        ('public.telegram_credential_deliveries','telegram_notify_delivery','public.telegram_record_notification()',21))
+      SELECT e.name FROM expected e LEFT JOIN pg_trigger t ON t.tgrelid=to_regclass(e.relation) AND t.tgname=e.name
+      WHERE t.oid IS NULL OR t.tgenabled NOT IN ('O','A') OR t.tgfoid<>to_regprocedure(e.signature) OR t.tgtype<>e.kind
+    `);
+    if (missing.rowCount) throw new Error('Telegram self-service requires active checkout and notification triggers');
   }
 }

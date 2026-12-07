@@ -29,6 +29,16 @@ const customerActionErrors: Record<string, string> = {
   grant_source_unavailable: "The Source is no longer eligible. Review its allowance, profile, validity and assignment.",
   grant_selected_source_unavailable: "The selected Source was claimed or is no longer eligible. Choose another eligible Source.",
 };
+const telegramRetryErrors: Record<string,string> = {
+  RETRY_UNAVAILABLE: "The checkout is no longer eligible for retry. Review its current status.",
+  PAYMENT_RECONCILIATION: "The payment must be reconciled before fulfillment can resume.",
+  CUSTOMER_DISABLED: "The Customer is disabled.",
+  SOURCE_DISABLED: "The reserved Source is disabled.",
+  INVALID_RESERVED_CLAIM: "The original reserved claim cannot be used.",
+  SUBSCRIPTION_INTERVAL_ELAPSED: "The purchased validity interval has elapsed.",
+  COMPATIBILITY_LOST: "The reserved Source still fails fulfillment eligibility.",
+  OUTSIDE_TEST_SCOPE: "Fulfillment retry is only available for isolated Telegram test orders.",
+};
 export interface ExistingSource { id:string; name:string; status:string; canEnable:boolean }
 
 export class ApiError extends Error {
@@ -169,6 +179,12 @@ export class ApiClient {
             ? { id:source.id, name:source.name, status:source.status, canEnable:source.canEnable === true } : undefined;
           throw new ApiError(response.status, message, code, existing);
         }
+      }
+      if (response.status === 409 && /^\/admin\/telegram-commerce\/checkouts\/[^/]+\/retry-fulfillment$/.test(path)) {
+        const body = await response.json().catch(() => null);
+        const code = body?.error?.code;
+        if (typeof code === "string" && Object.hasOwn(telegramRetryErrors, code))
+          throw new ApiError(response.status, telegramRetryErrors[code], code);
       }
       if (response.status === 409 && path.startsWith("/admin/customers/")) {
         const body = await response.json().catch(() => null);

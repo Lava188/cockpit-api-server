@@ -88,6 +88,23 @@ export class TelegramFulfillment {
     };
 
     return {
+      gatewayUrl,
+      confirmRecovery: async (buyer: string, reference: string, generation: number, nonce: string) => {
+        const unavailable = 'Xác nhận đã hết hiệu lực hoặc khóa chưa thể cấp lại. Mở lại chi tiết đơn hoặc dùng /paysupport.';
+        if (!enabled || !gatewayUrl || !/^[0-9A-F]{20}$/.test(reference)) return unavailable;
+        const operation = createHash('sha256')
+          .update(`telegram-confirm:${botId}:${buyer}:${reference}:${generation}:${nonce}`).digest('hex').slice(0,32);
+        const key = this.keys.generate();
+        const result = await this.call<Issuance | null>('SELECT public.telegram_confirm_recovery($1,$2,$3,$4,$5,$6,$7) AS result',
+          [botId,buyer,reference,generation,operation,key.id,key.hash]);
+        if (!result?.created) return unavailable;
+        const outcome = await deliver(result.orderId,key);
+        return outcome === 'TELEGRAM_ACCEPTED' ? undefined
+          : 'Chưa xác nhận được việc gửi khóa mới. Kiểm tra cuộc trò chuyện hoặc dùng /paysupport.';
+      },
+      recoveryReferences: async (buyer: string) => enabled
+        ? (await this.call<string[]>('SELECT public.telegram_paid_references($1,$2) AS result',[botId,buyer])) ?? []
+        : [],
       maintain: async () => {
         if (!enabled || signal.aborted) return;
         const { rows } = await this.db.pool.query<{ order_id: string; lease_token: string }>(
@@ -110,29 +127,6 @@ export class TelegramFulfillment {
             .catch(() => this.logger.warn('Telegram credential delivery could not start.'));
         }
         await this.call('SELECT public.telegram_expire_deliveries($1) AS result', [botId]);
-      },
-      recover: async (buyer: string, argument: string, updateId: number) => {
-        if (!enabled) return 'Vui lòng dùng /paysupport để được hỗ trợ về đơn hàng.';
-        const reference = argument.trim().toUpperCase();
-        if (!reference) {
-          const references = await this.call<string[]>('SELECT public.telegram_paid_references($1,$2) AS result', [botId, buyer]);
-          if (!references?.length) return 'Chưa có mã đơn hàng đã thanh toán. Hỗ trợ: /paysupport.';
-          return ['Để cấp lại khóa, gửi lệnh có mã đơn của bạn. Khóa cũ sẽ bị thu hồi.',
-            ...references.map(ref => `/recover ${ref}`), 'Hỗ trợ: /paysupport'].join('\n');
-        }
-        if (!gatewayUrl || !/^[0-9A-F]{20}$/.test(reference)) {
-          return 'Chưa thể cấp lại khóa. Kiểm tra mã đơn với /recover hoặc dùng /paysupport.';
-        }
-        const operation = createHash('sha256').update(`telegram-recover:${botId}:${buyer}:${updateId}`).digest('hex').slice(0, 32);
-        const key = this.keys.generate();
-        const result = await this.call<Issuance | null>('SELECT public.telegram_recover_key($1,$2,$3,$4,$5,$6) AS result',
-          [botId, buyer, reference, operation, key.id, key.hash]);
-        if (!result?.created) {
-          return 'Chưa thể cấp lại khóa cho đơn này. Kiểm tra mã đơn, đợi vài phút rồi thử lại, hoặc dùng /paysupport.';
-        }
-        const outcome = await deliver(result.orderId, key);
-        return outcome === 'TELEGRAM_ACCEPTED' ? undefined
-          : 'Chưa xác nhận được việc gửi khóa mới. Kiểm tra cuộc trò chuyện hoặc dùng /paysupport.';
       },
     };
   }

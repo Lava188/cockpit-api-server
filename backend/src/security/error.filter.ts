@@ -1,7 +1,7 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException } from '@nestjs/common';
 import { NativeAgentCompatibilityError } from '../protocol/native-agent.js';
 import { DuplicateSourceError, SourceImportError } from '../sources/import-validation.js';
-import { AdminActionConflict } from '../admin/mutation.js';
+import { AdminActionConflict, TelegramRetryConflict, telegramRetryErrors } from '../admin/mutation.js';
 import type { Response } from 'express';
 const accessStatus = {
   internal_scope_request_limit:400, gateway_maintenance:503, source_model_list_unavailable:503, gateway_overloaded:429, payload_too_large:413,
@@ -38,11 +38,13 @@ export class SafeErrorFilter implements ExceptionFilter {
     const safeCode=error instanceof GatewayAccessError ? (error.code==='gateway_maintenance' ? undefined : error.code)
       : admin && error instanceof SourceImportError ? error.code
       : admin && error instanceof AdminActionConflict ? error.reason
+      : admin && error instanceof TelegramRetryConflict ? error.reason
       : !admin && error instanceof NativeAgentCompatibilityError ? 'unsupported_responses_request'
       : !admin && status===413 ? 'payload_too_large' : undefined;
     const validation=!admin && error instanceof NativeAgentCompatibilityError ? error : undefined;
     const detail=admin && error instanceof SourceImportError ? error.publicMessage
-      : admin && error instanceof AdminActionConflict ? adminConflictMessages[error.reason] : validation?.detail;
+      : admin && error instanceof AdminActionConflict ? adminConflictMessages[error.reason]
+      : admin && error instanceof TelegramRetryConflict ? telegramRetryErrors[error.reason] : validation?.detail;
     res.status(status).json({error:{...(safeCode && {code:safeCode}),...(admin && error instanceof DuplicateSourceError && {source:error.source}),...(validation?.param && {param:validation.param}),message:detail ?? (admin && status===401 ? 'Invalid authentication' : status===409 ? 'Resource conflict' : messages[status] ?? 'Service unavailable'),type:status===429?'rate_limit_error':status===401?'authentication_error':'gateway_error'}});
   }
 }

@@ -30,8 +30,13 @@ it("shows a Telegram Buyer without a Customer and exposes unresolved charge evid
   const observation = { id: paymentId, chargeId: "synthetic-charge", environment: "test", botId: "319",
     disposition: "AMOUNT_MISMATCH", amount: "50", currency: "XTR", checkoutId: orderId,
     recordedAt: now, eventKey: "update:10" };
+  const fulfilled = {
+    ...checkout, id: uuid(20), customerId, customerName: "Test Customer", orderStatus: "FULFILLED", claimState: "ALLOCATED",
+    requiresReview: false, paymentState: "VERIFIED_PAID", fulfillmentState: "FULFILLED", deliveryState: "TELEGRAM_ACCEPTED",
+    subscriptionId: entitlementId, keyId, deliveryGeneration: 1, fulfillmentAttempts: 1, fulfilledAt: now,
+  };
   vi.spyOn(api, "request").mockImplementation(async path => ({
-    data: path.startsWith("/admin/telegram-commerce/checkouts?") ? [checkout]
+    data: path.startsWith("/admin/telegram-commerce/checkouts?") ? [checkout, fulfilled]
       : path.startsWith("/admin/telegram-commerce/observations?") ? [observation] : [],
     limit: 20, offset: 0,
   }));
@@ -41,6 +46,8 @@ it("shows a Telegram Buyer without a Customer and exposes unresolved charge evid
   </MemoryRouter></App></QueryClientProvider>);
   expect(await screen.findByText("Buyer unlinked")).toBeTruthy();
   expect(screen.getByText("Needs reconciliation")).toBeTruthy();
+  expect(screen.getByText("Accepted by Telegram")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "View key · generation 1" }).getAttribute("href")).toBe(`/keys/${customerId}/${keyId}`);
   expect(screen.queryByRole("link", { name: "Buyer unlinked" })).toBeNull();
   fireEvent.click(screen.getByText("Payment evidence", { exact: true }));
   expect(await screen.findByText("synthetic-charge")).toBeTruthy();

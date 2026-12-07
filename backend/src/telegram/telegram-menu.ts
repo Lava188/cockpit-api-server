@@ -3,10 +3,11 @@ import { Logger } from '@nestjs/common';
 import type { ShopCatalog } from '../catalog/shop-catalog.js';
 import type { TelegramCustomers } from './telegram-customers.js';
 import { telegramUser, type BoundTelegramPayments } from './telegram-payments.js';
+import type { BoundTelegramFulfillment } from './telegram-fulfillment.js';
 import { catalogScreen, catalogUnavailable, home, parseCatalogAction, shop } from './catalog-menu.js';
 
 const logger = new Logger('TelegramMenu');
-const guidance = 'Dùng /start để bắt đầu hoặc /menu để mở menu chính. Shop TNS cung cấp các gói AI Agent dành cho công việc và lập trình.';
+const guidance = 'Dùng /start để bắt đầu hoặc /menu để mở Shop TNS. Khi có gói đang dùng được, nhập Gateway Base URL và Restricted TNS API Key vào cấu hình OpenAI Responses của AI Agent tương thích. Giữ bí mật khóa. Gói thử nghiệm không chạy suy luận AI. Hỗ trợ: /paysupport.';
 const privateOnly = 'Vui lòng mở cuộc trò chuyện riêng với bot Shop TNS và dùng /start.';
 const back = new InlineKeyboard().text('↩ Về menu chính', home);
 const main = new InlineKeyboard()
@@ -22,7 +23,8 @@ function privateUser(ctx: Context) {
 }
 
 export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers['lookup'], catalog: ShopCatalog, support: string,
-  signal: NonNullable<Parameters<Bot['api']['getMe']>[0]>, payments?: BoundTelegramPayments) {
+  signal: NonNullable<Parameters<Bot['api']['getMe']>[0]>, payments?: BoundTelegramPayments,
+  fulfillment?: BoundTelegramFulfillment) {
   const messages = new Map([
     ['tns:packages', 'Tính năng xem gói của bạn chưa có trên bot.'],
     ['tns:orders', 'Tính năng xem đơn hàng của bạn chưa có trên bot.'],
@@ -94,6 +96,21 @@ export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers
   bot.command('help', ctx => open(ctx, 'help'));
   bot.command('paysupport', ctx => ctx.reply(privateUser(ctx) ? messages.get('tns:support')! : privateOnly,
     { reply_markup: back }, signal));
+  if (fulfillment) {
+    bot.command('recover', async ctx => {
+      const userId = privateUser(ctx);
+      if (!userId) {
+        await ctx.reply(privateOnly, undefined, signal);
+        return;
+      }
+      if (!await canNavigate(ctx, userId)) return;
+      const result = await fulfillment.recover(userId, ctx.match, ctx.update.update_id).catch(() => {
+        logger.warn('Telegram credential recovery could not be confirmed.');
+        return 'Chưa xác nhận được yêu cầu cấp lại. Kiểm tra cuộc trò chuyện hoặc dùng /paysupport.';
+      });
+      if (result) await ctx.reply(result, { protect_content: true }, signal);
+    });
+  }
 
   bot.on('callback_query', async ctx => {
     const userId = privateUser(ctx);

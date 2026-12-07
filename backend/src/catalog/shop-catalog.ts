@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { AdminDatabase } from '../admin/database.js';
 import { UpstreamPolicy } from '../sources/upstream-policy.js';
 import { currentSubscriptionVersion } from './publication.js';
@@ -39,7 +40,8 @@ const packageFields = `p.id,p.name,pv.id AS "versionId",category.id AS "category
 
 @Injectable()
 export class ShopCatalog {
-  constructor(private readonly db: AdminDatabase, private readonly policy: UpstreamPolicy) {}
+  constructor(private readonly db: AdminDatabase, private readonly policy: UpstreamPolicy,
+    private readonly config?: ConfigService) {}
 
   private async list<T extends Node>(fields: string, filter: string, ids: string[], offset: number) {
     const { rows } = await this.db.pool.query<T>(`
@@ -71,12 +73,14 @@ export class ShopCatalog {
   }
 
   private async stockPage(filter: string, ids: string[], offset: number, limit: number) {
+    const stockFunction = this.config?.get('TELEGRAM_BOT_ENVIRONMENT') === 'test'
+      ? 'public.telegram_test_stock' : 'public.commerce_public_stock';
     const { rows } = await this.db.pool.query<StockRow>(`
       WITH page AS MATERIALIZED (
         SELECT ${packageFields} ${publishedShopCatalog} ${filter}
         ORDER BY name,id LIMIT ${limit} OFFSET $3
       ), quotes AS MATERIALIZED (
-        SELECT page.*,public.commerce_public_stock(id,$4) AS stock FROM page
+        SELECT page.*,${stockFunction}(id,$4) AS stock FROM page
       )
       SELECT id,name,"versionId","categoryId","productId","productName","tierId","tierName",
         description,"durationSeconds",price,"modelAccess",

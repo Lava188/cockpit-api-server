@@ -52,6 +52,7 @@ export function validateConfig(env: Record<string, unknown>) {
     throw new Error('Telegram test payments require the test bot, support contact and Gateway Off');
   }
   if (value.TELEGRAM_BOT_ENABLED && telegramEnvironment === 'test') {
+    if ((env.GATEWAY_EXECUTION_MODE ?? 'off') !== 'off') throw new Error('Telegram test bots require Gateway Off');
     for (const name of ['DATABASE_URL','ADMIN_DATABASE_URL']) {
       const url = parseUrl(env[name] as string);
       if (url.hostname !== '127.0.0.1' || url.pathname !== '/shop_tns_telegram_test' || url.search || url.hash) {

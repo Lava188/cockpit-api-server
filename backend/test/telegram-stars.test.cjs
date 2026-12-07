@@ -51,7 +51,7 @@ test('Stars checkout uses the shared claim, records payment before acknowledging
     const { bootstrapAdmin } = await import('../dist/admin/auth.js');
     const login = 'stars-test@example.test';
     const actor = await bootstrapAdmin(ownerPool,login,'Synthetic-Stars-test-password');
-    const fixture = await catalogFixture(ownerPool,actor.id);
+    const fixture = await catalogFixture(ownerPool,actor.id,true);
     const { Api, Bot, GrammyError } = await import('grammy');
     const bot = new Bot(['319',randomBytes(27).toString('base64url')].join(':'));
     const botUser = { id: 319, is_bot: true, first_name: 'Test Shop', username: 'SyntheticStarsShop' };
@@ -104,7 +104,7 @@ test('Stars checkout uses the shared claim, records payment before acknowledging
     const value = async (pool,sql,args=[]) => (await pool.query(sql,args)).rows[0].result;
     const scalar = (sql,args) => value(ownerPool,sql,args);
     const tableCount = table => scalar(`SELECT count(*)::int AS result FROM ${table}`);
-    const stock = async plan => (await value(admin,'SELECT commerce_public_stock($1,$2) AS result',[plan,[publicEndpoint]])).stockQuantity;
+    const stock = async plan => (await value(admin,'SELECT telegram_test_stock($1,$2) AS result',[plan,[publicEndpoint]])).stockQuantity;
     const version = fixture.inherited.version;
     const confirm = (owner, planVersion = version) => payments.confirmation(owner, planVersion);
     const submit = (owner, planVersion) => payments.confirm(owner,confirm(owner,planVersion));

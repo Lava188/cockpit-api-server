@@ -105,6 +105,7 @@ export interface Fulfillment {
   fulfilledAt: string;
   generation: number;
   delivery: "ACKNOWLEDGED" | "UNCERTAIN" | "REQUIRED";
+  telegramDeliveryState?: string;
 }
 
 export interface Allocation extends Fulfillment {

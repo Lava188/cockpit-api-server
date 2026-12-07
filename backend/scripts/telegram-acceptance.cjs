@@ -36,6 +36,7 @@ function configureRuntime() {
     SOURCE_ENCRYPTION_KEYS: JSON.stringify({ acceptance: secret() }),
     SOURCE_ENCRYPTION_VERSION: 'acceptance', SOURCE_FINGERPRINT_KEY: secret(),
     SOURCE_PUBLIC_BASE_URLS: JSON.stringify([publicEndpoint]),
+    CUSTOMER_GATEWAY_BASE_URL: 'http://127.0.0.1:3000/v1',
     TELEGRAM_BOT_ENVIRONMENT: 'test',
   });
 }
@@ -75,9 +76,11 @@ async function provision(db, password) {
   const gateway = new Pool({ connectionString:runtimeUrls.gateway_runtime });
   try {
     await Promise.all([validateAdminPrivileges(admin,true,true),validateGatewayPrivileges(gateway)]);
-    const {rows:[{stock}]} = await admin.query('SELECT public.commerce_public_stock($1,$2) AS stock',[plan,[publicEndpoint]]);
+    const {rows:[{stock, commercial}]} = await admin.query(
+      'SELECT public.telegram_test_stock($1,$2) AS stock,public.commerce_public_stock($1,$2) AS commercial',[plan,[publicEndpoint]]);
     assert.equal(stock.planVersionId,version);
     assert.equal(stock.stockQuantity,1);
+    assert.equal(commercial.stockQuantity,0);
   } finally {
     await Promise.all([admin.end(),gateway.end()]);
   }

@@ -41,7 +41,8 @@ export async function migrateLocal(env: NodeJS.ProcessEnv, database: LocalDataba
     const owner = pools[keys.indexOf('DATABASE_DIRECT_URL')];
     if (database === 'shop_tns_staging') {
       const { rows: [checkpoint] } = await owner.query('SELECT version FROM public.schema_migrations ORDER BY version DESC LIMIT 1');
-      if (!['041_telegram_customer_identity.sql','042_telegram_stars_checkout.sql'].includes(checkpoint?.version)) {
+      if (!['041_telegram_customer_identity.sql','042_telegram_stars_checkout.sql',
+        '043_telegram_fulfillment.sql'].includes(checkpoint?.version)) {
         throw new Error('Unexpected staging migration checkpoint');
       }
     }

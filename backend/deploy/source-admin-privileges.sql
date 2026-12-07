@@ -683,3 +683,32 @@ DO $$ BEGIN
 END $$;
 
 COMMIT;
+
+-- Task 3.4 uses protected Telegram operations and no direct table access.
+DO $$ BEGIN
+  IF to_regclass('public.telegram_fulfillment_work') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.telegram_fulfillment_work,public.telegram_credential_deliveries FROM PUBLIC, source_admin;
+    REVOKE ALL ON FUNCTION public.telegram_test_stock(uuid,text[]),
+    public.telegram_lease_fulfillment(bigint),
+    public.telegram_fulfill(bigint,uuid,uuid,uuid,text,text[]),
+    public.telegram_fulfillment_retry(bigint,uuid,uuid),
+    public.telegram_begin_delivery(bigint,uuid,uuid),
+    public.telegram_finish_delivery(bigint,uuid,uuid,text,bigint),
+    public.telegram_expire_deliveries(bigint),
+    public.telegram_recover_key(bigint,bigint,text,uuid,uuid,text),
+    public.telegram_paid_references(bigint,bigint),
+    public.telegram_test_database(),
+    public.telegram_payment_conflicted(uuid),
+    public.telegram_delivery_purchase(bigint,uuid),
+    public.commerce_fulfill_scoped(uuid,uuid,text,text[],boolean,bigint) FROM PUBLIC, source_admin;
+    GRANT EXECUTE ON FUNCTION public.telegram_test_stock(uuid,text[]),
+    public.telegram_lease_fulfillment(bigint),
+    public.telegram_fulfill(bigint,uuid,uuid,uuid,text,text[]),
+    public.telegram_fulfillment_retry(bigint,uuid,uuid),
+    public.telegram_begin_delivery(bigint,uuid,uuid),
+    public.telegram_finish_delivery(bigint,uuid,uuid,text,bigint),
+    public.telegram_expire_deliveries(bigint),
+    public.telegram_recover_key(bigint,bigint,text,uuid,uuid,text),
+    public.telegram_paid_references(bigint,bigint) TO source_admin;
+  END IF;
+END $$;

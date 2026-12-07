@@ -2,10 +2,11 @@ const { createHash,randomUUID } = require('node:crypto');
 
 const publicEndpoint = 'https://catalog-source.example.test/v1';
 
-async function sourceFixture(pool, actor, productId, model) {
+async function sourceFixture(pool, actor, productId, model, synthetic = false) {
   const value = async (sql, args) => (await pool.query(sql, args)).rows[0].result;
-  await pool.query("INSERT INTO source_provider_policies VALUES ('catalog','reviewed','ORGANIZATION',3600,60,false,true)");
-  await pool.query("INSERT INTO source_adapter_policies VALUES ('catalog','reviewed','direct',1,$1,true)", [publicEndpoint]);
+  const realm = synthetic ? 'telegram_test_fixture' : 'reviewed';
+  await pool.query("INSERT INTO source_provider_policies VALUES ('catalog',$1,'ORGANIZATION',3600,60,$2,true)", [realm,synthetic]);
+  await pool.query("INSERT INTO source_adapter_policies VALUES ('catalog',$1,'direct',1,$2,true)", [realm,publicEndpoint]);
   const { SourceCredentials } = await import('../../dist/sources/credentials.js');
   const credentials = new SourceCredentials();
   const time = seconds => new Date(Date.now() + seconds * 1000);
@@ -15,22 +16,23 @@ async function sourceFixture(pool, actor, productId, model) {
     await pool.query('SELECT source_import_unverified($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)',
       [id, name, 'fixture', publicEndpoint, type, ['catalog-upstream'], time(expiry),
         100, encrypted.credential, encrypted.nonce, encrypted.auth_tag, encrypted.key_version, encrypted.fingerprint]);
-    await pool.query("SELECT source_associate_identity($1,'catalog','reviewed','ORGANIZATION','Account',$2,'direct',1,$3)",
-      [id, resource, actor]);
+    await pool.query("SELECT source_associate_identity($1,'catalog',$2,'ORGANIZATION','Account',$3,'direct',1,$4)",
+      [id, realm, resource, actor]);
     if (!versions.length) return id;
     const profile = await value(`SELECT source_submit_profile($1,$2,$3,'{}',NULL,NULL,$4,$5,$6,$7) AS result`,
       [id, productId, versions, time(120000), inherit ? [] : [model], inherit ? [] : ['catalog-upstream'], actor]);
     for (const kind of ['IDENTITY', 'INDEPENDENCE', 'PRODUCT_TIER', inherit ? 'RESPONSES_PROTOCOL' : 'MODEL_MAPPINGS', 'AGENT_CAPABILITY',
       'ALLOWANCE_RESET', 'SOURCE_VALIDITY', 'COMMERCIAL_AUTHORIZATION']) {
-      await pool.query("SELECT source_submit_evidence($1,$2,$3,'OWNER_REVIEW',$4,$5,$6,$7)",
-        [id, profile, kind, createHash('sha256').update(kind).digest('hex'), time(-2), time(1800), actor]);
+      await pool.query('SELECT source_submit_evidence($1,$2,$3,$4,$5,$6,$7,$8)',
+        [id, profile, kind, synthetic ? 'SYNTHETIC_FIXTURE' : 'OWNER_REVIEW',
+          createHash('sha256').update(kind).digest('hex'), time(-2), time(1800), actor]);
     }
     await pool.query("SELECT source_review_profile($1,$2,'APPROVED','REVIEWED',$3)", [id, profile, actor]);
     return id;
   };
 }
 
-async function catalogFixture(pool, actor) {
+async function catalogFixture(pool, actor, synthetic = false) {
   const value = async (sql, args = []) => (await pool.query(sql, args)).rows[0].result;
   const category = name => value('INSERT INTO categories(name) VALUES($1) RETURNING id AS result', [name]);
   const product = (parent, name) => value(
@@ -89,7 +91,7 @@ async function catalogFixture(pool, actor) {
     await plan(next, await tier(next, 'Dịch vụ'), 'Gói', 3600, 52);
   }
 
-  const source = await sourceFixture(pool, actor, productId, model);
+  const source = await sourceFixture(pool, actor, productId, model, synthetic);
   const manual = await source('shared', [eligible.version], 120000);
   const alias = await source('shared', [eligible.version], 120000, { type: 'EXTERNAL_PURCHASED' });
   const short = await source('short', [eligible.version], 86560);
@@ -100,7 +102,7 @@ async function catalogFixture(pool, actor) {
     inherited, manual, alias, short, allocatedSource, inheritedSource };
 }
 
-async function acceptanceCatalog(pool, actor) {
+async function acceptanceCatalog(pool, actor, allowanceCount = 1, includeShortPlan = false) {
   const value = async (sql, args = []) => (await pool.query(sql, args)).rows[0].result;
   const category = await value("INSERT INTO categories(name) VALUES('Thử nghiệm Telegram Stars') RETURNING id AS result");
   const product = await value("SELECT subscription_create_product($1,NULL,'Shop TNS Test','Chỉ dùng để kiểm tra thanh toán thử.','ACTIVE') AS result",
@@ -109,9 +111,17 @@ async function acceptanceCatalog(pool, actor) {
   const plan = await value("SELECT subscription_create_plan($1,$2,'TELEGRAM_ACCEPTANCE','Gói thử Stars',1200) AS result",
     [product,tier]);
   const version = await value("SELECT subscription_publish_plan($1,$2,1200,1,'XTR',NULL) AS result", [plan,tier]);
-  const source = await sourceFixture(pool,actor,product);
-  await source('telegram-acceptance',[version],7200,{inherit:true,name:'Synthetic Telegram test allowance'});
-  return { plan,version };
+  let shortVersion;
+  if (includeShortPlan) {
+    const shortPlan = await value("SELECT subscription_create_plan($1,$2,'TELEGRAM_SHORT','Gói hết hạn nhanh',4) AS result", [product,tier]);
+    shortVersion = await value("SELECT subscription_publish_plan($1,$2,4,1,'XTR',NULL) AS result", [shortPlan,tier]);
+  }
+  const source = await sourceFixture(pool,actor,product,undefined,true);
+  for (let index = 0; index < allowanceCount; index++) {
+    await source('telegram-acceptance-' + index,shortVersion ? [version,shortVersion] : [version],7200,
+      {inherit:true,name:'Synthetic Telegram test allowance'});
+  }
+  return { plan,version,shortVersion };
 }
 
 module.exports = { acceptanceCatalog,catalogFixture,publicEndpoint };

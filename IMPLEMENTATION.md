@@ -7,8 +7,8 @@ Started from the accepted Task 2.7 Windows checkpoint. The shared Tauri client t
 1. Task 2.8 was Owner-accepted on 2026-12-05 within its documented scope. Desktop release and platform follow-ups remain in the Task 2.8 report.
 2. Task 3.1, including the Customer identity lifecycle correction, was Owner-accepted and committed as `dc40da159536bd13d8d4ee891f7e95c48166a58b`. Migration 041 was applied to staging.
 3. The Owner accepted Task 3.2 Telegram Catalog and Customer Experience at `fd61da1f32fe95b581cdbe65dbd4b7407cda1492`.
-4. Task 3.3 implements checkout, Source reservation and Telegram test Stars payments. Technical review accepted the design in principle. Owner acceptance is pending.
-5. Task 3.4 covers automated fulfillment and key delivery.
+4. Task 3.3 checkout, Source reservation and Telegram Stars payment has technical acceptance at `30e90c05d588e48a46e72acf6388c9f0a701fe4f`. Live payment verification is deferred.
+5. Task 3.4 implements automatic fulfillment and Restricted key delivery for isolated Telegram test purchases. Owner review is pending.
 6. Task 3.5 covers Customer self-service and notifications.
 7. Task 3.6 covers end-to-end acceptance.
 8. Task 4 covers production VPS deployment.
@@ -25,6 +25,10 @@ Started on `main` at `dc40da159536bd13d8d4ee891f7e95c48166a58b`. The bot reads p
 ### Task 3.3 — Checkout, Reservation & Stars Payment
 
 Migration 042 keeps the canonical allowance claim on the Commerce order and permits an unlinked Buyer in the Telegram test channel. The append-only observation ledger commits trusted payment evidence before polling acknowledgment. An independent transaction resolves the Customer and creates the single test payment fact for an order awaiting fulfillment. The Admin Telegram view exposes unpaid, paid and reconciliation states. Staging remains at migration 041 pending Owner rollout. [Lifecycle, recovery and Task 3.4 handoff](docs/task-3.3-telegram-stars-checkout.md)
+
+### Task 3.4 — Automated Fulfillment and API Key Delivery
+
+Migration 043 extends the shared Commerce writer for a committed and matched Telegram test payment. It finalizes the existing canonical claim and commits one Subscription, one Restricted key and a credential delivery obligation. The worker processes bounded database leases. Telegram delivery runs after commit, and the original buyer can request one replacement at a time through `/recover`. Admin shows payment, fulfillment and delivery state separately. Disposable PostgreSQL and mocked Telegram transport exercise the lifecycle. [Architecture, verification and acceptance](docs/task-3.4-telegram-fulfillment.md)
 
 The Windows acceptance launcher provisions an isolated local database, an Admin login and one synthetic 1-XTR package. Live verification uses a separate Telegram Test Server account and bot. [Owner acceptance commands](docs/operator-guide.md#kiểm-tra-tích-hợp-telegram-test)
 

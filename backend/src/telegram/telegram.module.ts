@@ -4,6 +4,7 @@ import { Bot, BotError, GrammyError, HttpError } from 'grammy';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from 'pg';
 import { AdminModule } from '../admin/admin.module.js';
+import { ApiKeysModule } from '../api-keys/api-keys.module.js';
 import { ShopCatalog } from '../catalog/shop-catalog.js';
 import { ClientsModule } from '../clients/clients.module.js';
 import { databaseOptions } from '../database/connection.js';
@@ -11,6 +12,7 @@ import { SourceConnectionModule } from '../sources/source-connection.module.js';
 import { TelegramCustomers } from './telegram-customers.js';
 import { registerTelegramMenu } from './telegram-menu.js';
 import { TelegramPayments } from './telegram-payments.js';
+import { TelegramFulfillment } from './telegram-fulfillment.js';
 
 function telegramError(error: unknown) {
   return error instanceof BotError ? error.error : error;
@@ -23,7 +25,8 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
   private worker?: Promise<void>;
 
   constructor(private readonly config: ConfigService, private readonly customers: TelegramCustomers,
-    private readonly catalog: ShopCatalog, private readonly payments: TelegramPayments) {}
+    private readonly catalog: ShopCatalog, private readonly payments: TelegramPayments,
+    private readonly fulfillment: TelegramFulfillment) {}
 
   onApplicationBootstrap() {
     if (!this.config.get<boolean>('TELEGRAM_BOT_ENABLED') || this.worker) return;
@@ -104,12 +107,14 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
       }
       const payments = this.payments.bind(bot, environment,
         this.config.get<boolean>('TELEGRAM_TEST_PAYMENTS_ENABLED') === true, token, signal);
+      const fulfillment = this.fulfillment.bind(bot, signal);
       registerTelegramMenu(bot, userId => this.customers.lookup(userId), this.catalog,
-        this.config.get<string>('TELEGRAM_BOT_SUPPORT_CONTACT') ?? '', apiSignal, payments);
+        this.config.get<string>('TELEGRAM_BOT_SUPPORT_CONTACT') ?? '', apiSignal, payments, fulfillment);
       console.info('Telegram long polling started.');
       let navigation = Promise.resolve();
       let queued = 0;
       let maintenance: Promise<void> | undefined;
+      let fulfillmentWork: Promise<void> | undefined;
       let scanAfter = 0;
       const maintain = () => {
         if (maintenance || environment !== 'test') return;
@@ -119,8 +124,15 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
           .catch(() => this.logger.warn('Telegram checkout maintenance will retry.'))
           .finally(() => { maintenance = undefined; });
       };
+      const fulfill = () => {
+        if (fulfillmentWork || environment !== 'test') return;
+        fulfillmentWork = fulfillment.maintain()
+          .catch(() => this.logger.warn('Telegram fulfillment maintenance will retry.'))
+          .finally(() => { fulfillmentWork = undefined; });
+      };
       maintain();
-      const timer = setInterval(maintain, 5000);
+      fulfill();
+      const timer = setInterval(() => { maintain(); fulfill(); }, 5000);
       let offset: number | undefined;
       try {
         while (!signal.aborted) {
@@ -168,7 +180,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
         }
       } finally {
         clearInterval(timer);
-        await Promise.all([navigation, maintenance]);
+        await Promise.all([navigation, maintenance, fulfillmentWork]);
       }
     } finally {
       await lock.end();
@@ -177,7 +189,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
 }
 
 @Module({
-  imports: [AdminModule, ClientsModule, SourceConnectionModule],
-  providers: [TelegramCustomers, ShopCatalog, TelegramPayments, TelegramPolling],
+  imports: [AdminModule, ApiKeysModule, ClientsModule, SourceConnectionModule],
+  providers: [TelegramCustomers, ShopCatalog, TelegramPayments, TelegramFulfillment, TelegramPolling],
 })
 export class TelegramModule {}

@@ -18,14 +18,14 @@ function orderPayment(order: Order) {
 }
 
 function orderFulfillment(order: Order) {
-  if (order.fulfillment) return "Delivered";
+  if (order.fulfillment) return "Fulfilled";
   if (order.reviewRequired || order.status === "PAYMENT_RECONCILIATION") return "Needs attention";
   if (["CANCELLED", "EXPIRED"].includes(order.status)) return "Cancelled";
   return "Pending";
 }
 
 const paymentFulfillment = (payment: Payment) => ({
-  FULFILLED: "Delivered", REVIEW: "Needs attention", OUTSTANDING: "Pending",
+  FULFILLED: "Fulfilled", REVIEW: "Needs attention", OUTSTANDING: "Pending",
 })[payment.fulfillment];
 
 const orderLink = (id: string) => `/orders/${id}`;
@@ -76,6 +76,20 @@ type TelegramCheckout = {
   orderStatus: string; claimState: string; invoiceState: string; paymentState: string;
   requiresReview: boolean; chargeId: string | null; paymentDeadline: string;
   approvalConfirmedAt: string | null; eventTime: string | null;
+  reference?: string; fulfillmentState?: string; fulfillmentAttempts?: number; fulfillmentReason?: string | null;
+  lastFulfillmentAttemptAt?: string | null; nextFulfillmentAttemptAt?: string | null; fulfilledAt?: string | null;
+  subscriptionId?: string | null; allowanceId?: string | null; allocationId?: string | null; assignmentId?: string | null;
+  keyId?: string | null; deliveryGeneration?: number | null; deliveryState?: string;
+  deliveryAttemptedAt?: string | null; deliveryResolvedAt?: string | null;
+};
+const telegramDeliveryLabels: Record<string, string> = {
+  NOT_STARTED: "Not started",
+  PENDING: "Pending",
+  SENDING: "Send attempt open",
+  TELEGRAM_ACCEPTED: "Accepted by Telegram",
+  FAILED: "Telegram rejected the send",
+  UNCERTAIN: "Send outcome uncertain",
+  RECOVERY_REQUIRED: "Credential recovery required",
 };
 type TelegramObservation = {
   id: string; checkoutId: string | null; chargeId: string; environment: string; recordedAt: string;
@@ -94,28 +108,49 @@ function TelegramCommerce() {
 function TelegramCheckoutTable() {
   const [page, setPage] = useState(1);
   const query = useCommercePage<TelegramCheckout>("/admin/telegram-commerce/checkouts", page);
-  return <CatalogTable query={query} rowKey="id" page={page} setPage={setPage} width={1150}
+  return <CatalogTable query={query} rowKey="id" page={page} setPage={setPage} width={1300}
     empty="No Telegram test checkouts recorded." columns={[
       { title: "Test checkout", render: (_, row) => <>
-        {row.orderStatus === "PAID_PENDING_FULFILLMENT" ? <Link to={orderLink(row.id)}>{row.planName}</Link> : row.planName}
+        {["PAID_PENDING_FULFILLMENT", "FULFILLED"].includes(row.orderStatus)
+          ? <Link to={orderLink(row.id)}>{row.planName}</Link> : row.planName}
+        {row.reference && <div><CopyableValue label="Customer order reference" value={row.reference} /></div>}
         <div><CopyableValue label="Checkout ID" value={row.id} /></div>
         <div><CopyableValue label="Plan Version ID" value={row.planVersionId} /></div>
         <div>{row.amount} XTR · {durationLabel(row.durationSeconds)}</div>
+        <div>Payment deadline {when(row.paymentDeadline)}</div>
       </> },
       { title: "Customer", render: (_, row) => row.customerId
         ? <CustomerLink id={row.customerId} name={row.customerName ?? undefined} /> : "Buyer unlinked" },
       { title: "Source claim", render: (_, row) => <>
         <Link to={`/sources/${row.sourceId}`}>{row.sourceName}</Link>
         <div>{label(row.claimState)} · {label(row.orderStatus)}</div>
+        {row.allowanceId && <div><CopyableValue label="Canonical allowance ID" value={row.allowanceId} /></div>}
+        {row.assignmentId && <div><CopyableValue label="Source assignment ID" value={row.assignmentId} /></div>}
+        {row.allocationId && <div><CopyableValue label="Allocation ID" value={row.allocationId} /></div>}
       </> },
       { title: "Invoice and payment", render: (_, row) => <>
         <div>{label(row.invoiceState)} · {label(row.paymentState)}</div>
-        {row.requiresReview && <State value="Needs reconciliation" />}
+        {row.requiresReview && <State value={["UNRESOLVED", "RECONCILIATION_REQUIRED"].includes(row.paymentState)
+          ? "Needs reconciliation" : "Needs attention"} />}
         {row.approvalConfirmedAt && <div>Approval acknowledged {when(row.approvalConfirmedAt)}</div>}
         {row.chargeId && <div><CopyableValue label="Telegram charge ID" value={row.chargeId} /></div>}
         {row.eventTime && <div>Paid {when(row.eventTime)}</div>}
       </> },
-      { title: "Checkout expiry", render: (_, row) => when(row.paymentDeadline) },
+      { title: "Fulfillment", render: (_, row) => <>
+        <State value={row.fulfillmentState ? label(row.fulfillmentState) : "Unavailable"} />
+        {row.fulfillmentAttempts ? <div>Attempts {row.fulfillmentAttempts}</div> : null}
+        {row.lastFulfillmentAttemptAt && <div>Last attempt {when(row.lastFulfillmentAttemptAt)}</div>}
+        {row.nextFulfillmentAttemptAt && <div>Retry after {when(row.nextFulfillmentAttemptAt)}</div>}
+        {row.fulfillmentReason && row.fulfillmentState === "NEEDS_ATTENTION" && <div>{reasonText(row.fulfillmentReason)}</div>}
+        {row.fulfilledAt && <div>{when(row.fulfilledAt)}</div>}
+        {row.customerId && row.subscriptionId && <Link to={subscriptionLink(row.customerId, row.subscriptionId)}>View subscription</Link>}
+      </> },
+      { title: "Credential delivery", render: (_, row) => <>
+        <State value={row.deliveryState ? telegramDeliveryLabels[row.deliveryState] ?? "Unavailable" : "Unavailable"} />
+        {row.deliveryAttemptedAt && <div>Attempted {when(row.deliveryAttemptedAt)}</div>}
+        {row.deliveryResolvedAt && <div>Recorded {when(row.deliveryResolvedAt)}</div>}
+        {row.customerId && row.keyId && <Link to={keyLink(row.customerId, row.keyId)}>View key · generation {row.deliveryGeneration}</Link>}
+      </> },
     ]} />;
 }
 
@@ -192,7 +227,7 @@ function FulfillmentTables({ customerId, outstanding }: { customerId?: string; o
   const [kind, setKind] = useState(outstanding ? "obligations" : "delivered");
   return <>
     <Segmented aria-label="Fulfillment records" className="commerce-segment"
-      value={kind} onChange={setKind} options={[{ value: "delivered", label: "Delivered packages" }, { value: "obligations", label: "Outstanding obligations" }]} />
+      value={kind} onChange={setKind} options={[{ value: "delivered", label: "Fulfilled packages" }, { value: "obligations", label: "Outstanding obligations" }]} />
     {kind === "delivered" ? <AllocationsTable customerId={customerId} /> : <PaymentsTable customerId={customerId} obligations />}
   </>;
 }
@@ -213,7 +248,8 @@ function AllocationsTable({ customerId }: { customerId?: string }) {
       { title: "Source", render: (_, row) => <Link to={`/sources/${row.sourceId}?tab=allocation`}>{row.sourceName ?? "View Source"}</Link> },
       { title: "Subscription", render: (_, row) => <Link to={subscriptionLink(row.customerId, row.entitlementId)}>View subscription</Link> },
       { title: "Fulfilled", render: (_, row) => when(row.fulfilledAt) },
-      { title: "Key delivery", render: (_, row) => <State value={label(row.delivery)} /> },
+      { title: "Key delivery", render: (_, row) => <State value={row.telegramDeliveryState
+        ? telegramDeliveryLabels[row.telegramDeliveryState] ?? "Unavailable" : label(row.delivery)} /> },
     ]} />;
 }
 
@@ -284,7 +320,8 @@ function FulfillmentDetails({ record, showPayment = true }: { record: Fulfillmen
     identifierField("Package Key ID", record.keyId),
     ["Package key status", <State value={lifecycleLabel(record.keyLifecycle)} />],
     ["Package key access", <EffectiveAccess customerId={record.customerId} subscriptionId={record.entitlementId} />],
-    ["Key delivery", <State value={delivery[record.delivery]} />],
+    ["Key delivery", <State value={record.telegramDeliveryState
+      ? telegramDeliveryLabels[record.telegramDeliveryState] ?? "Unavailable" : delivery[record.delivery]} />],
   ]} />;
 }
 

@@ -278,6 +278,23 @@ const telegramPaymentFunctions = [
   'public.telegram_commerce_read(text,integer,integer)',
 ] as const;
 const telegramPaymentTables = ['telegram_checkouts','telegram_payment_observations'];
+const telegramFulfillmentFunctions = [
+  ['public.telegram_test_stock(uuid,text[])',true],
+  ['public.telegram_lease_fulfillment(bigint)',true],
+  ['public.telegram_fulfill(bigint,uuid,uuid,uuid,text,text[])',true],
+  ['public.telegram_fulfillment_retry(bigint,uuid,uuid)',true],
+  ['public.telegram_begin_delivery(bigint,uuid,uuid)',true],
+  ['public.telegram_finish_delivery(bigint,uuid,uuid,text,bigint)',true],
+  ['public.telegram_expire_deliveries(bigint)',true],
+  ['public.telegram_recover_key(bigint,bigint,text,uuid,uuid,text)',true],
+  ['public.telegram_paid_references(bigint,bigint)',true],
+  ['public.telegram_test_database()',false],
+  ['public.telegram_payment_conflicted(uuid)',false],
+  ['public.telegram_delivery_purchase(bigint,uuid)',false],
+  ['public.commerce_fulfill_scoped(uuid,uuid,text,text[],boolean,bigint)',false],
+] as const;
+const telegramFulfillmentTables = ['telegram_fulfillment_work','telegram_credential_deliveries'];
+
 
 export function validateAdminPrivileges(pool: Queryable, requireTelegram = false, requirePayments = false) {
   return validatePrivileges(pool,'admin',adminPolicy,requireTelegram,requirePayments);
@@ -292,14 +309,17 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
   sourceMigrations.push('035_operations_monitoring.sql','036_complimentary_grants.sql','037_operator_timezone.sql','038_optional_catalog_codes.sql','039_grant_source_selection.sql','040_lifecycle_access.sql');
   const identityMigration='041_telegram_customer_identity.sql';
   const paymentMigration='042_telegram_stars_checkout.sql';
-  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3) THEN checksum END AS checksum,
+  const fulfillmentMigration='043_telegram_fulfillment.sql';
+  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4) THEN checksum END AS checksum,
     to_regclass('public.telegram_customer_identities') IS NOT NULL AS identity_table,
     to_regclass('public.telegram_checkouts') IS NOT NULL OR to_regclass('public.telegram_payment_observations') IS NOT NULL
-      OR to_regprocedure('public.telegram_commerce_read(text,integer,integer)') IS NOT NULL AS payment_schema
+      OR to_regprocedure('public.telegram_commerce_read(text,integer,integer)') IS NOT NULL AS payment_schema,
+    to_regclass('public.telegram_fulfillment_work') IS NOT NULL OR to_regclass('public.telegram_credential_deliveries') IS NOT NULL
+      OR to_regprocedure('public.telegram_test_stock(uuid,text[])') IS NOT NULL AS fulfillment_schema
     FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
-      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3)`,
-    [sourceMigrations,identityMigration,paymentMigration]);
+      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4)`,
+    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration]);
   const identityApplied=migrations.rows.some(row=>row.version===identityMigration);
   if (requireTelegram || identityApplied || migrations.rows.some(row=>row.identity_table)) {
     if (!identityApplied || !migrations.rows[0].identity_table) {
@@ -312,6 +332,11 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
     if (!paymentApplied || !identityApplied) throw new Error('Telegram payment privilege validation requires migration 042');
     sourceMigrations.push(paymentMigration);
   }
+  const fulfillmentApplied=migrations.rows.some(row=>row.version===fulfillmentMigration);
+  if (requirePayments || fulfillmentApplied || migrations.rows.some(row=>row.fulfillment_schema)) {
+    if (!fulfillmentApplied || !paymentApplied) throw new Error('Telegram fulfillment privilege validation requires migration 043');
+    sourceMigrations.push(fulfillmentMigration);
+  }
   if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 040');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
@@ -320,7 +345,10 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
   }));
   const telegramTable='telegram_customer_identities';
   const tables=Object.keys(adminPolicy);
-  if (paymentApplied) tables.push(...telegramPaymentTables);
+  const telegramProtectedTables = [
+    ...(paymentApplied ? telegramPaymentTables : []), ...(fulfillmentApplied ? telegramFulfillmentTables : []),
+  ];
+  tables.push(...telegramProtectedTables);
   if (identityApplied) {
     tables.push(telegramTable);
     const identityColumns=['telegram_user_id','customer_id'];
@@ -370,9 +398,13 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
       )
     END LIMIT 1
   `,[tables,[...Object.keys(protectedTables),...(identityApplied ? [telegramTable] : []),
-    ...(paymentApplied ? telegramPaymentTables : [])]]);
+    ...telegramProtectedTables]]);
   if (classes.rowCount) throw new Error('Application database role must be restricted; excessive table or sequence privileges');
 
+  const telegramFunctions: ReadonlyArray<readonly [string, boolean]> = [
+    ...(paymentApplied ? telegramPaymentFunctions.map(signature=>[signature,true] as const) : []),
+    ...(fulfillmentApplied ? telegramFulfillmentFunctions : []),
+  ];
   const result=await pool.query(`
     WITH expected AS (SELECT * FROM unnest($1::text[],$2::boolean[],$3::boolean[]) AS f(signature,allowed,definer))
     SELECT 1 FROM expected e LEFT JOIN pg_proc p ON p.oid=to_regprocedure(e.signature)
@@ -383,9 +415,9 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
       OR p.proowner<>(SELECT relowner FROM pg_class WHERE oid='public.schema_migrations'::regclass)
       OR NOT EXISTS (SELECT 1 FROM unnest(p.proconfig) s WHERE replace(s,' ','')='search_path=pg_catalog,pg_temp')
     LIMIT 1
-  `,[[...functions.map(([signature])=>signature),...(paymentApplied ? telegramPaymentFunctions : [])],
-    [...functions.map(([,grant])=>grant===role),...(paymentApplied ? telegramPaymentFunctions.map(()=>role==='admin') : [])],
-    [...functions.map(([,,definer])=>definer),...(paymentApplied ? telegramPaymentFunctions.map(()=>true) : [])]]);
+  `,[[...functions.map(([signature])=>signature),...telegramFunctions.map(([signature])=>signature)],
+    [...functions.map(([,grant])=>grant===role),...telegramFunctions.map(([,definer])=>definer && role==='admin')],
+    [...functions.map(([,,definer])=>definer),...telegramFunctions.map(([,definer])=>definer)]]);
   if (result.rowCount) throw new Error('Application database role must be restricted; function privileges mismatch');
 
   const triggers=await pool.query(`

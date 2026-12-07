@@ -11,7 +11,7 @@
     "mock:staging": "node deploy/mock-upstream.cjs",
     "test": "npm run build && node scripts/test-maintenance.cjs",
     "test:integration": "npm run build && node scripts/test-maintenance.cjs --integration",
-    "test:telegram": "npm run build && node --test test/telegram.test.cjs test/telegram-stars.test.cjs",
+    "test:telegram": "npm run build && node --test test/telegram.test.cjs test/telegram-stars.test.cjs test/telegram-fulfillment.test.cjs",
     "accept:telegram": "npm run build && node scripts/telegram-acceptance.cjs",
     "test:remote": "npm run build && node scripts/test-maintenance.cjs --remote",
     "migrate": "npm run build && node --env-file-if-exists=../.env.admin dist/cli.js migrate",

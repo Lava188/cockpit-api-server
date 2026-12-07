@@ -203,30 +203,9 @@ Owner đã xác nhận đăng nhập trên ứng dụng Windows x64 với stagin
 
 ## Task 3.3 — Checkout và Stars thử nghiệm
 
-### Nâng staging từ 041 lên 042 sau khi duyệt
+### Checkpoint staging của Task 3.3
 
-1. Dừng Backend và worker. Giữ container và volume PostgreSQL hiện có. Tạo bản sao lưu ngoài repository với tên `shop_tns_staging-before-042-<timestamp>.dump`. Kiểm tra danh sách mục của bản sao lưu và xác minh khôi phục trên cơ sở dữ liệu dùng một lần theo quy trình hiện có. [Sao lưu và xác minh khôi phục](task-2.3-source-inventory-model-discovery.md#owner-acceptance)
-2. Dùng PowerShell riêng cho migration. Lệnh kiểm tra ba URL, database, owner, ba role kết nối, cổng PostgreSQL và checkpoint trước khi ghi. Lệnh chỉ dùng cấu hình Owner vừa nạp.
-
-```powershell
-$ErrorActionPreference = 'Stop'
-Set-Location D:\cockpit-api-server
-$loader = Join-Path $env:LOCALAPPDATA 'ShopTNS-Staging\load-env.ps1'
-foreach ($name in @('DATABASE_URL','ADMIN_DATABASE_URL','DATABASE_DIRECT_URL')) {
-  Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
-}
-. $loader -Migration | Out-Null
-Set-Location backend
-npm.cmd run migrate:staging
-if ($LASTEXITCODE -ne 0) { throw 'Migration 042 failed or target validation refused the connection' }
-$checkpoint = "SELECT version FROM public.schema_migrations ORDER BY version DESC LIMIT 1;"
-$version = $checkpoint | docker exec -i cockpit-api-server-postgres-1 sh -c 'exec psql -X -v ON_ERROR_STOP=1 -At -U ${POSTGRES_USER:?} -d shop_tns_staging'
-if ($LASTEXITCODE -ne 0 -or $version -ne '042_telegram_stars_checkout.sql') {
-  throw 'Staging migration 042 was not confirmed'
-}
-```
-
-3. Đóng PowerShell migration. Mở PowerShell runtime mới, giữ `TELEGRAM_TEST_PAYMENTS_ENABLED=false` và chạy `npm.cmd run start:staging` trong `backend/`. Backend kiểm tra quyền và checksum lúc khởi động. Kiểm tra Dashboard mở được khi Gateway Off.
+Staging được xác nhận ở migration 041 trong Task 3.3. Dùng quy trình hiện tại để nâng đến 043 sau khi Owner duyệt. [Nâng cấp staging](#owner-nâng-cấp-staging-lên-043-sau-khi-duyệt)
 
 ### Kiểm tra tích hợp Telegram test
 
@@ -248,7 +227,7 @@ try {
 }
 ```
 
-Launcher dùng PostgreSQL đi kèm bộ kiểm thử để tạo instance loopback và database mới `shop_tns_telegram_test`. Launcher xác minh database, owner và cổng trước khi áp dụng migrations đến 042 và cấp quyền giới hạn. Nó tạo Admin `telegram-acceptance@example.test` bằng mật khẩu vừa nhập, xuất bản **Gói thử Stars** giá **1 XTR** trong **20 phút** và tạo một allowance thử. Nguồn `Synthetic Telegram test allowance` dùng thông tin và credential giả tại miền dành riêng `.test`. Bộ kiểm tra Catalog và Commerce dùng cùng quy tắc dành cho Source công bố để kiểm tra fixture trong database riêng. Dữ liệu này chỉ dùng cho kiểm thử thanh toán. Launcher tạo thông tin kết nối tạm trong tiến trình, giữ Gateway Off và bỏ qua cấu hình `.env` cùng loader staging. Chạy lại tạo phiên test mới. Giữ cửa sổ mở cho đến khi đã đối chiếu bằng chứng trong Admin.
+Launcher dùng PostgreSQL đi kèm bộ kiểm thử để tạo instance loopback và database mới `shop_tns_telegram_test`. Launcher xác minh database, owner và cổng trước khi áp dụng migrations đến 043 và cấp quyền giới hạn. Nó tạo Admin `telegram-acceptance@example.test` bằng mật khẩu vừa nhập, xuất bản **Gói thử Stars** giá **1 XTR** trong **20 phút** và tạo một allowance thử. Nguồn `Synthetic Telegram test allowance` dùng thông tin và credential giả tại miền dành riêng `.test`. Bộ kiểm tra Catalog và Commerce dùng cùng quy tắc về tính tương thích và chọn allowance, trong phạm vi Source thử nghiệm. Kho công bố thông thường không tính allowance này. Dữ liệu này chỉ dùng cho kiểm thử thanh toán. Launcher tạo thông tin kết nối tạm trong tiến trình, giữ Gateway Off và bỏ qua cấu hình `.env` cùng loader staging. Chạy lại tạo phiên test mới. Giữ cửa sổ mở cho đến khi đã đối chiếu bằng chứng trong Admin.
 
 **PowerShell 2 — chạy Web Admin.** Dùng cửa sổ riêng hoặc dùng Web Admin đang chạy ở cổng 5173. Tải lại trang để đăng nhập vào Backend test.
 
@@ -273,3 +252,34 @@ npm.cmd run start:staging
 ```
 
 Để chạy xác minh tự động riêng cho launcher, dùng `npm.cmd run accept:telegram -- --verify` trong `backend/`. Chế độ này kiểm tra database, migration, quyền, tài khoản Admin, fixture và Gateway Off. Telegram tắt trong bước xác minh này.
+
+## Task 3.4 — Cấp gói và gửi khóa thử nghiệm
+
+Trong `backend/`, chạy `npm.cmd run test:telegram`. Bộ kiểm thử tạo PostgreSQL dùng một lần và dùng transport Telegram giả lập để kiểm tra thanh toán đã xác minh, cấp gói, gửi khóa và cấp lại. Không cần đăng nhập Telegram Test Server để duyệt kỹ thuật. Launcher `npm.cmd run accept:telegram -- --verify` xác minh cấu hình cô lập, quyền, đăng nhập Admin, gói thử và Gateway Off.
+
+Trong **Orders & Payments → Telegram → Checkouts**, kiểm tra trạng thái thanh toán, cấp gói và gửi khóa. **Accepted by Telegram** nghĩa là API Telegram đã nhận tin. Bot gửi khóa qua cuộc trò chuyện riêng. Khách có thể dùng `/recover` để lấy mã đơn đã thanh toán và `/recover <mã đơn>` để cấp lại khóa. Khóa cũ bị thu hồi khi cấp lại. Dùng **Payment evidence** khi có trạng thái cần đối soát. [Trạng thái và xử lý ngoại lệ](task-3.4-telegram-fulfillment.md)
+
+### Owner nâng cấp staging lên 043 sau khi duyệt
+
+1. Dừng Backend và worker. Giữ container và volume PostgreSQL hiện tại. Sao lưu ngoài repository với tên `shop_tns_staging-before-043-<timestamp>.dump`, kiểm tra archive và xác minh khôi phục vào database dùng một lần theo quy trình đã có. [Quy trình sao lưu](task-2.3-source-inventory-model-discovery.md#owner-acceptance)
+2. Mở PowerShell riêng và chạy các lệnh sau. Chạy một lần từ checkpoint đã xác minh 041 hoặc 042. Migration runner kiểm tra ba URL, địa chỉ loopback, cổng 5432, tên database, Owner và các role. Từ 041, runner áp dụng tuần tự 042 rồi 043.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+Set-Location D:\cockpit-api-server
+$loader = Join-Path $env:LOCALAPPDATA 'ShopTNS-Staging\load-env.ps1'
+foreach ($name in @('DATABASE_URL','ADMIN_DATABASE_URL','DATABASE_DIRECT_URL')) {
+  Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+}
+. $loader -Migration | Out-Null
+Set-Location backend
+npm.cmd run migrate:staging
+if ($LASTEXITCODE -ne 0) { throw 'Checked staging migration failed' }
+$checkpoint = "SELECT version FROM public.schema_migrations ORDER BY version DESC LIMIT 1;"
+$version = $checkpoint | docker exec -i cockpit-api-server-postgres-1 sh -c 'exec psql -X -v ON_ERROR_STOP=1 -At -U ${POSTGRES_USER:?} -d shop_tns_staging'
+if ($LASTEXITCODE -ne 0 -or $version -ne '043_telegram_fulfillment.sql') {
+  throw 'Staging migration 043 was not confirmed'
+}
+```
+
+3. Đóng phiên PowerShell migration để bỏ quyền Owner. Mở phiên mới, đặt `TELEGRAM_TEST_PAYMENTS_ENABLED=false` và chạy `npm.cmd run start:staging` trong `backend/`. Lệnh nạp cấu hình runtime giới hạn và giữ Gateway Off. Kiểm tra Backend và Dashboard khởi động với hai role runtime. Thanh toán thử và dữ liệu thử chỉ dùng database cô lập.

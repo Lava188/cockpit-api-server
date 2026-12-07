@@ -83,7 +83,7 @@ export class TelegramPayments {
     const notify = async (buyer: string, matched: boolean) => {
       try {
         await bot.api.sendMessage(Number(buyer), matched
-          ? 'Đã ghi nhận thanh toán thử bằng Stars. Đơn đang chờ giao gói.'
+          ? 'Đã ghi nhận thanh toán thử bằng Stars. Shop TNS đang xử lý cấp gói. Dùng /recover để tìm mã đơn và cấp lại khóa khi cần.'
           : 'Đã nhận thông tin thanh toán. Shop TNS cần đối soát. Vui lòng dùng /paysupport.',
         {}, boundedSignal(signal, 2000));
       } catch {

@@ -6,6 +6,7 @@ import { Client } from 'pg';
 import { AdminModule } from '../admin/admin.module.js';
 import { ApiKeysModule } from '../api-keys/api-keys.module.js';
 import { ShopCatalog } from '../catalog/shop-catalog.js';
+import { telegramPilotDatabase } from '../config.js';
 import { ClientsModule } from '../clients/clients.module.js';
 import { databaseOptions } from '../database/connection.js';
 import { SourceConnectionModule } from '../sources/source-connection.module.js';
@@ -14,6 +15,7 @@ import { registerTelegramMenu } from './telegram-menu.js';
 import { TelegramPayments } from './telegram-payments.js';
 import { TelegramNotifications } from './telegram-notifications.js';
 import { TelegramSelfService } from './telegram-self-service.js';
+import { telegramPollingHealth as health } from './telegram-health.js';
 import { TelegramFulfillment } from './telegram-fulfillment.js';
 
 function telegramError(error: unknown) {
@@ -33,6 +35,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
 
   onApplicationBootstrap() {
     if (!this.config.get<boolean>('TELEGRAM_BOT_ENABLED') || this.worker) return;
+    health.state = 'STARTING';
     this.worker = this.poll().catch(error => {
       if (this.abort.signal.aborted) return;
       const cause = telegramError(error);
@@ -43,6 +46,9 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
       } else {
         this.logger.error('Telegram polling stopped. Check Telegram connectivity and database permissions, then restart the Backend.');
       }
+    }).finally(() => {
+      health.state = 'STOPPED';
+      health.controlledLive = false;
     });
   }
 
@@ -55,7 +61,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
     const signal = this.abort.signal;
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
-              try {
+      try {
         return await operation();
       } catch (error) {
         signal.throwIfAborted();
@@ -108,12 +114,20 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
         this.logger.warn('Telegram polling skipped because a webhook is configured. Review the existing webhook and restart the Backend after resolving it.');
         return;
       }
-      const payments = this.payments.bind(bot, environment,
-        this.config.get<boolean>('TELEGRAM_TEST_PAYMENTS_ENABLED') === true, token, signal);
-      const fulfillment = this.fulfillment.bind(bot, signal);
+      const scope = environment === 'prod' && telegramPilotDatabase(this.config.get('ADMIN_DATABASE_URL'))
+        ? await this.payments.liveScope(String(bot.botInfo.id)) : null;
+      const fulfillment = this.fulfillment.bind(bot, signal,scope?.gateway);
+      const live = this.config.get<boolean>('TELEGRAM_CONTROLLED_LIVE_ENABLED') && scope
+        && fulfillment.gatewayUrl === scope.gateway ? scope : undefined;
+      const payments = this.payments.bind(bot, environment, {
+        test: this.config.get<boolean>('TELEGRAM_TEST_PAYMENTS_ENABLED') === true,
+        live, settle: !!scope, healthy: () => health.state === 'HEALTHY',
+      }, token, signal);
+      health.controlledLive = !!live;
+      const settle = environment === 'test' || !!scope;
       registerTelegramMenu(bot, userId => this.customers.lookup(userId), this.catalog,
         this.config.get<string>('TELEGRAM_BOT_SUPPORT_CONTACT') ?? '', apiSignal, payments,
-        this.selfService.bind(String(bot.botInfo.id), environment, token, fulfillment));
+        this.selfService.bind(String(bot.botInfo.id), environment, token, fulfillment,scope?.terms));
       console.info('Telegram long polling started.');
       let navigation = Promise.resolve();
       let queued = 0;
@@ -122,7 +136,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
       let notificationWork: Promise<void> | undefined;
       let scanAfter = 0;
       const maintain = () => {
-        if (maintenance || environment !== 'test') return;
+        if (maintenance || !settle) return;
         const scan = Date.now() >= scanAfter;
         if (scan) scanAfter = Date.now() + 60_000;
         maintenance = payments.maintain(scan)
@@ -130,13 +144,13 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
           .finally(() => { maintenance = undefined; });
       };
       const fulfill = () => {
-        if (fulfillmentWork || environment !== 'test') return;
+        if (fulfillmentWork || !settle) return;
         fulfillmentWork = fulfillment.maintain()
           .catch(() => this.logger.warn('Telegram fulfillment maintenance will retry.'))
           .finally(() => { fulfillmentWork = undefined; });
       };
       const notify = () => {
-        if (notificationWork || environment !== 'test') return;
+        if (notificationWork || !settle) return;
         notificationWork = this.notifications.dispatch(bot,signal)
           .catch(() => this.logger.warn('Telegram notification maintenance will retry.'))
           .finally(() => { notificationWork = undefined; });
@@ -145,34 +159,58 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
       tick();
       const timer = setInterval(tick,5000);
       let offset: number | undefined;
+      const answered = new Set<string>();
       try {
         while (!signal.aborted) {
-          const updates = await this.retry(() => bot.api.getUpdates({
-            offset, limit: 25, timeout: 25, allowed_updates: ['message', 'callback_query', 'pre_checkout_query'],
-          }, apiSignal));
-          // Pre-checkout answers run as soon as the batch arrives. Menu edits, invoice sends
-          // and post-payment association cannot hold up the payment protocol.
-          const answers = Promise.all(updates.flatMap(update => update.pre_checkout_query
-            ? [payments.precheckout(update.pre_checkout_query)] : []));
-          const financial = updates.filter(update => update.message?.successful_payment);
+          let updates;
+          try {
+            updates = await this.retry(() => bot.api.getUpdates({
+              offset, limit: 25, timeout: 25, allowed_updates: ['message', 'callback_query', 'pre_checkout_query'],
+            }, apiSignal));
+          } catch (error) {
+            signal.throwIfAborted();
+            const cause = telegramError(error);
+            if (!(cause instanceof HttpError) &&
+              !(cause instanceof GrammyError && (cause.error_code === 429 || cause.error_code >= 500))) throw error;
+            health.state = 'PROVIDER_UNAVAILABLE';
+            await delay(Math.max(15,cause instanceof GrammyError ? cause.parameters.retry_after ?? 0 : 0)*1000,
+              undefined,{ signal });
+            continue;
+          }
+          health.lastPollAt = new Date().toISOString();
+          const financial = updates.filter(update => update.message?.successful_payment || update.message?.refunded_payment);
+          // If the batch contains unsettled evidence, reject new approvals immediately.
+          // The current offset is retried intact until all evidence commits.
+          const ready = health.state !== 'EVIDENCE_BLOCKED' && financial.length === 0;
+          const blocked = health.state === 'EVIDENCE_BLOCKED';
+          if (ready) health.state = 'HEALTHY';
+          else if (financial.length) health.state = 'EVIDENCE_BLOCKED';
+          const answers = Promise.all(updates.flatMap(update => {
+            const query = update.pre_checkout_query;
+            if (!query || answered.has(query.id)) return [];
+            answered.add(query.id);
+            return [payments.precheckout(query,ready)];
+          }));
           try {
             for (const update of financial) {
-              for (;;) {
-                signal.throwIfAborted();
-                try {
-                  await payments.successful(update);
-                  break;
-                } catch {
-                  this.logger.warn('Telegram payment evidence could not be committed. The update remains unacknowledged.');
-                  await delay(2000, undefined, { signal });
-                }
-              }
+              if (update.message?.successful_payment) await payments.successful(update);
+              else await payments.refunded(update);
+              health.lastEvidenceAt = new Date().toISOString();
             }
-          } finally {
+          } catch {
+            if (!blocked) {
+              this.logger.warn('Telegram evidence storage blocked. Payment intake is paused and the current batch remains unacknowledged.');
+            }
+            health.state = 'EVIDENCE_BLOCKED';
             await answers;
+            await delay(2000,undefined,{ signal });
+            continue;
           }
+          await answers;
+          health.state = 'HEALTHY';
+          answered.clear();
           for (const update of updates) {
-            if (update.pre_checkout_query || update.message?.successful_payment) continue;
+            if (update.pre_checkout_query || update.message?.successful_payment || update.message?.refunded_payment) continue;
             // Navigation is best-effort. Buyers can repeat an action after restart, with the
             // same confirmation carrying its durable operation identity.
             if (queued >= 100) continue;

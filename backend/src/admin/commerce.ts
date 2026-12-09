@@ -6,6 +6,7 @@ import { UpstreamPolicy } from '../sources/upstream-policy.js';
 import { AdminGuard, AdminTransportGuard, type AdminRequest } from './auth.js';
 import { AdminDatabase } from './database.js';
 import { AdminActionConflict, auditedMutation, businessError, TelegramRetryConflict } from './mutation.js';
+import { telegramPollingHealth } from '../telegram/telegram-health.js';
 import * as v from './validation.js';
 
 @Injectable()
@@ -252,6 +253,35 @@ export class CommerceReads {
     }
   }
 
+  async telegramPilotStatus() {
+    try {
+      const { rows } = await this.db.pool.query('SELECT public.telegram_pilot_status() AS result');
+      return { polling: { ...telegramPollingHealth }, commercialGateway: this.commercialReady(),
+        intakeConfigured: this.config.get<boolean>('TELEGRAM_CONTROLLED_LIVE_ENABLED') === true,
+        pilot: rows[0].result };
+    } catch (error) {
+      if ((error as { code?: string }).code==='42883') throw new ServiceUnavailableException('Telegram pilot requires migration 047');
+      throw error;
+    }
+  }
+
+  async recheckTelegramHistory(actor: string) {
+    return auditedMutation(this.db,actor,'commerce.telegram.history.recheck','plan_version',async client => {
+      const { rows } = await client.query('SELECT public.telegram_request_history_recheck($1) AS id',[actor]);
+      return { id:rows[0].id,result:{scheduled:true} };
+    });
+  }
+
+  async requestTelegramRefund(actor: string, order: string, input: unknown) {
+    const id = v.uuid(order);
+    v.enumeration(v.object(input,['confirmation']).confirmation,['REFUND_AND_REVOKE_ACCESS']);
+    return auditedMutation(this.db,actor,'commerce.telegram.refund.request','order',async client => {
+      const { rows } = await client.query('SELECT public.telegram_request_refund($1,$2) AS result',[id,actor]);
+      const result = rows[0].result;
+      return { id,result,replayed:result.replayed,metadata:{ state: result.state } };
+    });
+  }
+
   async retryTelegramFulfillment(actor: string, order: string, input: unknown) {
     const id = v.uuid(order);
     const token = v.uuid(v.object(input,['retryToken']).retryToken);
@@ -374,6 +404,19 @@ export class CommerceReadController {
 
   @Get('telegram-commerce/notifications')
   telegramNotifications(@Query() query:unknown) { return this.commerce.telegramNotifications(query); }
+
+  @Get('telegram-commerce/pilot')
+  telegramPilotStatus() { return this.commerce.telegramPilotStatus(); }
+
+  @Post('telegram-commerce/history/recheck')
+  recheckTelegramHistory(@Req() request:AdminRequest) {
+    return this.commerce.recheckTelegramHistory(request.admin.id);
+  }
+
+  @Post('telegram-commerce/checkouts/:orderId/refund')
+  requestTelegramRefund(@Req() request:AdminRequest,@Param('orderId') id:string,@Body() body:unknown) {
+    return this.commerce.requestTelegramRefund(request.admin.id,id,body);
+  }
 
   @Post('telegram-commerce/checkouts/:orderId/retry-fulfillment')
   retryTelegramFulfillment(@Req() request:AdminRequest,@Param('orderId') id:string,@Body() body:unknown) {

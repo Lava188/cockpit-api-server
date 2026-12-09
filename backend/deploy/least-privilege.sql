@@ -560,8 +560,6 @@ DO $$ BEGIN
   END IF;
 END $$;
 
-COMMIT;
-
 -- Task 3.4 uses protected Telegram operations and no direct table access.
 DO $$ BEGIN
   IF to_regclass('public.telegram_fulfillment_work') IS NOT NULL THEN
@@ -602,3 +600,28 @@ DO $$ BEGIN
     public.telegram_admin_checkouts(integer,integer) FROM PUBLIC, gateway_runtime;
   END IF;
 END $$;
+
+DO $$ BEGIN
+  IF to_regclass('public.telegram_live_pilot') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.telegram_live_pilot, public.telegram_refunds FROM PUBLIC, gateway_runtime;
+    REVOKE ALL ON FUNCTION public.telegram_live_database(),public.telegram_realm_for_bot(bigint),
+  public.telegram_verification(text),public.telegram_merchant(text,bigint),
+  public.telegram_live_scope(bigint),public.telegram_live_invoice_rejected(bigint,uuid),
+  public.telegram_reserve(bigint,bigint,uuid,text,text[],text,text),
+  public.telegram_authorize(bigint,bigint,uuid,text,bigint,text,text[],text,text),
+  public.telegram_recover_key(bigint,bigint,text,uuid,uuid,text,text[]),
+  public.telegram_confirm_recovery(bigint,bigint,text,integer,uuid,uuid,text,text[]) FROM PUBLIC, gateway_runtime;
+  END IF;
+END $$;
+
+DO $$ BEGIN
+  IF to_regclass('public.telegram_history_progress') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.telegram_history_progress, public.telegram_refund_observations FROM PUBLIC, gateway_runtime;
+    REVOKE ALL ON FUNCTION public.telegram_refund_revoke(uuid),public.telegram_request_refund(uuid,uuid),
+  public.telegram_claim_refund(bigint),public.telegram_finish_refund(bigint,uuid,text),
+  public.telegram_apply_refund_evidence(bigint),public.telegram_observe_refund(bigint,text,text,bigint,text,bigint,text,bigint),
+  public.telegram_request_history_recheck(uuid),public.telegram_history_cursor(bigint),public.telegram_history_checkpoint(bigint,integer,text,text),public.telegram_pilot_status() FROM PUBLIC, gateway_runtime;
+  END IF;
+END $$;
+
+COMMIT;

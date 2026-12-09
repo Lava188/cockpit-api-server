@@ -81,6 +81,45 @@ it("schedules only an eligible Telegram checkout retry and displays safe notific
   expect(screen.getByRole("button",{ name:"Copy Customer order reference" })).toBeTruthy();
 });
 
+it("requires refund confirmation and queues a provider history recheck from the pilot view", async () => {
+  const refund = `/admin/telegram-commerce/checkouts/${orderId}/refund`;
+  const recheck = "/admin/telegram-commerce/history/recheck";
+  const checkout = {
+    id: orderId, planName: "Pilot package", planVersionId: versionId, amount: "1", durationSeconds: 1200,
+    customerId, sourceId, sourceName: "Fixture Source", orderStatus: "FULFILLED", claimState: "ALLOCATED",
+    invoiceState: "SENT", paymentState: "VERIFIED_PAID", paymentDeadline: now, environment: "prod",
+  };
+  let requestedAt: string | null = null;
+  const request = vi.spyOn(api, "request").mockImplementation(async path => {
+    if (path === refund) return {state:"REQUESTED"};
+    if (path === recheck) {
+      requestedAt = now;
+      return {scheduled:true};
+    }
+    if (path === "/admin/telegram-commerce/pilot") return {
+      polling:{state:"HEALTHY",controlledLive:false,lastPollAt:now,lastEvidenceAt:null},
+      commercialGateway:true,intakeConfigured:false,
+      pilot:{maxStars:"1",reserved:true,history:{state:"END_REACHED",nextOffset:0,checkedAt:now,requestedAt},
+        verifiedRefundXtr:null,refundEvidenceCount:0},
+    };
+    return {data:[checkout],limit:20,offset:0};
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><App><MemoryRouter initialEntries={["/orders?tab=telegram"]}>
+    <OrdersAndPayments />
+  </MemoryRouter></App></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole("button",{name:"Request Stars refund"}));
+  expect(request.mock.calls.some(([path]) => path === refund)).toBe(false);
+  fireEvent.click(await screen.findByRole("button",{name:"Request refund and revoke access"}));
+  await waitFor(() => expect(request).toHaveBeenCalledWith(refund,
+    {method:"POST",body:{confirmation:"REFUND_AND_REVOKE_ACCESS"}}));
+  fireEvent.click(screen.getByText("Pilot status",{exact:true}));
+  expect(await screen.findByText(/Controlled intake disabled/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button",{name:"Recheck Stars history"}));
+  await waitFor(() => expect(request).toHaveBeenCalledWith(recheck,{method:"POST"}));
+  expect((await screen.findByRole("button",{name:"History recheck queued"})).hasAttribute("disabled")).toBe(true);
+});
+
 it.each([
   [`/customers/${customerId}`, [["Customer ID", customerId]]],
   [`/subscriptions/${customerId}/${entitlementId}`, [["Entitlement ID", entitlementId], ["Customer ID", customerId],

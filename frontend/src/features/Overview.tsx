@@ -62,7 +62,7 @@ export function Overview() {
       const terminal = summary.completed + summary.unsuccessful;
       return <>
         <MetricStrip items={[
-          { label: "Verified paid revenue", value: business.revenue.length
+          { label: "Verified gross payments", value: business.revenue.length
             ? business.revenue.map(item => <span className="operations-currency" key={item.currency}>
               {formatNumber(item.amount)} {item.currency}</span>)
             : "No verified payments", note: "Commercial payments with no recorded exception", href: "/orders?tab=payments" },

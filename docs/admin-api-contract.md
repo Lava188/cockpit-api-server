@@ -289,3 +289,7 @@ Settings checks Gateway database connectivity separately from Gateway readiness.
 | GET `/telegram-commerce/checkouts` | Adds a nullable `retryToken` for isolated test checkouts with a candidate terminal failure. The request revalidates current eligibility. |
 | POST `/telegram-commerce/checkouts/:orderId/retry-fulfillment` | Body `{retryToken}`. Returns `{scheduled:true,previousReason,previousAttempts}` and writes the retry audit event atomically. A stale lease, unresolved payment, expired interval or ineligible reserved Source returns 409 with a safe code. |
 | GET `/telegram-commerce/notifications` | Paginated notice metadata with Checkout and Subscription references, test provenance, notice type, send state, attempts, retry time and safe reason. Requires migration 044. |
+
+### Controlled Telegram Stars pilot
+
+`GET /admin/telegram-commerce/pilot` reports pilot scope availability, configuration, polling health, history cursor and verified refund amounts. `POST /admin/telegram-commerce/history/recheck` queues an audited scan from the available history head. `POST /admin/telegram-commerce/checkouts/:orderId/refund` requires `{"confirmation":"REFUND_AND_REVOKE_ACCESS"}` and an unconflicted verified commercial Stars payment. It commits the intent and revokes access before the worker calls Telegram. The response records the durable intent state. The provider's outcome is reported independently in the checkout and pilot views. [Task 3.6 operator workflow](task-3.6-commercial-telegram-pilot.md)

@@ -26,8 +26,10 @@ Shop TNS gives operators one workspace to publish subscription packages, allocat
 | **Source Inventory** | Inspect Source credentials by metadata, discover reported models, review compatibility and manage dedicated allocation eligibility. |
 | **Customers and subscriptions** | Manage accounts, grant complimentary subscriptions, and allocate eligible inventory automatically or by operator selection. Review effective access, expiry and fulfillment. |
 | **API keys and Gateway** | Issue scoped keys with one-time delivery, revoke access, and route authorized requests to eligible AI upstreams when execution is enabled. |
-| **Telegram shop** | Browse the Catalog, view owned packages and orders, request a replacement Restricted key, and receive service notices for isolated test purchases. |
+| **Telegram shop** | Browse the Catalog, view owned packages and orders, request a replacement Restricted key, and receive service notices for isolated test purchases and the controlled Stars pilot. Pilot intake defaults to Off. |
 | **Operations** | Review Usage Analytics, Execution History, Audit Logs and Settings. |
+
+The [Task 3.6 pilot runbook](docs/task-3.6-commercial-telegram-pilot.md) covers the dedicated Windows database, ordinary Telegram Stars, Owner approval gates and purchased Agent verification. Live acceptance is pending.
 
 ## Dashboard screenshots
 

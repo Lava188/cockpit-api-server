@@ -15,7 +15,7 @@ $check | docker exec -i cockpit-api-server-postgres-1 sh -c 'exec psql -X -v ON_
 if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL SQL readiness check failed' }
 ```
 
-Staging hiện trả về `1` và `041_telegram_customer_identity.sql`. Các lần khởi động thông thường chỉ đọc checkpoint. Với cơ sở dữ liệu cũ hơn, xem quy trình nâng cấp theo checkpoint tương ứng. [Quy trình nâng cấp Task 2.6](task-2.6-system-simplification-ui-ux.md#owner-rollout-and-acceptance)
+Staging được ghi nhận lần cuối ở `041_telegram_customer_identity.sql`. Đọc checkpoint hiện tại từ truy vấn trước khi nâng cấp. Các lần khởi động thông thường chỉ đọc checkpoint. Với cơ sở dữ liệu cũ hơn, xem quy trình nâng cấp theo checkpoint tương ứng. [Quy trình nâng cấp Task 2.6](task-2.6-system-simplification-ui-ux.md#owner-rollout-and-acceptance)
 
 4. Mở PowerShell mới cho backend. Cài dependency khi checkout lần đầu hoặc lockfile thay đổi. Lệnh staging tự nạp cấu hình, build và khởi động backend với Gateway ở chế độ `off`:
 
@@ -265,6 +265,8 @@ Trong **Orders & Payments → Telegram → Checkouts**, kiểm tra trạng thái
 
 ### Owner nâng cấp staging lên 045 sau khi duyệt
 
+Đây là quy trình lịch sử cho checkout Task 3.5. Với checkout Task 3.6, dùng [quy trình nâng cấp hiện tại đến 047](task-3.6-commercial-telegram-pilot.md#backups-and-separate-staging-rollout).
+
 1. Dừng Backend và worker. Giữ container và volume PostgreSQL hiện tại. Sao lưu ngoài repository với tên `shop_tns_staging-before-045-<timestamp>.dump`, kiểm tra archive và xác minh khôi phục vào database dùng một lần theo quy trình đã có. [Quy trình sao lưu](task-2.3-source-inventory-model-discovery.md#owner-acceptance)
 2. Mở PowerShell riêng và chạy các lệnh sau. Chạy một lần từ checkpoint đã xác minh 041, 042, 043 hoặc 044. Migration runner kiểm tra ba URL, địa chỉ loopback, cổng 5432, tên database, Owner và các role. Từ 041, runner áp dụng tuần tự 042, 043, 044 rồi 045.
 
@@ -297,4 +299,10 @@ Muốn thay khóa, mở gói hoặc đơn đã cấp, chọn **Cấp lại API K
 
 Trong **Orders & Payments → Telegram → Checkouts**, xử lý nguyên nhân trước khi chọn **Retry fulfillment**. Backend xác minh lại khoản thanh toán, Customer, Source, lần thử và thời hạn, rồi đưa đơn gốc lại vào lịch của worker. Kiểm tra sự kiện `commerce.telegram.fulfillment.retry` trong **Audit**. Dùng **Telegram → Notifications** để xem loại thông báo, kết quả, số lần thử và lịch thử lại. **Accepted by Telegram** là xác nhận từ Bot API.
 
-Backend bật Telegram cần checkpoint 045. Staging bền vững được ghi nhận lần cuối ở 041. Checkpoint hiện tại chưa được xác minh lại. Sau khi Owner duyệt lịch nâng cấp, dùng kiểm tra đúng danh tính cơ sở dữ liệu và lệnh `migrate:staging` trong quy trình Task 3.4. Kết quả dự kiến sau khi nâng cấp là `045_telegram_package_source_status.sql`, rồi kiểm tra lại quyền và khởi động với Gateway Off. Task 3.5 đã được chấp nhận về kỹ thuật dựa trên rà soát mã nguồn và kết quả kiểm thử đã ghi nhận với cơ sở dữ liệu dùng một lần. Xác minh thanh toán Telegram, gửi khóa và chạy AI Agent thực tế vẫn được hoãn. Thanh toán thương mại vẫn tắt. [Task 3.5](task-3.5-telegram-self-service.md)
+Task 3.5 dùng checkpoint 045. Staging bền vững được ghi nhận lần cuối ở 041. Xác minh checkpoint hiện tại và dùng quy trình Task 3.6 khi nâng cấp checkout mới. Task 3.5 đã được chấp nhận về kỹ thuật dựa trên rà soát mã nguồn và kết quả kiểm thử đã ghi nhận với cơ sở dữ liệu dùng một lần. Xác minh thanh toán Telegram, gửi khóa và chạy AI Agent thực tế vẫn được hoãn. Thanh toán thương mại vẫn tắt. [Task 3.5](task-3.5-telegram-self-service.md)
+
+## Task 3.6 — Pilot Telegram Stars có giới hạn
+
+Pilot chạy trên cơ sở dữ liệu bền vững `shop_tns_telegram_pilot`, dùng bot Telegram thông thường và một Buyer, một Plan Version, một lượt giữ chỗ với mức trần XTR do Owner duyệt. Mặc định tắt tiếp nhận thanh toán. Trong **Orders & Payments → Telegram**, xem **Checkouts**, **Payment evidence** và **Pilot status** để theo dõi thanh toán, giao gói, xử lý lịch sử Stars và hoàn tiền.
+
+Khi đã ghi nhận thanh toán, tắt tiếp nhận thanh toán mới và giữ bot cùng cơ sở dữ liệu để đối soát, giao gói, cấp lại khóa và hỗ trợ. Lưu bản sao đã thử khôi phục. Việc hoàn tiền cần thao tác Admin được ghi Audit và thu hồi quyền truy cập của gói. Chỉ ghi nhận hoàn tiền đã xác minh khi có xác nhận Telegram. Không đưa khóa, token hoặc dữ liệu khách hàng vào báo cáo. [Quy trình pilot và nâng cấp staging riêng](task-3.6-commercial-telegram-pilot.md)

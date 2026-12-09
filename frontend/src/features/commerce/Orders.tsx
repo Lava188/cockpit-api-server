@@ -48,7 +48,7 @@ export function OrdersAndPayments() {
   const [params, setParams] = useSearchParams();
   return <>
     <PageTitle title="Orders & Payments" description="Review reservations, verified payment records and delivery outcomes." />
-    <Alert type="info" showIcon title="Eligible test checkout exceptions can be retried from the Telegram tab." />
+    <Alert type="info" showIcon title="Eligible Telegram checkout exceptions can be retried from the Telegram tab." />
     <CommerceTabs key={params.toString()} tab={params.get("tab") ?? undefined} view={params.get("view") ?? undefined}
       changeTab={tab => setParams(tab === "orders" ? {} : { tab }, { replace: true })} />
   </>;
@@ -77,6 +77,7 @@ type TelegramCheckout = {
   orderStatus: string; claimState: string; invoiceState: string; paymentState: string;
   requiresReview: boolean; chargeId: string | null; paymentDeadline: string;
   approvalConfirmedAt: string | null; eventTime: string | null;
+  environment?: string; refundState?: string | null;
   reference?: string; fulfillmentState?: string; fulfillmentAttempts?: number; fulfillmentReason?: string | null;
   lastFulfillmentAttemptAt?: string | null; nextFulfillmentAttemptAt?: string | null; fulfilledAt?: string | null;
   subscriptionId?: string | null; allowanceId?: string | null; allocationId?: string | null; assignmentId?: string | null;
@@ -99,12 +100,13 @@ type TelegramObservation = {
 };
 
 function TelegramCommerce() {
-  const [view, setView] = useState<"Checkouts" | "Payment evidence" | "Notifications">("Checkouts");
+  const [view, setView] = useState<"Checkouts" | "Payment evidence" | "Notifications" | "Pilot status">("Checkouts");
   return <>
-    <Segmented aria-label="Telegram commerce view" value={view} options={["Checkouts", "Payment evidence", "Notifications"]} onChange={setView} />
+    <Segmented aria-label="Telegram commerce view" value={view} options={["Checkouts", "Payment evidence", "Notifications", "Pilot status"]} onChange={setView} />
     {view === "Checkouts" && <TelegramCheckoutTable />}
     {view === "Payment evidence" && <TelegramObservationTable />}
     {view === "Notifications" && <TelegramNotificationTable />}
+    {view === "Pilot status" && <TelegramPilotStatus />}
   </>;
 }
 
@@ -112,10 +114,11 @@ function TelegramCheckoutTable() {
   const [page, setPage] = useState(1);
   const query = useCommercePage<TelegramCheckout>("/admin/telegram-commerce/checkouts", page);
   return <CatalogTable query={query} rowKey="id" page={page} setPage={setPage} width={1300}
-    empty="No Telegram test checkouts recorded." columns={[
-      { title: "Test checkout", render: (_, row) => <>
+    empty="No Telegram checkouts recorded." columns={[
+      { title: "Checkout", render: (_, row) => <>
         {["PAID_PENDING_FULFILLMENT", "FULFILLED"].includes(row.orderStatus)
           ? <Link to={orderLink(row.id)}>{row.planName}</Link> : row.planName}
+        <div>{row.environment === "prod" ? "Controlled live" : row.environment === "test" ? "Telegram test" : "Environment unavailable"}</div>
         {row.reference && <div><CopyableValue label="Customer order reference" value={row.reference} /></div>}
         <div><CopyableValue label="Checkout ID" value={row.id} /></div>
         <div><CopyableValue label="Plan Version ID" value={row.planVersionId} /></div>
@@ -138,6 +141,8 @@ function TelegramCheckoutTable() {
         {row.approvalConfirmedAt && <div>Approval acknowledged {when(row.approvalConfirmedAt)}</div>}
         {row.chargeId && <div><CopyableValue label="Telegram charge ID" value={row.chargeId} /></div>}
         {row.eventTime && <div>Paid {when(row.eventTime)}</div>}
+        {row.refundState && <div>Refund {label(row.refundState)}</div>}
+        {row.environment === "prod" && ["VERIFIED_PAID", "VERIFIED_AWAITING_ASSOCIATION"].includes(row.paymentState) && !row.refundState && <TelegramRefundButton row={row} />}
       </> },
       { title: "Fulfillment", render: (_, row) => <>
         <State value={row.fulfillmentState ? label(row.fulfillmentState) : "Unavailable"} />
@@ -163,7 +168,7 @@ function TelegramRetryButton({ orderId, reference, retryToken }: { orderId:strin
   const refresh = useCommerceRefresh();
 
   return <Button size="small" onClick={() => modal.confirm({
-    title: "Retry fulfillment for this test order?",
+    title: "Retry fulfillment for this Telegram order?",
     content: `The worker will recheck payment and fulfill the original reserved allowance if eligible.${reference ? " Order " + reference + "." : ""}`,
     okText: "Schedule retry",
     onOk: async () => {
@@ -179,6 +184,71 @@ function TelegramRetryButton({ orderId, reference, retryToken }: { orderId:strin
       }
     },
   })}>Retry fulfillment</Button>;
+}
+
+type PilotStatus = {
+  polling: { state: string; controlledLive: boolean; lastPollAt: string | null; lastEvidenceAt: string | null };
+  commercialGateway: boolean; intakeConfigured: boolean;
+  pilot: { maxStars: string; reserved: boolean; history: { state: string; nextOffset: number; checkedAt: string; requestedAt: string | null } | null;
+    verifiedRefundXtr: string | null; refundEvidenceCount: number } | null;
+};
+
+function TelegramPilotStatus() {
+  const query = useCommerceRead<PilotStatus>("/admin/telegram-commerce/pilot",true,15000);
+  const { message } = App.useApp();
+  const [requesting, setRequesting] = useState(false);
+  if (query.isPending) return <p role="status">Loading pilot status…</p>;
+  if (query.isError || !query.data?.polling) return <Alert type="warning" title="Pilot status unavailable" />;
+  const { polling, pilot, commercialGateway, intakeConfigured } = query.data;
+  return <div>
+    <div role="status">
+      <p>Polling {label(polling.state)}{polling.lastPollAt && " · last poll " + when(polling.lastPollAt)}</p>
+      <p>Controlled intake {polling.controlledLive && polling.state === "HEALTHY" ? "enabled"
+        : intakeConfigured ? "paused or unavailable" : "disabled"} · Commercial Gateway {commercialGateway ? "configured" : "unavailable"}</p>
+      {polling.lastEvidenceAt && <p>Last committed evidence {when(polling.lastEvidenceAt)}</p>}
+      {pilot ? <>
+        <p>Purchase scope {pilot.reserved ? "used" : "unused"} · One invoice up to {pilot.maxStars} XTR</p>
+        <p>History scan {pilot.history ? label(pilot.history.state) + " · offset " + pilot.history.nextOffset
+          + " · " + when(pilot.history.checkedAt) : "pending"}</p>
+        <p>Refund observations {pilot.refundEvidenceCount} · Verified refunded Stars {pilot.verifiedRefundXtr ?? "none"}</p>
+      </> : <p>Pilot scope is unavailable on this Backend.</p>}
+    </div>
+    {pilot && <Button loading={requesting} disabled={Boolean(pilot.history?.requestedAt)} onClick={async () => {
+      setRequesting(true);
+      try {
+        await api.request("/admin/telegram-commerce/history/recheck", {method: "POST"});
+        void message.success("History recheck scheduled.");
+      } catch {
+        void message.error("Could not schedule a history recheck.");
+      } finally {
+        setRequesting(false);
+        await query.refetch();
+      }
+    }}>{pilot.history?.requestedAt ? "History recheck queued" : "Recheck Stars history"}</Button>}
+  </div>;
+}
+
+function TelegramRefundButton({ row }: { row: TelegramCheckout }) {
+  const { modal, message } = App.useApp();
+  const refresh = useCommerceRefresh();
+  return <Button size="small" danger onClick={() => modal.confirm({
+    title: "Request Stars refund for this order?",
+    content: `Order ${row.reference ?? row.id} · ${row.amount} XTR. Purchased access will be revoked when the request is recorded.`,
+    okText: "Request refund and revoke access",
+    okButtonProps: { danger: true },
+    onOk: async () => {
+      try {
+        await api.request(`/admin/telegram-commerce/checkouts/${encodeURIComponent(row.id)}/refund`, {
+          method: "POST", body: { confirmation: "REFUND_AND_REVOKE_ACCESS" },
+        });
+        void message.success("Refund request recorded. Check the refund state in this order.");
+      } catch {
+        void message.error("Could not confirm the refund request. Check the current order state before retrying.");
+      } finally {
+        await refresh();
+      }
+    },
+  })}>Request Stars refund</Button>;
 }
 
 type TelegramNotification = {

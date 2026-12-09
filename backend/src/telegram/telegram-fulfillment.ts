@@ -34,12 +34,15 @@ export class TelegramFulfillment {
     return this.db.transaction(async client => (await client.query<{ result: T }>(sql, values)).rows[0]?.result);
   }
 
-  bind(bot: Bot, signal: AbortSignal) {
+  bind(bot: Bot, signal: AbortSignal, liveGateway?: string) {
     const botId = String(bot.botInfo.id);
-    const enabled = this.config.get('TELEGRAM_BOT_ENVIRONMENT') === 'test'
+    const test = this.config.get('TELEGRAM_BOT_ENVIRONMENT') === 'test'
       && this.config.get('GATEWAY_EXECUTION_MODE') === 'off';
+    const enabled = test || !!liveGateway;
     const configuredGateway = this.config.get<string>('CUSTOMER_GATEWAY_BASE_URL');
-    const gatewayUrl = configuredGateway && !this.policy.approvedPublicHttps().includes(configuredGateway)
+    const gatewayUrl = configuredGateway && (test || configuredGateway === liveGateway)
+      && !this.policy.approvedPublicHttps().some(endpoint => test
+        ? endpoint === configuredGateway : new URL(endpoint).origin === new URL(configuredGateway).origin)
       ? configuredGateway : undefined;
     const support = this.config.get<string>('TELEGRAM_BOT_SUPPORT_CONTACT');
 
@@ -53,17 +56,20 @@ export class TelegramFulfillment {
       let messageId: number | null = null;
       try {
         const message = await bot.api.sendMessage(Number(purchase.buyer), [
-          '🧪 Shop TNS · Gói thử nghiệm',
+          test ? '🧪 Shop TNS · Gói thử nghiệm' : 'Shop TNS · Gói đã mua',
           `Đơn hàng: ${purchase.reference}`,
           `Sản phẩm: ${label(purchase.product)}`,
           `Hạng dịch vụ: ${label(purchase.tier)}`,
           `Gói: ${label(purchase.plan)}`,
           `Bắt đầu: ${vietnamTime.format(new Date(purchase.startsAt))} (giờ Việt Nam)`,
           `Hết hạn: ${vietnamTime.format(new Date(purchase.expiresAt))} (giờ Việt Nam)`,
-          'Trạng thái: Đã cấp gói thử. Gateway đang tắt. Gói thử không chạy suy luận AI.',
+          test ? 'Trạng thái: Đã cấp gói thử. Gateway đang tắt. Gói thử không chạy suy luận AI.'
+            : this.config.get('GATEWAY_EXECUTION_MODE') === 'commercial'
+              ? 'Đã cấp gói. Xem Gói của tôi để kiểm tra trạng thái truy cập.'
+              : 'Đã cấp gói. Gateway hiện chưa mở truy cập thương mại.',
           '',
           `Gateway Base URL: ${gatewayUrl}`,
-          `Restricted TNS API Key (chỉ thử nghiệm): ${key.raw}`,
+          `Restricted TNS API Key${test ? ' (chỉ thử nghiệm)' : ''}: ${key.raw}`,
           'Giữ bí mật khóa. Không chia sẻ hoặc dán khóa vào nhóm chat.',
           'Hướng dẫn: /help',
           `Cấp lại khóa: /recover ${purchase.reference}`,
@@ -95,8 +101,11 @@ export class TelegramFulfillment {
         const operation = createHash('sha256')
           .update(`telegram-confirm:${botId}:${buyer}:${reference}:${generation}:${nonce}`).digest('hex').slice(0,32);
         const key = this.keys.generate();
-        const result = await this.call<Issuance | null>('SELECT public.telegram_confirm_recovery($1,$2,$3,$4,$5,$6,$7) AS result',
-          [botId,buyer,reference,generation,operation,key.id,key.hash]);
+        if (!test && this.config.get('GATEWAY_EXECUTION_MODE') !== 'commercial') return unavailable;
+        const result = await this.call<Issuance | null>(test
+          ? 'SELECT public.telegram_confirm_recovery($1,$2,$3,$4,$5,$6,$7) AS result'
+          : 'SELECT public.telegram_confirm_recovery($1,$2,$3,$4,$5,$6,$7,$8) AS result',
+          [botId,buyer,reference,generation,operation,key.id,key.hash,...(test ? [] : [this.policy.approvedPublicHttps()])]);
         if (!result?.created) return unavailable;
         const outcome = await deliver(result.orderId,key);
         return outcome === 'TELEGRAM_ACCEPTED' ? undefined

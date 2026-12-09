@@ -54,6 +54,7 @@ const lifecycle: Record<string,string> = {
 };
 const payment: Record<string,string> = {
   UNPAID: 'Chưa thanh toán', VERIFYING: 'Đang xác minh giao dịch',
+  REFUNDED: 'Đã hoàn Stars', REFUND_REVIEW: 'Đang xử lý hoàn Stars',
   RECONCILIATION: 'Cần đối soát', VERIFIED: 'Đã thanh toán', ASSOCIATING: 'Đã ghi nhận, đang xử lý',
 };
 const fulfillmentState: Record<string,string> = {
@@ -135,7 +136,7 @@ export class TelegramSelfService {
   constructor(private readonly db: AdminDatabase, private readonly config: ConfigService,
     private readonly policy: UpstreamPolicy) {}
 
-  bind(bot: string, environment: 'test' | 'prod', token: string, fulfillment: BoundTelegramFulfillment) {
+  bind(bot: string, environment: 'test' | 'prod', token: string, fulfillment: BoundTelegramFulfillment, termsUrl?: string) {
     const mode = this.config.get<string>('GATEWAY_EXECUTION_MODE') ?? 'off';
     const publicEndpoints = this.policy.approvedPublicHttps();
     const approved = mode === 'internal' ? [...publicEndpoints,...this.policy.approvedMockLoopback()]
@@ -154,7 +155,7 @@ export class TelegramSelfService {
       'Đặt Restricted TNS API Key vào biến môi trường SHOP_TNS_API_KEY. Giữ khóa ngoài tệp cấu hình, ảnh chụp màn hình và nhóm chat.',
       'Để kiểm tra kết nối, dùng GET /v1/models trên Gateway với Bearer key. Kiểm tra model được phép, sau đó thử một yêu cầu ngắn trong Codex.',
       '401: kiểm tra khóa. 403: kiểm tra quyền gói hoặc model. 503: kiểm tra chế độ Gateway và liên hệ hỗ trợ nếu lỗi tiếp diễn.',
-      'Gói thử nghiệm không chạy suy luận AI. Tích hợp Claude Code, Gemini và các Agent khác chưa được xác minh cho dịch vụ này.',
+      ...(environment === 'test' ? ['Gói thử nghiệm không chạy suy luận AI.'] : []),
     ].join('\n\n');
     const read = async <T>(sql: string, params: unknown[]) =>
       (await this.db.pool.query<{ result: T }>(sql,params)).rows[0].result;
@@ -198,7 +199,7 @@ export class TelegramSelfService {
         case 'guide':
           return screen(guide,new InlineKeyboard().text('Hỗ trợ khách hàng','tns:support').row());
         case 'general':
-          return screen([contact,'Hỗ trợ thanh toán: /paysupport.',
+          return screen([contact,'Hỗ trợ thanh toán: /paysupport.',...(termsUrl ? ['Điều khoản dịch vụ: '+termsUrl] : []),
             'Khi cần hỗ trợ, gửi mã đơn và mô tả vấn đề. Không gửi API Key hoặc mật khẩu.'].join('\n'),
           new InlineKeyboard().text('Đơn hàng của tôi','tns:orders').row());
         case 'preferences':
@@ -238,7 +239,7 @@ export class TelegramSelfService {
           if (action.offset) keyboard.text('‹ Trang trước',listAction(action.kind,action.offset-pageSize,action.filter));
           if (rows.length>pageSize) keyboard.text('Trang sau ›',listAction(action.kind,action.offset+pageSize,action.filter));
           if (action.offset || rows.length>pageSize) keyboard.row();
-          if (isPackages && environment === 'test') keyboard.text('Tùy chọn nhắc hết hạn','tns:s:n').row();
+          if (isPackages && (environment === 'test' || fulfillment.gatewayUrl)) keyboard.text('Tùy chọn nhắc hết hạn','tns:s:n').row();
           if (!rows.length) keyboard.text('Mở danh mục',shop).row();
           return screen([title, action.filter ? lifecycle[action.filter] : '',
             ...(entries.length ? entries : [action.offset || action.filter ? 'Trang này không có mục phù hợp.'

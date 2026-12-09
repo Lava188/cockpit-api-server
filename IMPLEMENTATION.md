@@ -10,7 +10,7 @@ Started from the accepted Task 2.7 Windows checkpoint. The shared Tauri client t
 4. Task 3.3 checkout, Source reservation and Telegram Stars payment has technical acceptance at `30e90c05d588e48a46e72acf6388c9f0a701fe4f`. Live payment verification is deferred.
 5. Task 3.4 technical closeout for isolated test fulfillment and Restricted key delivery is committed at `61e956d5e8f7ea7274f21f6f1899421d60ab8ce8`.
 6. Task 3.5 Customer self-service and notifications. **Technically accepted — Live Telegram payment, credential delivery and real AI Agent verification deferred**.
-7. Task 3.6 covers the remaining commercial integration and safety requirements and end-to-end verification.
+7. Task 3.6 adds the controlled commercial Stars path. Owner live acceptance and persistent staging rollout remain pending.
 8. Task 4 covers production VPS deployment.
 9. Task 5 covers automated Source procurement.
 
@@ -35,6 +35,10 @@ The Windows acceptance launcher provisions an isolated local database, an Admin 
 ### Task 3.5 — Customer Self-service and Notifications
 
 Migration 044 adds ownership-scoped Telegram package and order reads, private generation-bound recovery confirmation, an optional reminder preference, and durable notice tracking. Migration 045 corrects historical Source status. Both recovery entry points use the same confirmation. Source status is informational. Gateway authorization and canonical allocation still use the existing domain checks. Admin can retry an eligible terminal test Order through the existing worker after revalidation. [Behavior, verification, and launch gates](docs/task-3.5-telegram-self-service.md)
+
+### Task 3.6 — Controlled commercial Telegram Stars
+
+Migrations 046–047 add the durable single-purchase pilot scope, distinct Telegram Stars verification, the settlement cursor and refund evidence. Commercial fulfillment uses the existing allowance and Subscription writer, and retains the original payment timestamp and claim. The Admin Telegram view exposes pilot intake, payment exceptions, history progress and refunds. Ordinary pilot sales default to Off, and already paid Orders remain eligible for settlement. The live runbook covers a dedicated local database, authorized real inventory and Codex CLI acceptance. [Task 3.6 technical and Owner procedure](docs/task-3.6-commercial-telegram-pilot.md)
 
 # Task 2.7 — Shop TNS Admin Desktop
 

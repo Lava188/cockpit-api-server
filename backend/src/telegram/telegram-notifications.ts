@@ -10,7 +10,12 @@ const descriptions = {
   REMINDER: 'Gói thử nghiệm sắp hết hạn. Mở Gói của tôi để xem thời điểm hết hạn.',
   EXPIRED: 'Gói thử nghiệm đã hết hạn. Bạn có thể xem lại gói trong /menu.',
 };
-type Notice = { id: string; kind: keyof typeof descriptions; attempt: number; buyer: string; reference: string };
+const commercialDescriptions: Partial<Record<keyof typeof descriptions,string>> = {
+  PAYMENT: 'Đã ghi nhận thanh toán bằng Stars. Bạn có thể theo dõi tiến độ trong Đơn hàng của tôi.',
+  REMINDER: 'Gói của bạn sắp hết hạn. Mở Gói của tôi để xem thời điểm hết hạn.',
+  EXPIRED: 'Gói của bạn đã hết hạn. Bạn có thể xem lại gói trong /menu.',
+};
+type Notice = { test?: boolean; id: string; kind: keyof typeof descriptions; attempt: number; buyer: string; reference: string };
 type ApiSignal = NonNullable<Parameters<Bot['api']['getMe']>[0]>;
 
 @Injectable()
@@ -29,8 +34,10 @@ export class TelegramNotifications {
       let message: number | null = null;
       let retry = 0;
       try {
+        const description = (notice.test === false ? commercialDescriptions[notice.kind] : undefined)
+          ?? descriptions[notice.kind];
         const result = await bot.api.sendMessage(Number(notice.buyer),
-          [descriptions[notice.kind], 'Mã đơn: ' + notice.reference, 'Menu: /menu · Hỗ trợ: /paysupport'].join('\n'),
+          [description, 'Mã đơn: ' + notice.reference, 'Menu: /menu · Hỗ trợ: /paysupport'].join('\n'),
           { protect_content: true, link_preview_options: { is_disabled: true } },
           AbortSignal.any([signal,AbortSignal.timeout(5000)]) as unknown as ApiSignal);
         if (Number.isSafeInteger(result.message_id) && result.message_id>0) {

@@ -143,8 +143,9 @@ export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers
       });
       await editScreen(ctx, result, new InlineKeyboard().text('🛒 Mở lại danh mục', shop).row().text('↩ Về menu chính', home));
     } else if (selection) {
-      const screen = await catalogScreen(catalog, selection, payments?.enabled
-        ? { confirm: version => payments.confirmation(userId, version), support } : undefined).catch(() => {
+      const screen = await catalogScreen(catalog, selection, payments?.available(userId)
+        ? { confirm: version => payments.confirmation(userId, version), support, terms: payments.terms,
+          available: (version, amount) => payments.available(userId,version,amount) } : undefined).catch(() => {
         logger.warn('Telegram catalog could not be read.');
         return catalogUnavailable();
       });

@@ -1,5 +1,7 @@
 # Task 3.5 — Customer Self-service and Notifications
 
+The ordinary pilot now shares these self-service and notification paths. See [Task 3.6](task-3.6-commercial-telegram-pilot.md) for the commercial scope and pending live verification.
+
 Started on clean `main` at the Task 3.4 technical closeout `61e956d5e8f7ea7274f21f6f1899421d60ab8ce8`. The source baseline was migration 043. Persistent staging was last documented at 041. Its current checkpoint was outside the scope of verification.
 
 **Technically accepted — Live Telegram payment, credential delivery and real AI Agent verification deferred**. Commercial payments remain disabled.

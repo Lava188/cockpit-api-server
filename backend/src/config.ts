@@ -31,10 +31,13 @@ export function validateConfig(env: Record<string, unknown>) {
   value.TELEGRAM_BOT_ENABLED = telegramEnabled === 'true';
   const telegramEnvironment = env.TELEGRAM_BOT_ENVIRONMENT ?? 'prod';
   const testPayments = env.TELEGRAM_TEST_PAYMENTS_ENABLED ?? 'false';
+  const livePayments = env.TELEGRAM_CONTROLLED_LIVE_ENABLED ?? 'false';
   if (telegramEnvironment !== 'prod' && telegramEnvironment !== 'test') throw new Error('Invalid TELEGRAM_BOT_ENVIRONMENT');
   if (testPayments !== 'true' && testPayments !== 'false') throw new Error('Invalid TELEGRAM_TEST_PAYMENTS_ENABLED');
   value.TELEGRAM_BOT_ENVIRONMENT = telegramEnvironment;
   value.TELEGRAM_TEST_PAYMENTS_ENABLED = testPayments === 'true';
+  if (livePayments !== 'true' && livePayments !== 'false') throw new Error('Invalid TELEGRAM_CONTROLLED_LIVE_ENABLED');
+  value.TELEGRAM_CONTROLLED_LIVE_ENABLED = livePayments === 'true';
   if (value.TELEGRAM_BOT_ENABLED) {
     const token = env.TELEGRAM_BOT_TOKEN;
     if (typeof token !== 'string' || !/^\d+:[A-Za-z0-9_-]{30,}$/.test(token)) {
@@ -58,6 +61,28 @@ export function validateConfig(env: Record<string, unknown>) {
       if (url.hostname !== '127.0.0.1' || url.pathname !== '/shop_tns_telegram_test' || url.search || url.hash) {
         throw new Error('Telegram test bots require the isolated local shop_tns_telegram_test database');
       }
+    }
+  }
+  if (telegramPilotDatabase(env.DATABASE_URL) !== telegramPilotDatabase(env.ADMIN_DATABASE_URL)) {
+    throw new Error('Pilot runtime pools must target the same dedicated database');
+  }
+  if (telegramPilotDatabase(env.DATABASE_URL)) {
+    if ((parseUrl(env.DATABASE_URL as string).port || '5432') !== (parseUrl(env.ADMIN_DATABASE_URL as string).port || '5432')) {
+      throw new Error('Pilot runtime pools must target the same port');
+    }
+    if ((env.HOST ?? '127.0.0.1') !== '127.0.0.1') throw new Error('Pilot Backend requires an IPv4 loopback listener');
+  }
+  if (livePayments === 'true' && (!value.TELEGRAM_BOT_ENABLED || telegramEnvironment !== 'prod'
+    || env.GATEWAY_EXECUTION_MODE !== 'commercial' || !value.TELEGRAM_BOT_SUPPORT_CONTACT
+    || !value.CUSTOMER_GATEWAY_BASE_URL || !telegramPilotDatabase(env.DATABASE_URL)
+    || !telegramPilotDatabase(env.ADMIN_DATABASE_URL))) {
+    throw new Error('Controlled Stars checkout requires the local pilot databases, ordinary bot, commercial Gateway and payment support');
+  }
+  if (value.CUSTOMER_GATEWAY_BASE_URL && telegramPilotDatabase(env.DATABASE_URL)) {
+    const gateway = parseUrl(value.CUSTOMER_GATEWAY_BASE_URL as string);
+    if (gateway.protocol === 'http:' && (gateway.hostname !== '127.0.0.1' ||
+      Number(gateway.port || '80') !== Number(env.PORT ?? 3000))) {
+      throw new Error('Local pilot Gateway URL must match the IPv4 loopback listener');
     }
   }
   if (env.ADMIN_TRUST_PROXY !== undefined) {
@@ -84,6 +109,12 @@ export function validateConfig(env: Record<string, unknown>) {
   }
   value.HOST = env.HOST ?? '127.0.0.1';
   return value;
+}
+
+export function telegramPilotDatabase(raw: unknown) {
+  if (typeof raw !== 'string') return false;
+  const url = URL.parse(raw);
+  return !!url && ['postgres:','postgresql:'].includes(url.protocol) && url.hostname === '127.0.0.1' && url.pathname === '/shop_tns_telegram_pilot' && !url.search && !url.hash;
 }
 export function models(config: ConfigService): Set<string> {
   return new Set(config.getOrThrow<string>('ALLOWED_MODELS').split(',').map(s => s.trim()).filter(Boolean));

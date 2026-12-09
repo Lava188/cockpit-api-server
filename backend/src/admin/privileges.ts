@@ -315,6 +315,31 @@ const telegramSelfServiceFunctions = [
 ] as const;
 const telegramSelfServiceTables = ['telegram_notifications', 'telegram_notification_preferences', 'telegram_reminder_policy'];
 
+const telegramPilotFunctions = [
+  ['public.telegram_live_database()',false],
+  ['public.telegram_realm_for_bot(bigint)',false],
+  ['public.telegram_verification(text)',false],
+  ['public.telegram_merchant(text,bigint)',false],
+  ['public.telegram_live_scope(bigint)',true],
+  ['public.telegram_live_invoice_rejected(bigint,uuid)',true],
+  ['public.telegram_reserve(bigint,bigint,uuid,text,text[],text,text)',true],
+  ['public.telegram_authorize(bigint,bigint,uuid,text,bigint,text,text[],text,text)',true],
+  ['public.telegram_recover_key(bigint,bigint,text,uuid,uuid,text,text[])',false],
+  ['public.telegram_confirm_recovery(bigint,bigint,text,integer,uuid,uuid,text,text[])',true],
+] as const;
+const telegramSettlementFunctions = [
+  ['public.telegram_refund_revoke(uuid)',false],
+  ['public.telegram_request_refund(uuid,uuid)',true],
+  ['public.telegram_claim_refund(bigint)',true],
+  ['public.telegram_finish_refund(bigint,uuid,text)',true],
+  ['public.telegram_apply_refund_evidence(bigint)',true],
+  ['public.telegram_observe_refund(bigint,text,text,bigint,text,bigint,text,bigint)',true],
+  ['public.telegram_request_history_recheck(uuid)',true],
+  ['public.telegram_history_cursor(bigint)',true],
+  ['public.telegram_history_checkpoint(bigint,integer,text,text)',true],
+  ['public.telegram_pilot_status()',true],
+] as const;
+
 export function validateAdminPrivileges(pool: Queryable, requireTelegram = false, requirePayments = false, requireSelfService = false) {
   return validatePrivileges(pool,'admin',adminPolicy,requireTelegram,requirePayments,requireSelfService);
 }
@@ -331,7 +356,12 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
   const fulfillmentMigration='043_telegram_fulfillment.sql';
   const selfServiceMigration='044_telegram_self_service.sql';
   const sourceStatusMigration='045_telegram_package_source_status.sql';
-  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6) THEN checksum END AS checksum,
+  const pilotMigration='046_telegram_commercial_pilot.sql';
+  const settlementMigration='047_telegram_settlement_safety.sql';
+  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8) THEN checksum END AS checksum,
+    current_database()='shop_tns_telegram_pilot' AS pilot_database,
+    to_regclass('public.telegram_live_pilot') IS NOT NULL OR to_regclass('public.telegram_refunds') IS NOT NULL AS pilot_schema,
+    to_regclass('public.telegram_history_progress') IS NOT NULL OR to_regclass('public.telegram_refund_observations') IS NOT NULL AS settlement_schema,
     to_regclass('public.telegram_customer_identities') IS NOT NULL AS identity_table,
     to_regclass('public.telegram_checkouts') IS NOT NULL OR to_regclass('public.telegram_payment_observations') IS NOT NULL
       OR to_regprocedure('public.telegram_commerce_read(text,integer,integer)') IS NOT NULL AS payment_schema,
@@ -342,8 +372,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
       OR to_regprocedure('public.telegram_customer_orders(bigint,bigint,text,text,integer)') IS NOT NULL AS self_service_schema
     FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
-      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6)`,
-    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration]);
+      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8)`,
+    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration,pilotMigration,settlementMigration]);
   const identityApplied=migrations.rows.some(row=>row.version===identityMigration);
   if (requireTelegram || identityApplied || migrations.rows.some(row=>row.identity_table)) {
     if (!identityApplied || !migrations.rows[0].identity_table) {
@@ -371,6 +401,16 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
     if (!sourceStatusApplied || !selfServiceApplied) throw new Error('Telegram package Source status requires migration 045');
     sourceMigrations.push(sourceStatusMigration);
   }
+  const pilotApplied=migrations.rows.some(row=>row.version===pilotMigration);
+  const settlementApplied=migrations.rows.some(row=>row.version===settlementMigration);
+  if (pilotApplied || migrations.rows.some(row=>row.pilot_database || row.pilot_schema)) {
+    if (!pilotApplied || !sourceStatusApplied) throw new Error('Controlled Telegram pilot requires migration 046');
+    sourceMigrations.push(pilotMigration);
+  }
+  if (settlementApplied || migrations.rows.some(row=>row.pilot_database || row.settlement_schema)) {
+    if (!settlementApplied || !pilotApplied) throw new Error('Telegram settlement requires migration 047');
+    sourceMigrations.push(settlementMigration);
+  }
   if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 040');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
@@ -382,6 +422,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
   const telegramProtectedTables = [
     ...(paymentApplied ? telegramPaymentTables : []), ...(fulfillmentApplied ? telegramFulfillmentTables : []),
     ...(selfServiceApplied ? telegramSelfServiceTables : []),
+    ...(pilotApplied ? ['telegram_live_pilot','telegram_refunds'] : []),
+    ...(settlementApplied ? ['telegram_history_progress','telegram_refund_observations'] : []),
   ];
   tables.push(...telegramProtectedTables);
   if (identityApplied) {
@@ -440,6 +482,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
     ...(paymentApplied ? telegramPaymentFunctions.map(signature=>[signature,true] as const) : []),
     ...(fulfillmentApplied ? telegramFulfillmentFunctions : []),
     ...(selfServiceApplied ? telegramSelfServiceFunctions : []),
+    ...(pilotApplied ? telegramPilotFunctions : []),
+    ...(settlementApplied ? telegramSettlementFunctions : []),
   ];
   const result=await pool.query(`
     WITH expected AS (SELECT * FROM unnest($1::text[],$2::boolean[],$3::boolean[]) AS f(signature,allowed,definer))
@@ -504,6 +548,18 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
       AND tgname='telegram_payment_evidence_immutable' AND tgenabled IN ('O','A') AND tgtype=27
       AND tgfoid='public.catalog_forbid_history_change()'::regprocedure`);
     if (!evidenceGuard.rowCount) throw new Error('Telegram payment privilege validation requires immutable evidence');
+  }
+  if (settlementApplied) {
+    const immutable = await pool.query(`
+      SELECT 1 FROM (VALUES
+        ('public.telegram_live_pilot','telegram_pilot_scope_immutable'),
+        ('public.telegram_refund_observations','telegram_refund_evidence_immutable')
+      ) expected(relation,name)
+      JOIN pg_trigger t ON t.tgrelid=to_regclass(expected.relation) AND t.tgname=expected.name
+      WHERE t.tgenabled IN ('O','A') AND t.tgtype=27
+        AND t.tgfoid='public.catalog_forbid_history_change()'::regprocedure
+    `);
+    if (immutable.rowCount!==2) throw new Error('Telegram pilot scope and refund evidence must be immutable');
   }
   if (selfServiceApplied) {
     const missing = await pool.query(`

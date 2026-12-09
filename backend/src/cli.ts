@@ -4,10 +4,11 @@ import { bootstrapAdmin } from './admin/auth.js';
 import { config as loadDotEnv } from 'dotenv';
 import { environmentFile } from './environment.js';
 import { Pool } from 'pg';
+import { readFile } from 'node:fs/promises';
 import { ConfigService } from '@nestjs/config';
 import { validateConfig } from './config.js';
 import { migrate } from './database/migrate.js';
-import { migrateLocal } from './database/migrate-local.js';
+import { inspectLocal, isLocalDatabase, migrateLocal, prepareLocalPilot } from './database/migrate-local.js';
 import { ClientsRepository } from './clients/clients.module.js';
 import { ApiKeysRepository } from './api-keys/api-keys.module.js';
 import { DatabaseService } from './database/database.module.js';
@@ -18,10 +19,58 @@ import { migrationOptions } from './database/connection.js';
 class CommandUnavailable extends Error {}
 async function main() {
   const [command, argument, expiration] = process.argv.slice(2);
-  if (command === 'migrate-local') {
-    if (argument !== 'shop_tns_staging' && argument !== 'shop_tns_telegram_test') throw new Error('Unexpected database');
-    await migrateLocal(process.env, argument);
-    console.log('Local migrations applied to ' + argument);
+  if (command === 'migrate-local' || command === 'inspect-local') {
+    if (!argument || !isLocalDatabase(argument)) throw new Error('Unexpected database');
+    if (command === 'inspect-local') console.log(JSON.stringify(await inspectLocal(process.env,argument)));
+    else {
+      await migrateLocal(process.env, argument);
+      console.log('Local migrations applied to ' + argument);
+    }
+    return;
+  }
+  if (command === 'pilot-roles' || command === 'pilot-admin' || command === 'pilot-scope') {
+    await prepareLocalPilot(process.env, async owner => {
+      if (command === 'pilot-roles') {
+        for (const file of ['least-privilege.sql','source-admin-privileges.sql']) {
+          await owner.query(await readFile(new URL('../deploy/'+file,import.meta.url),'utf8'));
+        }
+        console.log('Pilot database roles configured');
+      } else if (command === 'pilot-admin') {
+        if (!argument || process.stdin.isTTY) throw new Error('Supply login and password through stdin');
+        let password = '';
+        for await (const chunk of process.stdin) {
+          password += chunk;
+          if (Buffer.byteLength(password)>1026) throw new Error('Password input too large');
+        }
+        await bootstrapAdmin(owner,argument,password.replace(/\r?\n$/,''));
+        console.log('Pilot administrator configured');
+      } else {
+        const validated = validateConfig(process.env);
+        const gateway = validated.CUSTOMER_GATEWAY_BASE_URL;
+        const { TELEGRAM_PILOT_BOT_ID: bot, TELEGRAM_PILOT_BUYER_ID: buyer,
+          TELEGRAM_PILOT_PLAN_VERSION_ID: version, TELEGRAM_PILOT_MAX_STARS: max,
+          TELEGRAM_PILOT_TERMS_URL: terms } = process.env;
+        const termsUrl = terms && URL.parse(terms);
+        const positive = (input: string | undefined) => !!input && /^[1-9][0-9]{0,15}$/.test(input)
+          && Number.isSafeInteger(Number(input));
+        if (!positive(bot) || !positive(buyer) || !positive(max) || Number(max)>999999999999 ||
+          !version || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(version) ||
+          typeof gateway !== 'string' || !termsUrl || termsUrl.protocol!=='https:' ||
+          termsUrl.username || termsUrl.password || termsUrl.href.length>512) throw new Error('Invalid pilot scope');
+        const endpoints = new UpstreamPolicy().approvedPublicHttps();
+        if (!endpoints.length || endpoints.some(endpoint => new URL(endpoint).origin === new URL(gateway).origin))
+          throw new Error('Customer Gateway must be distinct from the approved upstream origins');
+        const {rowCount} = await owner.query(`
+          INSERT INTO public.telegram_live_pilot(bot_id,buyer_id,plan_version_id,max_stars,gateway_base_url,terms_url)
+          SELECT $1,$2,p.id,$4,$5,$6 FROM public.plan_versions p
+          CROSS JOIN LATERAL public.commerce_public_stock(p.plan_id,$7) stock
+          WHERE p.id=$3 AND p.currency='XTR' AND p.price_amount BETWEEN 1 AND $4
+            AND stock->>'planVersionId'=p.id::text AND (stock->>'stockQuantity')::bigint>0
+        `,[bot,buyer,version,max,gateway,termsUrl.href,endpoints]);
+        if (rowCount!==1) throw new Error('Published Pilot Plan Version or eligible stock unavailable');
+        console.log('Immutable single-purchase scope configured. Checkout activation is separate.');
+      }
+    });
     return;
   }
   loadDotEnv({ path: environmentFile(), quiet: true });

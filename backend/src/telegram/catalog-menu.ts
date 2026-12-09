@@ -98,7 +98,8 @@ function listPage<T>(rows: T[], offset: number, text: string, label: (row: T) =>
 }
 
 export async function catalogScreen(catalog: ShopCatalog, action: Selection,
-  checkout?: { confirm: (version: string) => string; support: string }) {
+  checkout?: { confirm: (version: string) => string; support: string; terms?: string;
+    available?: (version: string, amount: string) => boolean }) {
   switch (action.screen) {
     case 'c': {
       const rows = await catalog.categories(action.offset);
@@ -140,9 +141,10 @@ export async function catalogScreen(catalog: ShopCatalog, action: Selection,
       const keyboard = new InlineKeyboard();
       if (row.available && action.screen === 'd') keyboard.text('🛒 Mua gói này',
         detailAction('b', row.tierId, row.versionId)).row();
-      if (checkout && action.screen === 'b') {
+      const payable = checkout && (checkout.available?.(row.versionId,row.price) ?? true);
+      if (payable && action.screen === 'b') {
         if (row.available && validStars(row.price)) {
-          keyboard.text('Xác nhận thanh toán thử', checkout.confirm(row.versionId)).row();
+          keyboard.text(checkout.terms ? 'Chấp nhận điều khoản và thanh toán' : 'Xác nhận thanh toán thử', checkout.confirm(row.versionId)).row();
         } else {
           keyboard.text('🔄 Mở lại danh mục', shop).row();
         }
@@ -157,8 +159,9 @@ export async function catalogScreen(catalog: ShopCatalog, action: Selection,
           : 'Quyền truy cập model theo cấu hình của phiên bản gói.'),
         'Thời hạn sẽ bắt đầu khi thanh toán thành công được xác minh. Khi tính năng mua và giao gói hoạt động, ' +
           'bạn sẽ nhận Restricted TNS API Key và Gateway Base URL để cấu hình công cụ tương thích.',
-        action.screen === 'b' && checkout
-          ? (validStars(row.price) ? 'Điều khoản thử nghiệm (test-v1). Chỉ dùng Stars thử nghiệm. Gói và khóa API thử nghiệm không dùng để chạy suy luận AI.'
+        action.screen === 'b' && payable
+          ? (checkout.terms ? 'Điều khoản dịch vụ: ' + checkout.terms
+            : validStars(row.price) ? 'Điều khoản thử nghiệm (test-v1). Chỉ dùng Stars thử nghiệm. Gói và khóa API thử nghiệm không dùng để chạy suy luận AI.'
             : 'Giá của gói nằm ngoài giới hạn hóa đơn thử.') + '\nHỗ trợ thanh toán: /paysupport · ' + checkout.support
           : action.screen === 'b' ? paymentPending : 'Tình trạng nguồn có thể thay đổi.',
       ];

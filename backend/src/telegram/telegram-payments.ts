@@ -8,8 +8,10 @@ import { scanStarsHistory, type HistoryCursor } from './stars-history.js';
 import { decode, encode, validStars } from './catalog-menu.js';
 
 type Environment = 'test' | 'prod';
-export type LiveScope = { buyer: string; version: string; maxStars: string; gateway: string; terms: string };
-type Intake = { test: boolean; live?: LiveScope; healthy: () => boolean; settle?: boolean };
+export type LiveScope = { buyer: string; version: string; maxStars: string; gateway: string; terms: string;
+  rollout?: { versions: string[]; maxStars: string; revision: number } | null };
+// rollout: TELEGRAM_ROLLOUT_ENABLED (default off). Database caps in telegram_live_rollouts stay authoritative.
+type Intake = { test: boolean; live?: LiveScope; healthy: () => boolean; settle?: boolean; rollout?: boolean };
 type ApiSignal = NonNullable<Parameters<Bot['api']['getMe']>[0]>;
 type Observation = {
   origin: 'update' | 'history';
@@ -26,6 +28,14 @@ type Result = { state: string; replayed?: boolean };
 const payloadPattern = /^tns1_([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
 const rejected = 'Không thể thanh toán hóa đơn này. Vui lòng mở lại danh mục hoặc dùng /paysupport.';
 type Checkout = { id: string; amount: number; title: string; duration: number };
+type Demand = { state: 'PREPARING' | 'READY' | 'RETRY' | 'UNAVAILABLE'; reason?: string; checkout?: Checkout; replayed?: boolean };
+type PreparedEvent = { id: string; token: string; kind: 'SOURCE_READY' | 'PREPARATION_FAILED' | 'TERMS_CHANGED'; buyer: string;
+  version: string; price: string | null; rollout?: boolean; checkout: (Checkout & { status: string }) | null };
+// Confirmation buttons expire. The operation key carries its own issue time under the HMAC.
+export const confirmationMaxAgeSeconds = 15 * 60;
+const outOfStock = 'Gói này tạm hết nguồn sẵn có và hiện chưa thể chuẩn bị thêm. Vui lòng thử lại sau hoặc dùng /paysupport.';
+const changed = 'Gói đã thay đổi hoặc không còn nằm trong phạm vi mua. Vui lòng mở lại danh mục.';
+const preparing = 'Đang chuẩn bị nguồn cho gói này. Bot sẽ gửi hóa đơn trong cuộc trò chuyện khi nguồn sẵn sàng; bạn không cần bấm lại.';
 
 function boundedSignal(signal: AbortSignal, ms: number) {
   return AbortSignal.any([signal, AbortSignal.timeout(ms)]) as unknown as ApiSignal;
@@ -67,15 +77,62 @@ export class TelegramPayments {
     const test = settings.test && environment === 'test';
     const live = environment === 'prod' ? settings.live : undefined;
     const settle = environment==='prod' && settings.settle === true;
+    const rollout = live && settings.rollout === true && live.rollout ? live.rollout : undefined;
+    const pilot = (buyer: string, version?: string, amount?: string) => !!live && buyer === live.buyer
+      && (version === undefined || version === live.version)
+      && (amount === undefined || validStars(amount) && BigInt(amount) <= BigInt(live.maxStars));
+    const rolled = (version?: string, amount?: string) => !!rollout
+      && (version === undefined || rollout.versions.includes(version))
+      && (amount === undefined || validStars(amount) && BigInt(amount) <= BigInt(rollout.maxStars));
     const available = (buyer: string, version?: string, amount?: string) => settings.healthy()
-      && (test || !!live && buyer === live.buyer && (version === undefined || version === live.version)
-        && (amount === undefined || validStars(amount) && BigInt(amount) <= BigInt(live.maxStars)));
+      && (test || pilot(buyer, version, amount) || rolled(version, amount));
     const sign = (buyer: string, fields: string) =>
       createHmac('sha256', secret).update('checkout:' + environment + ':' + (live?.terms ?? 'test-v1') + ':' + botId + ':' + buyer + ':' + fields)
         .digest().subarray(0, 12).toString('base64url');
-    const confirmation = (buyer: string, version: string) => {
-      const fields = encode(version) + ':' + randomBytes(12).toString('base64url');
+    const confirmation = (buyer: string, version: string, now = Date.now()) => {
+      const operation = Buffer.alloc(12);
+      operation.writeUInt32BE(Math.floor(now / 1000));
+      randomBytes(8).copy(operation, 4);
+      const fields = encode(version) + ':' + operation.toString('base64url');
       return 'tns:x:' + fields + ':' + sign(buyer, fields);
+    };
+    const fresh = (operation: string) => {
+      const issued = Buffer.from(operation, 'base64url').readUInt32BE(0);
+      const age = Date.now() / 1000 - issued;
+      return age >= -60 && age <= confirmationMaxAgeSeconds;
+    };
+    const reserveSql = live ? 'SELECT public.telegram_reserve($1,$2,$3,$4,$5,$6,$7,$8) AS result'
+      : 'SELECT public.telegram_reserve($1,$2,$3,$4,$5) AS result';
+    const scopeArgs = () => live ? [environment, live.gateway, !!rollout] : [];
+    const reserve = (buyer: string, version: string, operation: string) => this.call<Checkout | null>(reserveSql,
+      [botId,buyer,version,operation,this.policy.approvedPublicHttps(),...scopeArgs()]);
+    const demand = (buyer: string, version: string, operation: string) => this.call<Demand>(
+      'SELECT public.procurement_buyer_demand($1,$2,$3,$4,$5,$6,$7,$8) AS result',
+      [botId,buyer,version,operation,this.policy.approvedPublicHttps(),environment,live?.gateway ?? null,!!rollout]);
+    const sendCheckoutInvoice = async (buyer: string, version: string, checkout: Checkout) => {
+      const dispatch = (id: number | null) => this.call<boolean>('SELECT public.telegram_dispatch($1,$2) AS result', [checkout.id,id]);
+      if (!available(buyer,version,String(checkout.amount)) || !await dispatch(null)) return { state: 'HANDLED' as const,
+        text: 'Hóa đơn này đã được xử lý hoặc đã hết hạn. Kiểm tra cuộc trò chuyện hoặc dùng /paysupport.' };
+      const title = Array.from(checkout.title).slice(0,32).join('');
+      let messageId: number;
+      try {
+        const invoice = await bot.api.sendInvoice(Number(buyer), title, `${test ? 'Thử nghiệm Shop TNS' : 'Shop TNS'} · ${checkout.duration} giây · ${checkout.amount} Stars`,
+          'tns1_' + checkout.id, 'XTR', [{ label: title, amount: checkout.amount }],
+          { start_parameter: 'shop-tns', protect_content: true, ...(live ? { provider_token: '' } : {}) }, boundedSignal(signal, 5000));
+        messageId = invoice.message_id;
+      } catch (error) {
+        if (error instanceof GrammyError && (error.error_code === 400 || !!live && [401,403,404,429].includes(error.error_code))) {
+          if (live) await this.call('SELECT public.telegram_live_invoice_rejected($1,$2) AS result',[botId,checkout.id])
+            .catch(() => this.logger.warn('Telegram invoice rejection could not be recorded.'));
+          this.logger.warn('Telegram rejected the invoice.');
+          return { state: 'REJECTED' as const, text: test ? 'Telegram đã từ chối hóa đơn thử. Dùng /paysupport nếu cần hỗ trợ.'
+            : 'Telegram đã từ chối hóa đơn. Dùng /paysupport nếu cần hỗ trợ.' };
+        }
+        this.logger.warn('Telegram invoice dispatch outcome is uncertain.');
+        return { state: 'UNCERTAIN' as const, text: 'Chưa xác nhận được việc gửi hóa đơn. Kiểm tra cuộc trò chuyện hoặc dùng /paysupport.' };
+      }
+      await dispatch(messageId).catch(() => this.logger.warn('Telegram sent the invoice but its acknowledgment could not be recorded.'));
+      return { state: 'SENT' as const, text: 'Hóa đơn đã được gửi trong cuộc trò chuyện này.' };
     };
     const observe = (event: string, evidence: Observation) => {
       const sql = 'SELECT public.telegram_observe($1,$2,$3,$4) AS result';
@@ -116,10 +173,11 @@ export class TelegramPayments {
         deadline.throwIfAborted();
         await c.query("SET LOCAL statement_timeout='2500ms'; SET LOCAL lock_timeout='1500ms'");
         const { rows } = await c.query<{ result: boolean }>(
-          live ? 'SELECT public.telegram_authorize($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result'
+          // R1-10: the application rollout flag reaches SQL explicitly; rollout checkouts fail closed when it is off.
+          live ? 'SELECT public.telegram_authorize($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) AS result'
             : 'SELECT public.telegram_authorize($1,$2,$3,$4,$5,$6,$7) AS result',
           [botId,buyer,id,query.id,query.total_amount,query.currency,this.policy.approvedPublicHttps(),
-            ...(live ? [environment,live.gateway] : [])]);
+            ...(live ? [environment,live.gateway,!!rollout] : [])]);
         deadline.throwIfAborted();
         return rows[0].result;
       });
@@ -136,34 +194,57 @@ export class TelegramPayments {
         const [, encoded, operation, mac] = match;
         const version = decode(encoded);
         if (!version || !available(buyer,version) || !timingSafeEqual(Buffer.from(mac), Buffer.from(sign(buyer, encoded + ':' + operation)))) return rejected;
-        const checkout = await this.call<Checkout | null>(live
-          ? 'SELECT public.telegram_reserve($1,$2,$3,$4,$5,$6,$7) AS result'
-          : 'SELECT public.telegram_reserve($1,$2,$3,$4,$5) AS result',
-          [botId,buyer,version,operation,this.policy.approvedPublicHttps(),...(live ? [environment,live.gateway] : [])]);
-        if (!checkout) return 'Gói đã thay đổi, đã hết hàng hoặc không thể mua. Vui lòng mở lại danh mục.';
-        const dispatch = (id: number | null) => this.call<boolean>('SELECT public.telegram_dispatch($1,$2) AS result', [checkout.id,id]);
-        if (!available(buyer,version,String(checkout.amount)) || !await dispatch(null)) return 'Hóa đơn này đã được xử lý hoặc đã hết hạn. Kiểm tra cuộc trò chuyện hoặc dùng /paysupport.';
-        const title = Array.from(checkout.title).slice(0,32).join('');
-        let messageId: number;
-        try {
-          const invoice = await bot.api.sendInvoice(Number(buyer), title, `${test ? 'Thử nghiệm Shop TNS' : 'Shop TNS'} · ${checkout.duration} giây · ${checkout.amount} Stars`,
-            'tns1_' + checkout.id, 'XTR', [{ label: title, amount: checkout.amount }],
-            { start_parameter: 'shop-tns', protect_content: true, ...(live ? { provider_token: '' } : {}) }, boundedSignal(signal, 5000));
-          messageId = invoice.message_id;
-        } catch (error) {
-          if (error instanceof GrammyError && (error.error_code === 400 || !!live && [401,403,404,429].includes(error.error_code))) {
-            if (live) await this.call('SELECT public.telegram_live_invoice_rejected($1,$2) AS result',[botId,checkout.id])
-              .catch(() => this.logger.warn('Telegram invoice rejection could not be recorded.'));
-            this.logger.warn('Telegram rejected the invoice.');
-            return test ? 'Telegram đã từ chối hóa đơn thử. Dùng /paysupport nếu cần hỗ trợ.'
-              : 'Telegram đã từ chối hóa đơn. Dùng /paysupport nếu cần hỗ trợ.';
-          }
-          this.logger.warn('Telegram invoice dispatch outcome is uncertain.');
-          return 'Chưa xác nhận được việc gửi hóa đơn. Kiểm tra cuộc trò chuyện hoặc dùng /paysupport.';
+        if (!fresh(operation)) return 'Nút xác nhận này đã hết hạn. Vui lòng mở lại danh mục để xem giá và điều khoản hiện tại.';
+        // Ready stock first (MANUAL, then EXTERNAL_PURCHASED). A lost claim re-reads a bounded number of times
+        // before the preparation branch, which itself re-checks stock under the Commerce lock.
+        let checkout = await reserve(buyer,version,operation);
+        for (let attempt = 0; !checkout && attempt < 2; attempt++) {
+          const outcome = await demand(buyer,version,operation).catch(() => ({ state: 'UNAVAILABLE', reason: 'PROCUREMENT_UNAVAILABLE' }) as Demand);
+          if (outcome.state === 'PREPARING') return preparing;
+          if (outcome.state === 'READY' && outcome.checkout) { checkout = outcome.checkout; break; }
+          if (outcome.state === 'UNAVAILABLE') return ['SCOPE','TERMS_CHANGED','OPERATION_USED'].includes(outcome.reason ?? '') ? changed : outOfStock;
+          checkout = await reserve(buyer,version,operation);
         }
-        await dispatch(messageId).catch(() => this.logger.warn('Telegram sent the invoice but its acknowledgment could not be recorded.'));
-        return 'Hóa đơn đã được gửi trong cuộc trò chuyện này.';
+        if (!checkout) return outOfStock;
+        return (await sendCheckoutInvoice(buyer,version,checkout)).text;
       },
+      // Continue checkouts prepared by the procurement worker. Never buys; only invoices a reserved checkout.
+      prepared: async () => {
+        for (let count = 0; count < 10 && !signal.aborted; count++) {
+          const event = await this.call<PreparedEvent | null>('SELECT public.procurement_claim_event($1) AS result',[botId]);
+          if (!event) return;
+          let outcome = 'SENT';
+          try {
+            if (event.kind === 'SOURCE_READY' && event.checkout) {
+              // A rollout preparation is only invoiced while the rollout flag is on and the version is in scope;
+              // the pilot condition alone never admits it (R1-10).
+              const terms = event.checkout.status === 'PENDING_PAYMENT' && event.price === String(event.checkout.amount)
+                && (event.rollout ? settings.healthy() && rolled(event.version,String(event.checkout.amount))
+                  : available(event.buyer,event.version,String(event.checkout.amount)));
+              if (!terms) {
+                await bot.api.sendMessage(Number(event.buyer), changed, undefined, boundedSignal(signal,5000));
+                outcome = 'SKIPPED';
+              } else {
+                await bot.api.sendMessage(Number(event.buyer), 'Nguồn cho gói bạn chọn đã sẵn sàng. Hóa đơn được gửi ngay sau tin nhắn này.',
+                  undefined, boundedSignal(signal,5000));
+                const sent = await sendCheckoutInvoice(event.buyer,event.version,event.checkout);
+                outcome = sent.state === 'SENT' ? 'SENT' : sent.state === 'HANDLED' ? 'ALREADY_HANDLED'
+                  : sent.state === 'UNCERTAIN' ? 'UNCERTAIN' : 'FAILED';
+              }
+            } else {
+              await bot.api.sendMessage(Number(event.buyer), event.kind === 'TERMS_CHANGED' ? changed
+                : 'Chưa chuẩn bị được nguồn cho gói bạn chọn và bạn không bị tính phí. Vui lòng thử lại sau hoặc dùng /paysupport.',
+              undefined, boundedSignal(signal,5000));
+            }
+          } catch {
+            // Delivery of the notice is uncertain; the claim expires and is retried a bounded number of times.
+            continue;
+          }
+          await this.call('SELECT public.procurement_finish_event($1,$2,$3,$4) AS result',[botId,event.id,event.token,outcome]);
+        }
+      },
+      preparable: (version: string) => this.call<boolean>('SELECT public.procurement_buyer_preparable($1,$2,$3) AS result',
+        [botId,version,environment]),
       precheckout: async (query: NonNullable<Context['preCheckoutQuery']>, ready = true) => {
         const buyer = telegramUser(query.from);
         const deadline = boundedSignal(signal, 3500) as unknown as AbortSignal;

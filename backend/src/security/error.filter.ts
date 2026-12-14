@@ -2,6 +2,7 @@ import { ArgumentsHost, Catch, ExceptionFilter, HttpException } from '@nestjs/co
 import { NativeAgentCompatibilityError } from '../protocol/native-agent.js';
 import { DuplicateSourceError, SourceImportError } from '../sources/import-validation.js';
 import { AdminActionConflict, TelegramRetryConflict, telegramRetryErrors } from '../admin/mutation.js';
+import { ProcurementRefusal } from '../procurement/errors.js';
 import type { Response } from 'express';
 const accessStatus = {
   internal_scope_request_limit:400, gateway_maintenance:503, source_model_list_unavailable:503, gateway_overloaded:429, payload_too_large:413,
@@ -39,6 +40,7 @@ export class SafeErrorFilter implements ExceptionFilter {
       : admin && error instanceof SourceImportError ? error.code
       : admin && error instanceof AdminActionConflict ? error.reason
       : admin && error instanceof TelegramRetryConflict ? error.reason
+      : admin && error instanceof ProcurementRefusal ? error.code
       : !admin && error instanceof NativeAgentCompatibilityError ? 'unsupported_responses_request'
       : !admin && status===413 ? 'payload_too_large' : undefined;
     const validation=!admin && error instanceof NativeAgentCompatibilityError ? error : undefined;

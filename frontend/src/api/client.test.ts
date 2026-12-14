@@ -136,3 +136,15 @@ describe("central transport", () => {
     ).rejects.toThrow("Đường dẫn API không được hỗ trợ.");
   });
 });
+describe("procurement refusals (QA-03)", () => {
+  it("shows the refusal reason instead of a generic conflict", async () => {
+    const body = { error: { code: "procurement_quote_mismatch", message: "Resource conflict", type: "gateway_error" } };
+    const client = new ApiClient("", vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 409 })));
+    client.setSession(session);
+    const error = await client.request("/admin/procurement/batches", { method: "POST", body: {} })
+      .then(() => ({ code: "", message: "" }), (e: { code?: string; message: string }) => e);
+    expect(error.code).toBe("procurement_quote_mismatch");
+    expect(error.message).toMatch(/Tổng tối đa/);
+    client.clear();
+  });
+});

@@ -122,6 +122,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
       const payments = this.payments.bind(bot, environment, {
         test: this.config.get<boolean>('TELEGRAM_TEST_PAYMENTS_ENABLED') === true,
         live, settle: !!scope, healthy: () => health.state === 'HEALTHY',
+        rollout: this.config.get<boolean>('TELEGRAM_ROLLOUT_ENABLED') === true,
       }, token, signal);
       health.controlledLive = !!live;
       const settle = environment === 'test' || !!scope;
@@ -134,6 +135,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
       let maintenance: Promise<void> | undefined;
       let fulfillmentWork: Promise<void> | undefined;
       let notificationWork: Promise<void> | undefined;
+      let preparedWork: Promise<void> | undefined;
       let scanAfter = 0;
       const maintain = () => {
         if (maintenance || !settle) return;
@@ -155,7 +157,14 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
           .catch(() => this.logger.warn('Telegram notification maintenance will retry.'))
           .finally(() => { notificationWork = undefined; });
       };
-      const tick = () => { maintain(); fulfill(); notify(); };
+      // Checkouts prepared by the separate procurement worker; the Bot only sends their invoices.
+      const prepared = () => {
+        if (preparedWork || !payments.enabled) return;
+        preparedWork = payments.prepared()
+          .catch(() => this.logger.warn('Telegram prepared checkout delivery will retry.'))
+          .finally(() => { preparedWork = undefined; });
+      };
+      const tick = () => { maintain(); fulfill(); notify(); prepared(); };
       tick();
       const timer = setInterval(tick,5000);
       let offset: number | undefined;
@@ -229,7 +238,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
         }
       } finally {
         clearInterval(timer);
-        await Promise.all([navigation, maintenance, fulfillmentWork, notificationWork]);
+        await Promise.all([navigation, maintenance, fulfillmentWork, notificationWork, preparedWork]);
       }
     } finally {
       await lock.end();

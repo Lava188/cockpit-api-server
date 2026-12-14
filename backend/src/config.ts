@@ -38,6 +38,11 @@ export function validateConfig(env: Record<string, unknown>) {
   value.TELEGRAM_TEST_PAYMENTS_ENABLED = testPayments === 'true';
   if (livePayments !== 'true' && livePayments !== 'false') throw new Error('Invalid TELEGRAM_CONTROLLED_LIVE_ENABLED');
   value.TELEGRAM_CONTROLLED_LIVE_ENABLED = livePayments === 'true';
+  // Task 3.7 controlled multi-Buyer rollout. Default off; requires the controlled live path.
+  const rollout = env.TELEGRAM_ROLLOUT_ENABLED ?? 'false';
+  if (rollout !== 'true' && rollout !== 'false') throw new Error('Invalid TELEGRAM_ROLLOUT_ENABLED');
+  if (rollout === 'true' && livePayments !== 'true') throw new Error('TELEGRAM_ROLLOUT_ENABLED requires TELEGRAM_CONTROLLED_LIVE_ENABLED');
+  value.TELEGRAM_ROLLOUT_ENABLED = rollout === 'true';
   if (value.TELEGRAM_BOT_ENABLED) {
     const token = env.TELEGRAM_BOT_TOKEN;
     if (typeof token !== 'string' || !/^\d+:[A-Za-z0-9_-]{30,}$/.test(token)) {

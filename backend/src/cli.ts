@@ -28,9 +28,35 @@ async function main() {
     }
     return;
   }
-  if (command === 'pilot-roles' || command === 'pilot-admin' || command === 'pilot-scope') {
+  if (command === 'pilot-roles' || command === 'pilot-admin' || command === 'pilot-scope' || command === 'rollout-scope') {
     await prepareLocalPilot(process.env, async owner => {
-      if (command === 'pilot-roles') {
+      if (command === 'rollout-scope') {
+        // Owner-only, insert-only revision of the controlled multi-Buyer rollout (Task 3.7). Defaults to disabled.
+        const env = process.env;
+        const versions = (env.TELEGRAM_ROLLOUT_PLAN_VERSION_IDS ?? '').split(',').map(v => v.trim()).filter(Boolean);
+        const count = (name: string, min: number, max: number) => {
+          const raw = env[name];
+          if (!raw || !/^[1-9][0-9]{0,11}$/.test(raw) || Number(raw) < min || Number(raw) > max) throw new Error('Invalid ' + name);
+          return Number(raw);
+        };
+        if (!versions.length || versions.length > 32 || versions.some(v => !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v)))
+          throw new Error('Invalid TELEGRAM_ROLLOUT_PLAN_VERSION_IDS');
+        const enabled = env.TELEGRAM_ROLLOUT_SCOPE_ENABLED === 'true';
+        const { rows } = await owner.query(`
+          INSERT INTO public.telegram_live_rollouts(bot_id,revision,plan_version_ids,max_stars,max_open_checkouts,
+            max_buyer_open_checkouts,max_total_checkouts,enabled)
+          SELECT p.bot_id,coalesce((SELECT max(revision) FROM public.telegram_live_rollouts r WHERE r.bot_id=p.bot_id),0)+1,
+            $1::uuid[],$2,$3,$4,$5,$6
+          FROM public.telegram_live_pilot p
+          WHERE NOT EXISTS (SELECT 1 FROM unnest($1::uuid[]) v LEFT JOIN public.plan_versions pv ON pv.id=v
+            WHERE pv.id IS NULL OR pv.currency<>'XTR' OR pv.price_amount NOT BETWEEN 1 AND $2)
+          RETURNING revision`,
+        [versions, count('TELEGRAM_ROLLOUT_MAX_STARS', 1, 999999999999), count('TELEGRAM_ROLLOUT_MAX_OPEN_CHECKOUTS', 1, 100),
+          count('TELEGRAM_ROLLOUT_MAX_BUYER_OPEN_CHECKOUTS', 1, 5), count('TELEGRAM_ROLLOUT_MAX_TOTAL_CHECKOUTS', 1, 100000), enabled]);
+        if (rows.length !== 1) throw new Error('Pilot scope or rollout Plan Versions unavailable');
+        console.log(`Rollout revision ${rows[0].revision} recorded (${enabled ? 'enabled' : 'disabled'}). `
+          + 'The Backend also requires TELEGRAM_ROLLOUT_ENABLED=true.');
+      } else if (command === 'pilot-roles') {
         for (const file of ['least-privilege.sql','source-admin-privileges.sql']) {
           await owner.query(await readFile(new URL('../deploy/'+file,import.meta.url),'utf8'));
         }
@@ -104,6 +130,31 @@ async function main() {
       return;
     }
     if (command === 'migrate') { await migrate(pool); console.log('Migrations applied'); return; }
+    if (command === 'procurement-worker-role') {
+      // Owner: create (if missing) the restricted procurement_worker login with a password from stdin, then apply its grants.
+      if (process.stdin.isTTY) throw new Error('Supply the worker password through stdin');
+      let raw='';
+      for await (const chunk of process.stdin) { raw+=chunk; if (Buffer.byteLength(raw)>1026) throw new Error('Password input too large'); }
+      const password = raw.replace(/\r?\n$/, '');
+      if (password.length < 16) throw new Error('Worker password too short');
+      const connection = await pool.connect();
+      try {
+        const exists = (await connection.query("SELECT 1 FROM pg_roles WHERE rolname='procurement_worker'")).rowCount;
+        const escaped = (await connection.query('SELECT quote_literal($1) AS value', [password])).rows[0].value;
+        await connection.query(`${exists ? 'ALTER' : 'CREATE'} ROLE procurement_worker LOGIN NOINHERIT PASSWORD ${escaped}`);
+        await connection.query(await readFile(new URL('../deploy/procurement-worker-privileges.sql', import.meta.url), 'utf8'));
+      } finally { connection.release(); }
+      console.log('Procurement worker role configured');
+      return;
+    }
+    if (command === 'procurement-register') {
+      // Owner: register supplier, real wallets, accounts and offers from JSON on stdin. Contains no secrets.
+      if (process.stdin.isTTY) throw new Error('Supply registry JSON through stdin');
+      let raw='';
+      for await (const chunk of process.stdin) { raw+=chunk; if (Buffer.byteLength(raw)>65536) throw new Error('Registry input too large'); }
+      console.log(JSON.stringify(await registerProcurement(pool, JSON.parse(raw))));
+      return;
+    }
     if (command === 'bootstrap') {
       if (!argument) throw new Error('Client name required');
       const expires = expiration ? new Date(expiration) : null;
@@ -127,3 +178,51 @@ async function main() {
   } finally { await pool.end(); }
 }
 main().catch(error => { console.error(error instanceof CommandUnavailable ? 'Command unavailable' : 'Command failed; check arguments, configuration and database.'); process.exitCode = 1; });
+
+type Registry = {
+  supplier: { code: string; name: string; connector: string; environment: string };
+  wallets: { ref: string; currency: string; minorScale: number }[];
+  accounts: { ref: string; wallet: string; label: string }[];
+  offers: { sku: string; title: string; currency: string; minorScale: number; productId: string; planVersionIds: string[];
+    provider: string; realm: string; adapter: string; adapterVersion: number; baseUrl: string; models?: string[];
+    mappedModelIds?: string[]; mappedUpstreamIds?: string[]; capabilities?: string[]; usageAllowanceRef?: string | null;
+    resetPolicyRef?: string | null }[];
+};
+async function registerProcurement(pool: Pool, input: Registry) {
+  if (!input?.supplier || !Array.isArray(input.wallets) || !Array.isArray(input.accounts) || !Array.isArray(input.offers)) {
+    throw new Error('Invalid registry');
+  }
+  const c = await pool.connect();
+  try {
+    await c.query('BEGIN');
+    const s = input.supplier;
+    const supplier = (await c.query(`INSERT INTO public.procurement_suppliers(code,name,connector,environment) VALUES($1,$2,$3,$4)
+      ON CONFLICT (code) DO UPDATE SET name=excluded.name RETURNING id,environment,connector`, [s.code, s.name, s.connector, s.environment])).rows[0];
+    if (supplier.environment !== s.environment || supplier.connector !== s.connector) throw new Error('Supplier identity is immutable');
+    const wallets: Record<string, string> = {};
+    for (const w of input.wallets) {
+      wallets[w.ref] = (await c.query(`INSERT INTO public.procurement_wallets(supplier_id,external_ref,currency,minor_scale) VALUES($1,$2,$3,$4)
+        ON CONFLICT (supplier_id,external_ref) DO UPDATE SET currency=public.procurement_wallets.currency RETURNING id`,
+      [supplier.id, w.ref, w.currency, w.minorScale])).rows[0].id;
+    }
+    const accounts: Record<string, string> = {};
+    for (const a of input.accounts) {
+      if (!wallets[a.wallet]) throw new Error('Account wallet must be declared in the same registry');
+      accounts[a.ref] = (await c.query(`INSERT INTO public.procurement_accounts(supplier_id,wallet_id,external_ref,label) VALUES($1,$2,$3,$4)
+        ON CONFLICT (supplier_id,external_ref) DO UPDATE SET label=excluded.label RETURNING id,wallet_id`,
+      [supplier.id, wallets[a.wallet], a.ref, a.label])).rows[0].id;
+    }
+    const offers: Record<string, string> = {};
+    for (const o of input.offers) {
+      offers[o.sku] = (await c.query(`INSERT INTO public.procurement_offers(supplier_id,sku,title,currency,minor_scale,product_id,
+        plan_version_ids,provider,realm,adapter,adapter_version,base_url,models,mapped_model_ids,mapped_upstream_ids,capabilities,
+        usage_allowance_ref,reset_policy_ref) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+        ON CONFLICT (supplier_id,sku) DO UPDATE SET title=excluded.title RETURNING id`,
+      [supplier.id, o.sku, o.title, o.currency, o.minorScale, o.productId, o.planVersionIds, o.provider, o.realm, o.adapter,
+        o.adapterVersion, o.baseUrl, o.models ?? [], o.mappedModelIds ?? [], o.mappedUpstreamIds ?? [], o.capabilities ?? [],
+        o.usageAllowanceRef ?? null, o.resetPolicyRef ?? null])).rows[0].id;
+    }
+    await c.query('COMMIT');
+    return { supplierId: supplier.id, wallets, accounts, offers };
+  } catch (error) { await c.query('ROLLBACK'); throw error; } finally { c.release(); }
+}

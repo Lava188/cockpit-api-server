@@ -624,4 +624,65 @@ DO $$ BEGIN
   END IF;
 END $$;
 
+-- Task 3.7 procurement: no table access; only the listed SECURITY DEFINER entry points.
+DO $$ BEGIN
+  IF to_regclass('public.procurement_jobs') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.procurement_suppliers, public.procurement_wallets, public.procurement_accounts, public.procurement_offers, public.procurement_policies, public.procurement_controls, public.procurement_control_events, public.procurement_quotes, public.procurement_intents, public.procurement_jobs, public.procurement_job_items, public.procurement_deliveries, public.procurement_attempts, public.procurement_delivery_conflicts, public.procurement_observations, public.procurement_holds, public.procurement_balances, public.procurement_worker_heartbeats, public.procurement_outbox, public.telegram_live_rollouts FROM PUBLIC, gateway_runtime;
+    REVOKE ALL ON FUNCTION public.procurement_guard_policy(),
+    public.procurement_guard_offer(),
+    public.procurement_environment_block(uuid),
+    public.procurement_current_policy(uuid),
+    public.procurement_policy_block(public.procurement_policies,uuid),
+    public.procurement_sold(uuid),
+    public.procurement_wallet_usage(uuid,text,bigint,uuid),
+    public.procurement_cap_block(public.procurement_policies,uuid,integer,bigint,bigint,uuid),
+    public.procurement_spendable(uuid,integer,uuid),
+    public.procurement_new_reference(),
+    public.procurement_open(public.procurement_intents,public.procurement_policies),
+    public.telegram_current_rollout(bigint),
+    public.telegram_rollout_block(bigint,bigint,uuid,bigint,text,uuid),
+    public.telegram_live_path(bigint,bigint,uuid,bigint,text,boolean,uuid),
+    public.telegram_reserve_core(bigint,bigint,uuid,text,text[],text,text,boolean,boolean,uuid),
+    public.commerce_compatibility_base(uuid,uuid,text[],timestamptz,integer,timestamptz,integer),
+    public.procurement_buyer_offer(uuid,text),
+    public.procurement_admin_actor(uuid),
+    public.procurement_finish_unsent(public.procurement_jobs,text,text),
+    public.procurement_leased(uuid,text,bigint),
+    public.procurement_note_charge(public.procurement_jobs,bigint),
+    public.procurement_close_rejected(public.procurement_jobs),
+    public.procurement_buyer_block(public.procurement_intents),
+    public.procurement_send_block(public.procurement_jobs,text),
+    public.procurement_safe_observation(text,jsonb),
+    public.telegram_reserve(bigint,bigint,uuid,text,text[],text,text,boolean),
+    public.telegram_authorize(bigint,bigint,uuid,text,bigint,text,text[],text,text,boolean),
+    public.procurement_buyer_preparable(bigint,uuid,text),
+    public.procurement_buyer_demand(bigint,bigint,uuid,text,text[],text,text,boolean),
+    public.procurement_claim_event(bigint),
+    public.procurement_finish_event(bigint,uuid,uuid,text),
+    public.procurement_approve_policy(uuid,uuid,jsonb),
+    public.procurement_revoke_policy(uuid,uuid),
+    public.procurement_set_controls(uuid,boolean,boolean,text),
+    public.procurement_connection_target(uuid),
+    public.procurement_quote_target(uuid,uuid),
+    public.procurement_record_quote(uuid,uuid,uuid,integer,bigint,bigint,bigint,bigint,text,text,timestamptz,timestamptz),
+    public.procurement_create_batch(uuid,uuid,integer,bigint,text,timestamptz),
+    public.procurement_cancel_job(uuid,uuid),
+    public.procurement_overview(integer,text[]),
+    public.procurement_job_detail(uuid),
+    public.procurement_heartbeat(text,integer,text,text,text),
+    public.procurement_claim(text,integer),
+    public.procurement_gate(uuid,text,bigint,text),
+    public.procurement_observe(uuid,text,bigint,text,jsonb),
+    public.procurement_record_balance(uuid,text,bigint,bigint,text,timestamptz,text[]),
+    public.procurement_prepare_dispatch(uuid,text,bigint,text[],jsonb,jsonb),
+    public.procurement_record_dispatch(uuid,text,bigint,text,text,text,bigint),
+    public.procurement_record_lookup(uuid,text,bigint,boolean,text,text,bigint,text,integer),
+    public.procurement_store_delivery(uuid,text,bigint,text,text,text,uuid,text,text,text,timestamptz,bytea,bytea,bytea,text,text),
+    public.procurement_import(uuid,text,bigint,text[],boolean),
+    public.procurement_release(uuid,text,bigint,integer,text),
+    public.procurement_extend(uuid,text,bigint,integer),
+    public.procurement_maintain_intents() FROM PUBLIC, gateway_runtime;
+  END IF;
+END $$;
+
 COMMIT;

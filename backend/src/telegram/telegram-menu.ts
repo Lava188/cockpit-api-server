@@ -145,7 +145,8 @@ export function registerTelegramMenu(bot: Bot, lookupCustomer: TelegramCustomers
     } else if (selection) {
       const screen = await catalogScreen(catalog, selection, payments?.available(userId)
         ? { confirm: version => payments.confirmation(userId, version), support, terms: payments.terms,
-          available: (version, amount) => payments.available(userId,version,amount) } : undefined).catch(() => {
+          available: (version, amount) => payments.available(userId,version,amount),
+          preparable: version => payments.preparable(version) } : undefined).catch(() => {
         logger.warn('Telegram catalog could not be read.');
         return catalogUnavailable();
       });

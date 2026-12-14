@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Review paths, then copy to ~/Library/LaunchAgents/com.shoptns.procurement-worker.plist.
+     Contains no secrets: the wrapper loads a mode-600 env file you create outside the repository
+     (for example ~/Library/Application Support/ShopTNS/procurement.env) before starting the worker.
+     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.shoptns.procurement-worker.plist
+     launchctl bootout gui/$(id -u)/com.shoptns.procurement-worker   (sends SIGTERM; graceful stop) -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.shoptns.procurement-worker</string>
+  <key>WorkingDirectory</key><string>/opt/shop-tns/backend</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>set -a; . "$HOME/Library/Application Support/ShopTNS/procurement.env"; set +a; exec node dist/procurement-worker.js</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>NODE_ENV</key><string>production</string>
+    <key>PROCUREMENT_WORKER_ID</key><string>mac-procurement-1</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ExitTimeOut</key><integer>60</integer>
+  <key>StandardOutPath</key><string>/tmp/shop-tns-procurement-worker.log</string>
+  <key>StandardErrorPath</key><string>/tmp/shop-tns-procurement-worker.log</string>
+</dict>
+</plist>

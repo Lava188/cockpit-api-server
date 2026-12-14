@@ -76,7 +76,9 @@ export function migrateLocal(env: NodeJS.ProcessEnv, database: LocalDatabase) {
 export function prepareLocalPilot(env: NodeJS.ProcessEnv,
   work: (owner: Pool) => Promise<unknown>) {
   return localTarget(env,'shop_tns_telegram_pilot',async (owner,report) => {
-    if (report.checkpoint !== '047_telegram_settlement_safety.sql') throw new Error('Pilot migration 047 required');
+    // Task 3.7 adds 048 (procurement, controlled rollout); the pilot stays valid at 047 or 048.
+    if (!['047_telegram_settlement_safety.sql','048_procurement_core.sql'].includes(String(report.checkpoint)))
+      throw new Error('Pilot migration 047 or 048 required');
     return work(owner);
   });
 }

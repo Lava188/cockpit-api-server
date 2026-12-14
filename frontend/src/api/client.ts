@@ -17,6 +17,31 @@ const sourceValidationErrors: Record<string, string> = {
   source_response_failed: "Mô hình đã chọn chưa hoàn tất phản hồi văn bản qua Responses API. Bạn có thể chọn mô hình khác nếu có danh sách.",
   source_already_imported: "Khóa API này đã được liên kết với một nguồn.",
 };
+// QA-03: procurement refusals arrive as fixed codes; each one says what to change.
+export const procurementErrors: Record<string, string> = {
+  procurement_quote_mismatch: "Tổng tối đa thấp hơn tổng báo giá, hoặc số lượng/tiền tệ khác báo giá.",
+  procurement_quote_expired: "Báo giá đã hết hạn. Hãy lấy báo giá mới.",
+  procurement_replay_mismatch: "Báo giá này đã được dùng cho một lô với tham số khác. Hãy lấy báo giá mới.",
+  procurement_purchases_stopped: "Đang dừng mua mới. Cho phép mua mới trước khi tạo lô.",
+  procurement_emergency_connection_stop: "Đang dừng khẩn cấp kết nối nhà cung cấp.",
+  procurement_per_purchase_cap: "Vượt trần mỗi lần mua của chính sách.",
+  procurement_batch_quantity_cap: "Vượt số lượng tối đa mỗi lô của chính sách.",
+  procurement_period_cap: "Vượt trần chi trong kỳ của chính sách.",
+  procurement_exposure_cap: "Vượt trần exposure của ví.",
+  procurement_buyer_exposure_cap: "Vượt trần exposure cho mỗi Buyer.",
+  procurement_unsold_units_cap: "Vượt số đơn vị chưa bán tối đa.",
+  procurement_insufficient_balance: "Số dư ví nhà cung cấp không đủ sau các khoản đang giữ.",
+  procurement_policy_missing: "Tài khoản chưa có chính sách mua được duyệt.",
+  procurement_policy_revoked: "Chính sách mua đã bị thu hồi.",
+  procurement_policy_expired: "Chính sách mua đã hết hiệu lực.",
+  procurement_offer_not_authorized: "SKU này không nằm trong chính sách của tài khoản.",
+  procurement_scope_mismatch: "Tiền tệ hoặc môi trường của tài khoản, ví và SKU không khớp chính sách.",
+  procurement_environment_realm_mismatch: "Nhà cung cấp thử nghiệm không được cấp nguồn cho phạm vi bán thật.",
+  procurement_provider_policy_disabled: "Chính sách nhà cung cấp nguồn đang tắt.",
+  procurement_not_cancellable: "Chỉ hủy được job chưa gửi tới nhà cung cấp.",
+  procurement_connector_not_configured: "Backend chưa cấu hình connector cho nhà cung cấp này (PROCUREMENT_CONNECTORS).",
+  procurement_supplier_quote_unavailable: "Nhà cung cấp không trả báo giá. Hãy thử lại sau.",
+};
 export function sourceValidationMessage(code: unknown): string | undefined {
   return typeof code === "string" && Object.hasOwn(sourceValidationErrors, code) ? sourceValidationErrors[code] : undefined;
 }
@@ -185,6 +210,12 @@ export class ApiClient {
         const code = body?.error?.code;
         if (typeof code === "string" && Object.hasOwn(telegramRetryErrors, code))
           throw new ApiError(response.status, telegramRetryErrors[code], code);
+      }
+      if ([409, 503].includes(response.status) && path.startsWith("/admin/procurement/")) {
+        const body = await response.json().catch(() => null);
+        const code = body?.error?.code;
+        if (typeof code === "string" && Object.hasOwn(procurementErrors, code))
+          throw new ApiError(response.status, procurementErrors[code], code);
       }
       if (response.status === 409 && path.startsWith("/admin/customers/")) {
         const body = await response.json().catch(() => null);

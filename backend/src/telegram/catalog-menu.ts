@@ -99,7 +99,9 @@ function listPage<T>(rows: T[], offset: number, text: string, label: (row: T) =>
 
 export async function catalogScreen(catalog: ShopCatalog, action: Selection,
   checkout?: { confirm: (version: string) => string; support: string; terms?: string;
-    available?: (version: string, amount: string) => boolean }) {
+    available?: (version: string, amount: string) => boolean;
+    // Out of ready stock but an approved procurement policy can prepare a source (Task 3.7).
+    preparable?: (version: string) => Promise<boolean> }) {
   switch (action.screen) {
     case 'c': {
       const rows = await catalog.categories(action.offset);
@@ -139,11 +141,13 @@ export async function catalogScreen(catalog: ShopCatalog, action: Selection,
       const row = await catalog.package(action.tier, action.version);
       if (!row) return refresh('Gói này đã thay đổi hoặc không còn được công bố. Vui lòng chọn lại trong danh mục.');
       const keyboard = new InlineKeyboard();
-      if (row.available && action.screen === 'd') keyboard.text('🛒 Mua gói này',
-        detailAction('b', row.tierId, row.versionId)).row();
       const payable = checkout && (checkout.available?.(row.versionId,row.price) ?? true);
+      const preparable = !row.available && payable && validStars(row.price)
+        && await checkout.preparable?.(row.versionId).catch(() => false) === true;
+      if ((row.available || preparable) && action.screen === 'd') keyboard.text(
+        preparable ? '🛒 Mua gói này (chuẩn bị nguồn)' : '🛒 Mua gói này', detailAction('b', row.tierId, row.versionId)).row();
       if (payable && action.screen === 'b') {
-        if (row.available && validStars(row.price)) {
+        if ((row.available || preparable) && validStars(row.price)) {
           keyboard.text(checkout.terms ? 'Chấp nhận điều khoản và thanh toán' : 'Xác nhận thanh toán thử', checkout.confirm(row.versionId)).row();
         } else {
           keyboard.text('🔄 Mở lại danh mục', shop).row();
@@ -152,13 +156,15 @@ export async function catalogScreen(catalog: ShopCatalog, action: Selection,
       const details = [
         row.productName,
         `Cấp dịch vụ: ${row.tierName}\nGói: ${row.name}\nThời hạn: ${duration(row.durationSeconds)}\n` +
-          `Giá: ${priceLabel(row.price)} Stars (XTR)\nTình trạng: ${stockLabel(row.available)}`,
+          `Giá: ${priceLabel(row.price)} Stars (XTR)\nTình trạng: ${preparable ? '🟡 Hết nguồn sẵn có · có thể chuẩn bị' : stockLabel(row.available)}`,
         row.description ? shorten(row.description, 480) : undefined,
         'Mỗi gói sử dụng một nguồn riêng. ' + (row.modelAccess === 'INHERIT_SOURCE'
           ? 'Quyền truy cập model theo nguồn tương thích được cấp cho gói.'
           : 'Quyền truy cập model theo cấu hình của phiên bản gói.'),
         'Thời hạn sẽ bắt đầu khi thanh toán thành công được xác minh. Khi tính năng mua và giao gói hoạt động, ' +
           'bạn sẽ nhận Restricted TNS API Key và Gateway Base URL để cấu hình công cụ tương thích.',
+        preparable ? 'Sau khi bạn xác nhận, hệ thống sẽ chuẩn bị nguồn riêng. Hóa đơn chỉ được gửi khi nguồn đã sẵn sàng; '
+          + 'bạn chưa bị tính phí cho đến khi thanh toán hóa đơn.' : undefined,
         action.screen === 'b' && payable
           ? (checkout.terms ? 'Điều khoản dịch vụ: ' + checkout.terms
             : validStars(row.price) ? 'Điều khoản thử nghiệm (test-v1). Chỉ dùng Stars thử nghiệm. Gói và khóa API thử nghiệm không dùng để chạy suy luận AI.'

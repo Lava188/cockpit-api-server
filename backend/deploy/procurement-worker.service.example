@@ -1,0 +1,35 @@
+# Review paths and install as /etc/systemd/system/shop-tns-procurement-worker.service.
+# The worker is a separate process from the Backend and uses the restricted procurement_worker role.
+# Create a root-owned, mode-600 /etc/cockpit-api-server/procurement.env holding only:
+#   PROCUREMENT_DATABASE_URL, SOURCE_ENCRYPTION_KEYS, SOURCE_ENCRYPTION_VERSION, SOURCE_FINGERPRINT_KEY,
+#   SOURCE_PUBLIC_BASE_URLS, SOURCE_INTERNAL_ENDPOINTS, PROCUREMENT_CONNECTORS and optional PROCUREMENT_* tuning.
+# This example contains no secrets. Run at most the workers you intend; leases and fencing keep extra ones safe.
+[Unit]
+Description=Shop TNS procurement worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=gateway
+Group=gateway
+WorkingDirectory=/opt/cockpit-api-server/current
+Environment=NODE_ENV=production
+Environment=PROCUREMENT_WORKER_ID=%H-procurement-1
+EnvironmentFile=/etc/cockpit-api-server/procurement.env
+ExecStart=/opt/cockpit-api-server-node/bin/node /opt/cockpit-api-server/current/dist/procurement-worker.js
+# SIGTERM: stop claiming, finish the current job within PROCUREMENT_GRACE_MS, then exit.
+KillSignal=SIGTERM
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

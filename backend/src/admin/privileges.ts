@@ -340,15 +340,77 @@ const telegramSettlementFunctions = [
   ['public.telegram_pilot_status()',true],
 ] as const;
 
+const procurementFunctions = [
+  ['public.procurement_guard_policy()',null,false],
+  ['public.procurement_guard_offer()',null,false],
+  ['public.procurement_environment_block(uuid)',null,false],
+  ['public.procurement_current_policy(uuid)',null,false],
+  ['public.procurement_policy_block(public.procurement_policies,uuid)',null,false],
+  ['public.procurement_sold(uuid)',null,false],
+  ['public.procurement_wallet_usage(uuid,text,bigint,uuid)',null,false],
+  ['public.procurement_cap_block(public.procurement_policies,uuid,integer,bigint,bigint,uuid)',null,false],
+  ['public.procurement_spendable(uuid,integer,uuid)',null,false],
+  ['public.procurement_new_reference()',null,false],
+  ['public.procurement_open(public.procurement_intents,public.procurement_policies)',null,false],
+  ['public.telegram_current_rollout(bigint)',null,false],
+  ['public.telegram_rollout_block(bigint,bigint,uuid,bigint,text,uuid)',null,false],
+  ['public.telegram_live_path(bigint,bigint,uuid,bigint,text,boolean,uuid)',null,false],
+  ['public.telegram_reserve_core(bigint,bigint,uuid,text,text[],text,text,boolean,boolean,uuid)',null,false],
+  ['public.commerce_compatibility_base(uuid,uuid,text[],timestamptz,integer,timestamptz,integer)',null,false],
+  ['public.procurement_buyer_offer(uuid,text)',null,false],
+  ['public.procurement_admin_actor(uuid)',null,false],
+  ['public.procurement_finish_unsent(public.procurement_jobs,text,text)',null,false],
+  ['public.procurement_leased(uuid,text,bigint)',null,false],
+  ['public.procurement_note_charge(public.procurement_jobs,bigint)',null,false],
+  ['public.procurement_close_rejected(public.procurement_jobs)',null,false],
+  ['public.procurement_buyer_block(public.procurement_intents)',null,false],
+  ['public.procurement_send_block(public.procurement_jobs,text)',null,false],
+  ['public.procurement_safe_observation(text,jsonb)',null,false],
+  ['public.telegram_reserve(bigint,bigint,uuid,text,text[],text,text,boolean)','admin',true],
+  ['public.telegram_authorize(bigint,bigint,uuid,text,bigint,text,text[],text,text,boolean)','admin',true],
+  ['public.procurement_buyer_preparable(bigint,uuid,text)','admin',true],
+  ['public.procurement_buyer_demand(bigint,bigint,uuid,text,text[],text,text,boolean)','admin',true],
+  ['public.procurement_claim_event(bigint)','admin',true],
+  ['public.procurement_finish_event(bigint,uuid,uuid,text)','admin',true],
+  ['public.procurement_approve_policy(uuid,uuid,jsonb)','admin',true],
+  ['public.procurement_revoke_policy(uuid,uuid)','admin',true],
+  ['public.procurement_set_controls(uuid,boolean,boolean,text)','admin',true],
+  ['public.procurement_connection_target(uuid)','admin',true],
+  ['public.procurement_quote_target(uuid,uuid)','admin',true],
+  ['public.procurement_record_quote(uuid,uuid,uuid,integer,bigint,bigint,bigint,bigint,text,text,timestamptz,timestamptz)','admin',true],
+  ['public.procurement_create_batch(uuid,uuid,integer,bigint,text,timestamptz)','admin',true],
+  ['public.procurement_cancel_job(uuid,uuid)','admin',true],
+  ['public.procurement_overview(integer,text[])','admin',true],
+  ['public.procurement_job_detail(uuid)','admin',true],
+  ['public.procurement_heartbeat(text,integer,text,text,text)','worker',true],
+  ['public.procurement_claim(text,integer)','worker',true],
+  ['public.procurement_gate(uuid,text,bigint,text)','worker',true],
+  ['public.procurement_observe(uuid,text,bigint,text,jsonb)','worker',true],
+  ['public.procurement_record_balance(uuid,text,bigint,bigint,text,timestamptz,text[])','worker',true],
+  ['public.procurement_prepare_dispatch(uuid,text,bigint,text[],jsonb,jsonb)','worker',true],
+  ['public.procurement_record_dispatch(uuid,text,bigint,text,text,text,bigint)','worker',true],
+  ['public.procurement_record_lookup(uuid,text,bigint,boolean,text,text,bigint,text,integer)','worker',true],
+  ['public.procurement_store_delivery(uuid,text,bigint,text,text,text,uuid,text,text,text,timestamptz,bytea,bytea,bytea,text,text)','worker',true],
+  ['public.procurement_import(uuid,text,bigint,text[],boolean)','worker',true],
+  ['public.procurement_release(uuid,text,bigint,integer,text)','worker',true],
+  ['public.procurement_extend(uuid,text,bigint,integer)','worker',true],
+  ['public.procurement_maintain_intents()','worker',true],
+] as const;
+const procurementTables = ['procurement_suppliers','procurement_wallets','procurement_accounts','procurement_offers','procurement_policies','procurement_controls','procurement_control_events','procurement_quotes','procurement_intents','procurement_jobs','procurement_job_items','procurement_deliveries','procurement_attempts','procurement_delivery_conflicts','procurement_observations','procurement_holds','procurement_balances','procurement_worker_heartbeats','procurement_outbox','telegram_live_rollouts'];
+
 export function validateAdminPrivileges(pool: Queryable, requireTelegram = false, requirePayments = false, requireSelfService = false) {
   return validatePrivileges(pool,'admin',adminPolicy,requireTelegram,requirePayments,requireSelfService);
 }
 export async function validateGatewayPrivileges(pool: Queryable) {
   await validatePrivileges(pool,'gateway',gatewayPolicy);
 }
+// The procurement worker has no table access: only its fenced SECURITY DEFINER entry points.
+export async function validateProcurementWorkerPrivileges(pool: Queryable) {
+  await validatePrivileges(pool,'worker',{schema_migrations:{SELECT:['version','checksum']}},false,false,false,true);
+}
 
-async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', policy: TablePolicy,
-  requireTelegram = false, requirePayments = false, requireSelfService = false) {
+async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | 'worker', policy: TablePolicy,
+  requireTelegram = false, requirePayments = false, requireSelfService = false, requireProcurement = false) {
   const sourceMigrations=['015_source_identity_compatibility.sql','016_legacy_identity_review_safety.sql','017_dynamic_inventory_reservations.sql','018_expiration_worker_reliability.sql','019_dedicated_allocation_fulfillment.sql','020_fulfillment_safety.sql','021_subscription_execution_admission.sql','022_execution_admission_safety.sql','023_subscription_monitoring.sql','024_subscription_monitoring_safety.sql','025_operational_gateway.sql','026_internal_real_authorization.sql','027_simplified_source_onboarding.sql','028_source_driven_model_access.sql','029_source_inventory_discovery.sql','030_validated_source_import.sql','031_source_lifecycle.sql','032_commerce_dashboard_reads.sql','033_inherited_https_acceptance.sql','034_source_allocation_read.sql'];
   sourceMigrations.push('035_operations_monitoring.sql','036_complimentary_grants.sql','037_operator_timezone.sql','038_optional_catalog_codes.sql','039_grant_source_selection.sql','040_lifecycle_access.sql');
   const identityMigration='041_telegram_customer_identity.sql';
@@ -358,7 +420,9 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
   const sourceStatusMigration='045_telegram_package_source_status.sql';
   const pilotMigration='046_telegram_commercial_pilot.sql';
   const settlementMigration='047_telegram_settlement_safety.sql';
-  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8) THEN checksum END AS checksum,
+  const procurementMigration='048_procurement_core.sql';
+  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9) THEN checksum END AS checksum,
+    to_regclass('public.procurement_jobs') IS NOT NULL OR to_regclass('public.telegram_live_rollouts') IS NOT NULL AS procurement_schema,
     current_database()='shop_tns_telegram_pilot' AS pilot_database,
     to_regclass('public.telegram_live_pilot') IS NOT NULL OR to_regclass('public.telegram_refunds') IS NOT NULL AS pilot_schema,
     to_regclass('public.telegram_history_progress') IS NOT NULL OR to_regclass('public.telegram_refund_observations') IS NOT NULL AS settlement_schema,
@@ -372,8 +436,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
       OR to_regprocedure('public.telegram_customer_orders(bigint,bigint,text,text,integer)') IS NOT NULL AS self_service_schema
     FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
-      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8)`,
-    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration,pilotMigration,settlementMigration]);
+      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9)`,
+    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration,pilotMigration,settlementMigration,procurementMigration]);
   const identityApplied=migrations.rows.some(row=>row.version===identityMigration);
   if (requireTelegram || identityApplied || migrations.rows.some(row=>row.identity_table)) {
     if (!identityApplied || !migrations.rows[0].identity_table) {
@@ -411,6 +475,11 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
     if (!settlementApplied || !pilotApplied) throw new Error('Telegram settlement requires migration 047');
     sourceMigrations.push(settlementMigration);
   }
+  const procurementApplied=migrations.rows.some(row=>row.version===procurementMigration);
+  if (requireProcurement || procurementApplied || migrations.rows.some(row=>row.procurement_schema)) {
+    if (!procurementApplied || !settlementApplied) throw new Error('Procurement requires migration 048');
+    sourceMigrations.push(procurementMigration);
+  }
   if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 040');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
@@ -424,6 +493,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
     ...(selfServiceApplied ? telegramSelfServiceTables : []),
     ...(pilotApplied ? ['telegram_live_pilot','telegram_refunds'] : []),
     ...(settlementApplied ? ['telegram_history_progress','telegram_refund_observations'] : []),
+    ...(procurementApplied ? procurementTables : []),
   ];
   tables.push(...telegramProtectedTables);
   if (identityApplied) {
@@ -485,6 +555,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
     ...(pilotApplied ? telegramPilotFunctions : []),
     ...(settlementApplied ? telegramSettlementFunctions : []),
   ];
+  const ownFunctions: ReadonlyArray<readonly [string, string|null, boolean]> = [
+    ...functions, ...(procurementApplied ? procurementFunctions : [])];
   const result=await pool.query(`
     WITH expected AS (SELECT * FROM unnest($1::text[],$2::boolean[],$3::boolean[]) AS f(signature,allowed,definer))
     SELECT 1 FROM expected e LEFT JOIN pg_proc p ON p.oid=to_regprocedure(e.signature)
@@ -495,9 +567,9 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
       OR p.proowner<>(SELECT relowner FROM pg_class WHERE oid='public.schema_migrations'::regclass)
       OR NOT EXISTS (SELECT 1 FROM unnest(p.proconfig) s WHERE replace(s,' ','')='search_path=pg_catalog,pg_temp')
     LIMIT 1
-  `,[[...functions.map(([signature])=>signature),...telegramFunctions.map(([signature])=>signature)],
-    [...functions.map(([,grant])=>grant===role),...telegramFunctions.map(([,definer])=>definer && role==='admin')],
-    [...functions.map(([,,definer])=>definer),...telegramFunctions.map(([,definer])=>definer)]]);
+  `,[[...ownFunctions.map(([signature])=>signature),...telegramFunctions.map(([signature])=>signature)],
+    [...ownFunctions.map(([,grant])=>grant===role),...telegramFunctions.map(([,definer])=>definer && role==='admin')],
+    [...ownFunctions.map(([,,definer])=>definer),...telegramFunctions.map(([,definer])=>definer)]]);
   if (result.rowCount) throw new Error('Application database role must be restricted; function privileges mismatch');
 
   const triggers=await pool.query(`
@@ -560,6 +632,32 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway', po
         AND t.tgfoid='public.catalog_forbid_history_change()'::regprocedure
     `);
     if (immutable.rowCount!==2) throw new Error('Telegram pilot scope and refund evidence must be immutable');
+  }
+  if (procurementApplied) {
+    const immutable = await pool.query(`
+      SELECT 1 FROM (VALUES
+        ('public.procurement_control_events','procurement_control_history_immutable'),
+        ('public.procurement_quotes','procurement_quote_immutable'),
+        ('public.procurement_deliveries','procurement_delivery_immutable'),
+        ('public.procurement_observations','procurement_observation_immutable'),
+        ('public.procurement_balances','procurement_balance_immutable'),
+        ('public.telegram_live_rollouts','telegram_rollout_immutable'),
+        ('public.procurement_attempts','procurement_attempt_immutable'),
+        ('public.procurement_delivery_conflicts','procurement_conflict_immutable')
+      ) expected(relation,name)
+      JOIN pg_trigger t ON t.tgrelid=to_regclass(expected.relation) AND t.tgname=expected.name
+      WHERE t.tgenabled IN ('O','A') AND t.tgtype=27
+        AND t.tgfoid='public.catalog_forbid_history_change()'::regprocedure
+      UNION ALL
+      SELECT 1 FROM pg_trigger t WHERE t.tgrelid='public.procurement_policies'::regclass
+        AND t.tgname='procurement_policy_immutable' AND t.tgenabled IN ('O','A')
+        AND t.tgfoid='public.procurement_guard_policy()'::regprocedure
+      UNION ALL
+      SELECT 1 FROM pg_trigger t WHERE t.tgrelid='public.procurement_offers'::regclass
+        AND t.tgname='procurement_offer_environment' AND t.tgenabled IN ('O','A')
+        AND t.tgfoid='public.procurement_guard_offer()'::regprocedure
+    `);
+    if (immutable.rowCount!==10) throw new Error('Procurement history, receipts and policy revisions must be immutable');
   }
   if (selfServiceApplied) {
     const missing = await pool.query(`

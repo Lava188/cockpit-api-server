@@ -59,10 +59,7 @@ export interface Discovery {
   models: string[] | null;
 }
 
-export function label(value: string) {
-  const words = value.toLowerCase().replaceAll("_", " ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
+export { codeLabel as label } from "../../text";
 
 export function useSourceRead<T>(path: string, enabled = true, staleTime?: number) {
   return useQuery({ queryKey: [sourceKey, api.sessionRevision(), path], enabled, staleTime,

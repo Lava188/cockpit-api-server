@@ -24,10 +24,10 @@ function ProductEditor({ product, categoryId, close }: { product?: Product; cate
   const initial: ProductFields = product
     ? { name: product.name, description: product.description, status: product.status, categoryId: product.category_id ?? undefined }
     : { name: "", status: "ACTIVE", categoryId: categories.data?.some(c => c.id === categoryId && c.status === "ACTIVE") ? categoryId : undefined };
-  const title = product ? "Edit product" : "Create product";
+  const title = product ? "Sửa sản phẩm" : "Tạo sản phẩm";
   return <EditorData query={categories} title={title} close={close}>{rows =>
     <CatalogEditor<ProductFields> title={title} initial={initial} close={close}
-      submitLabel={product ? undefined : "Create product"}
+      submitLabel={product ? undefined : "Tạo sản phẩm"}
       request={values => ({
         resource: "products", id: product?.id,
         values: {
@@ -37,8 +37,8 @@ function ProductEditor({ product, categoryId, close }: { product?: Product; cate
       })}>
       {product && <AvailabilityNote />}
       <NameField />
-      <Form.Item name="categoryId" label="Category" rules={[{ required: !product }]}>
-        <Select showSearch optionFilterProp="label" placeholder="Select an active category"
+      <Form.Item name="categoryId" label="Danh mục" rules={[{ required: !product }]}>
+        <Select showSearch optionFilterProp="label" placeholder="Chọn danh mục đang hoạt động"
           options={rows.map(row => ({ ...option(row), disabled: row.status !== "ACTIVE" && row.id !== product?.category_id }))} />
       </Form.Item>
       <DescriptionField />
@@ -58,29 +58,29 @@ export function Products() {
   const term = useDebouncedSearch(search);
   const query = useCatalogPage<Product>("products", page, { filters: { search: term, status, categoryId } });
   return <>
-    <PageTitle title="Products" description="Manage products and open their models, service tiers and plans."
-      action={<Button type="primary" onClick={() => setEditing("new")}>Create product</Button>} />
-    <CatalogTable query={query} page={page} setPage={setPage} empty="No products match these filters."
+    <PageTitle title="Sản phẩm" description="Quản lý sản phẩm và xem mô hình, cấp dịch vụ, gói liên quan."
+      action={<Button type="primary" onClick={() => setEditing("new")}>Tạo sản phẩm</Button>} />
+    <CatalogTable query={query} page={page} setPage={setPage} empty="Không có sản phẩm phù hợp với bộ lọc."
       filtering={term !== search.trim()}
       toolbar={<>
-        <Input aria-label="Search products" placeholder="Search products" allowClear maxLength={200} value={search}
+        <Input aria-label="Tìm sản phẩm" placeholder="Tìm sản phẩm" allowClear maxLength={200} value={search}
           onChange={event => { setSearch(event.target.value); setPage(1); }} />
         <QueryContent query={categories}>{rows =>
-          <Select aria-label="Filter products by category" className="catalog-selector" showSearch optionFilterProp="label"
-            value={categoryId} allowClear placeholder="All categories" options={rows.map(option)}
+          <Select aria-label="Lọc sản phẩm theo danh mục" className="catalog-selector" showSearch optionFilterProp="label"
+            value={categoryId} allowClear placeholder="Tất cả danh mục" options={rows.map(option)}
             onChange={value => { setPage(1); setParams(value ? { categoryId: value } : {}); }} />
         }</QueryContent>
-        <Select aria-label="Filter products by status" className="catalog-status" value={status}
-          allowClear placeholder="All statuses" options={activeStatuses}
+        <Select aria-label="Lọc sản phẩm theo trạng thái" className="catalog-status" value={status}
+          allowClear placeholder="Tất cả trạng thái" options={activeStatuses}
           onChange={value => { setStatus(value); setPage(1); }} />
       </>}
       columns={[
-        { title: "Product", dataIndex: "name", render: (name, row) => <Link to={`/catalog/products/${row.id}`}>{name}</Link> },
-        { title: "Category", render: (_, row) => row.category_id
-          ? <Link to={`/catalog/categories/${row.category_id}`}>{categories.data?.find(c => c.id === row.category_id)?.name ?? "View category"}</Link>
-          : "Unclassified" },
-        { title: "Status", dataIndex: "status", render: value => <StatusTag status={value} /> },
-        { title: "Actions", render: (_, row) => <Button size="small" onClick={() => setEditing(row)}>Edit</Button> },
+        { title: "Sản phẩm", dataIndex: "name", render: (name, row) => <Link to={`/catalog/products/${row.id}`}>{name}</Link> },
+        { title: "Danh mục", render: (_, row) => row.category_id
+          ? <Link to={`/catalog/categories/${row.category_id}`}>{categories.data?.find(c => c.id === row.category_id)?.name ?? "Xem danh mục"}</Link>
+          : "Chưa phân loại" },
+        { title: "Trạng thái", dataIndex: "status", render: value => <StatusTag status={value} /> },
+        { title: "Thao tác", render: (_, row) => <Button size="small" onClick={() => setEditing(row)}>Sửa</Button> },
       ]} />
     {editing && <ProductEditor product={editing === "new" ? undefined : editing} categoryId={categoryId} close={() => setEditing(undefined)} />}
   </>;
@@ -95,21 +95,21 @@ export function ProductDetail() {
   const current = params.get("tab") || "general";
   const tab = ["general", "tiers", "plans"].includes(current) ? current : "general";
   return <QueryContent query={product}>{row => <>
-    <PageTitle title={row.name} description="Product details"
-      action={<Space><Link to="/catalog/products">All products</Link><Button onClick={() => setEditing(true)}>Edit product</Button></Space>} />
+    <PageTitle title={row.name} description="Chi tiết sản phẩm"
+      action={<Space><Link to="/catalog/products">Tất cả sản phẩm</Link><Button onClick={() => setEditing(true)}>Sửa sản phẩm</Button></Space>} />
     <Tabs activeKey={tab} onChange={key => setParams(key === "general" ? {} : { tab: key })}
       items={[
-        { key: "general", label: "General", children: <>
-          <NamedDetails record={row} primaryIdLabel="Product ID" extra={[
-            { key: "category", label: "Category", children: row.category_id
-              ? <Link to={`/catalog/categories/${row.category_id}`}>{category.data?.name ?? "View category"}</Link> : "Unclassified" },
-              identifierItem("Category ID", row.category_id),
-            { key: "created", label: "Created", children: operatorTime(row.created_at) },
-            { key: "updated", label: "Updated", children: operatorTime(row.updated_at) },
+        { key: "general", label: "Thông tin chung", children: <>
+          <NamedDetails record={row} primaryIdLabel="ID sản phẩm" extra={[
+            { key: "category", label: "Danh mục", children: row.category_id
+              ? <Link to={`/catalog/categories/${row.category_id}`}>{category.data?.name ?? "Xem danh mục"}</Link> : "Chưa phân loại" },
+              identifierItem("ID danh mục", row.category_id),
+            { key: "created", label: "Ngày tạo", children: operatorTime(row.created_at) },
+            { key: "updated", label: "Cập nhật", children: operatorTime(row.updated_at) },
           ]} />
         </> },
-        { key: "tiers", label: "Service Tiers", children: <TierList key={row.id} productId={row.id} /> },
-        { key: "plans", label: "Plans", children: <PlanList key={row.id} productId={row.id} /> },
+        { key: "tiers", label: "Cấp dịch vụ", children: <TierList key={row.id} productId={row.id} /> },
+        { key: "plans", label: "Gói dịch vụ", children: <PlanList key={row.id} productId={row.id} /> },
       ]} />
     {editing && <ProductEditor product={row} close={() => setEditing(false)} />}
   </>}</QueryContent>;

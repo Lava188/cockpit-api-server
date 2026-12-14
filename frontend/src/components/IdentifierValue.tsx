@@ -7,14 +7,14 @@ const identifierPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 
 export function CopyableValue({ label, value }: { label: string; value: string }) {
   const { message } = App.useApp();
-  const copyLabel = `Copy ${label}`;
+  const copyLabel = `Sao chép ${label}`;
 
   async function copy() {
     try {
       await copyText(value);
-      message.success(`${label} copied.`);
+      message.success(`${label} đã được sao chép.`);
     } catch {
-      message.error("Clipboard access failed. Select and copy the text manually.");
+      message.error("Không truy cập được bộ nhớ tạm. Hãy chọn và sao chép văn bản thủ công.");
     }
   }
 
@@ -27,7 +27,7 @@ export function CopyableValue({ label, value }: { label: string; value: string }
   </span>;
 }
 
-export function identifierField(label: string, value: string | null | undefined, unavailable = "Not recorded"): [string, ReactNode] {
+export function identifierField(label: string, value: string | null | undefined, unavailable = "Chưa ghi nhận"): [string, ReactNode] {
   return [label, value && identifierPattern.test(value)
     ? <CopyableValue label={label} value={value} />
     : <span className="metadata">{unavailable}</span>];

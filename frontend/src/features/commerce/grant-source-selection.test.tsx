@@ -38,7 +38,7 @@ function fixture() {
         const body = options?.body as { sourceId: string };
         if (body.sourceId === owned.id) {
           ownedAvailable = false;
-          throw new ApiError(409, "The selected Source was claimed. Choose another eligible Source.", "grant_selected_source_unavailable");
+          throw new ApiError(409, "Nguồn đã chọn đã được giữ chỗ. Hãy chọn nguồn đủ điều kiện khác.", "grant_selected_source_unavailable");
         }
         return { created: true, entitlementId: "ent", allocationId: "alloc", sourceName: purchased.name,
           startsAt: "2026-12-04T00:00:00Z", expiresAt: "2026-12-05T00:00:00Z", apiKey: "fixture-one-time-value" };
@@ -59,43 +59,43 @@ async function choose(label: string, name: string) {
 }
 
 async function choosePackage() {
-  await choose("Category", "Category fixture");
-  await choose("Product", "Product fixture");
-  await choose("Service tier", "Tier fixture");
-  await choose("Plan", "Plan fixture");
-  await screen.findByText(/Catalog price 60 XTR/);
-  fireEvent.change(screen.getByLabelText("Grant reason"), { target: { value: "Customer trial" } });
-  fireEvent.click(screen.getByRole("radio", { name: "Select a Source manually" }));
+  await choose("Danh mục", "Category fixture");
+  await choose("Sản phẩm", "Product fixture");
+  await choose("Cấp dịch vụ", "Tier fixture");
+  await choose("Gói dịch vụ", "Plan fixture");
+  await screen.findByText(/Giá niêm yết 60 XTR/);
+  fireEvent.change(screen.getByLabelText("Lý do cấp"), { target: { value: "Customer trial" } });
+  fireEvent.click(screen.getByRole("radio", { name: "Chọn nguồn thủ công" }));
 }
 
 afterEach(() => vi.restoreAllMocks());
 
 it("pages and searches eligible Sources, then returns a claimed selection to the picker", async () => {
   const { request } = fixture();
-  expect(screen.queryByLabelText("Eligible Source")).toBeNull();
+  expect(screen.queryByLabelText("Nguồn đủ điều kiện")).toBeNull();
   await choosePackage();
-  const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review grant" });
+  const review = screen.getByRole<HTMLButtonElement>("button", { name: "Xem lại trước khi cấp" });
   expect(review.disabled).toBe(true);
-  fireEvent.click(await screen.findByRole("button", { name: "Next Sources" }));
-  await choose("Eligible Source", "Purchased stock · Externally purchased");
-  await screen.findByRole("heading", { name: "Selected Source" });
+  fireEvent.click(await screen.findByRole("button", { name: "Trang nguồn sau" }));
+  await choose("Nguồn đủ điều kiện", "Purchased stock · Mua từ nhà cung cấp");
+  await screen.findByRole("heading", { name: "Nguồn đã chọn" });
   await waitFor(() => expect(review.disabled).toBe(false));
-  const picker = screen.getByLabelText("Eligible Source");
+  const picker = screen.getByLabelText("Nguồn đủ điều kiện");
   fireEvent.change(picker, { target: { value: "no match" } });
-  await screen.findByText("No eligible Sources match this search.");
+  await screen.findByText("Không tìm thấy nguồn đủ điều kiện.");
   fireEvent.change(picker, { target: { value: "Owned" } });
-  await choose("Eligible Source", "Owned stock · Manually owned");
+  await choose("Nguồn đủ điều kiện", "Owned stock · Thủ công");
   await waitFor(() => expect(review.disabled).toBe(false));
   fireEvent.click(review);
-  fireEvent.click(screen.getByRole("button", { name: "Issue subscription" }));
-  await screen.findByText("The selected Source was claimed. Choose another eligible Source.");
-  expect(screen.queryByRole("heading", { name: "Selected Source" })).toBeNull();
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review grant" }).disabled).toBe(true);
-  await choose("Eligible Source", "Purchased stock · Externally purchased");
-  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review grant" }).disabled).toBe(false));
-  fireEvent.click(screen.getByRole("button", { name: "Review grant" }));
-  fireEvent.click(screen.getByRole("button", { name: "Issue subscription" }));
-  await screen.findByText("Complimentary subscription granted");
+  fireEvent.click(screen.getByRole("button", { name: "Cấp gói" }));
+  await screen.findByText("Nguồn đã chọn đã được giữ chỗ. Hãy chọn nguồn đủ điều kiện khác.");
+  expect(screen.queryByRole("heading", { name: "Nguồn đã chọn" })).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Xem lại trước khi cấp" }).disabled).toBe(true);
+  await choose("Nguồn đủ điều kiện", "Purchased stock · Mua từ nhà cung cấp");
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Xem lại trước khi cấp" }).disabled).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "Xem lại trước khi cấp" }));
+  fireEvent.click(screen.getByRole("button", { name: "Cấp gói" }));
+  await screen.findByText("Đã cấp gói đăng ký miễn phí");
   const submits = request.mock.calls.filter(([, options]) => options?.method === "POST")
     .map(([, options]) => options?.body as { sourceId: string; operationId: string; reason: string });
   expect(submits.map(body => body.sourceId)).toEqual([owned.id, purchased.id]);
@@ -106,16 +106,16 @@ it("pages and searches eligible Sources, then returns a claimed selection to the
 it("clears an exact selection rejected by a refreshed preflight", async () => {
   const { client, claimOwned } = fixture();
   await choosePackage();
-  await choose("Eligible Source", "Owned stock · Manually owned");
-  await screen.findByRole("heading", { name: "Selected Source" });
+  await choose("Nguồn đủ điều kiện", "Owned stock · Thủ công");
+  await screen.findByRole("heading", { name: "Nguồn đã chọn" });
   claimOwned();
   void client.invalidateQueries({ predicate: ({ queryKey }) => String(queryKey[2]).includes("/preflight?") });
-  await screen.findByText("The selected Source is no longer eligible. Choose another eligible Source.");
-  expect(screen.queryByRole("heading", { name: "Selected Source" })).toBeNull();
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review grant" }).disabled).toBe(true);
-  await choose("Eligible Source", "Purchased stock · Externally purchased");
-  await screen.findByRole("heading", { name: "Selected Source" });
-  await choose("Category", "Other category");
-  expect(screen.queryByRole("heading", { name: "Selected Source" })).toBeNull();
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review grant" }).disabled).toBe(true);
+  await screen.findByText("Nguồn đã chọn không còn đủ điều kiện. Hãy chọn nguồn đủ điều kiện khác.");
+  expect(screen.queryByRole("heading", { name: "Nguồn đã chọn" })).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Xem lại trước khi cấp" }).disabled).toBe(true);
+  await choose("Nguồn đủ điều kiện", "Purchased stock · Mua từ nhà cung cấp");
+  await screen.findByRole("heading", { name: "Nguồn đã chọn" });
+  await choose("Danh mục", "Other category");
+  expect(screen.queryByRole("heading", { name: "Nguồn đã chọn" })).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Xem lại trước khi cấp" }).disabled).toBe(true);
 }, 20_000);

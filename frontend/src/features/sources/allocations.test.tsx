@@ -60,13 +60,13 @@ afterEach(() => vi.restoreAllMocks());
 
 it("keeps an unallocated Source and unresolved commercial allowance separate", async () => {
   const request = mount([], "NEVER_ASSIGNED", "models");
-  await screen.findByRole("button", { name: "Fetch Models" });
+  await screen.findByRole("button", { name: "Dò mô hình" });
   expect(request.mock.calls.some(([path]) => path.includes("/allocations"))).toBe(false);
-  fireEvent.click(screen.getByRole("tab", { name: "Allocation" }));
-  expect(await screen.findByText("No dedicated allocation has been recorded for this Source.")).toBeTruthy();
-  expect(screen.getByText("Never assigned")).toBeTruthy();
-  expect(screen.getByText("Identity unresolved")).toBeTruthy();
-  expect(screen.getByText("No commercial allowance claim recorded")).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: "Phân bổ" }));
+  expect(await screen.findByText("Chưa ghi nhận phân bổ riêng cho nguồn này.")).toBeTruthy();
+  expect(screen.getByText("Chưa từng được gán")).toBeTruthy();
+  expect(screen.getByText("Chưa xác định định danh")).toBeTruthy();
+  expect(screen.getByText("Chưa ghi nhận lượt giữ hạn mức thương mại")).toBeTruthy();
 });
 
 it("shows the internal allocation, links and exact copyable IDs despite unresolved identity", async () => {
@@ -75,19 +75,19 @@ it("shows the internal allocation, links and exact copyable IDs despite unresolv
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   try {
     mount([active]);
-    expect(await screen.findByText("Internal Grant")).toBeTruthy();
-    for (const [name, id] of [["Allocation", allocationId], ["Subscription", subscriptionId],
-      ["Plan Version", planVersionId], ["Order", orderId], ["API Key", keyId]]) {
+    expect(await screen.findByText("Cấp nội bộ")).toBeTruthy();
+    for (const [name, id] of [["ID phân bổ", allocationId], ["ID gói đăng ký", subscriptionId],
+      ["ID phiên bản gói", planVersionId], ["ID đơn hàng", orderId], ["ID khóa API", keyId]]) {
       expect(screen.getByText(id, { selector: "code" })).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: `Copy ${name} ID` }));
+      fireEvent.click(screen.getByRole("button", { name: `Sao chép ${name}` }));
       await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(id));
     }
-    expect(screen.getByText("Currently assigned")).toBeTruthy();
-    expect(await screen.findByText("Conditional · Subject to Gateway admission for each request")).toBeTruthy();
-    expect(screen.getByText("Identity unresolved")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "View subscription" }).getAttribute("href"))
+    expect(screen.getByText("Đang được gán")).toBeTruthy();
+    expect(await screen.findByText("Có điều kiện · Gateway xét điều kiện tiếp nhận cho từng yêu cầu")).toBeTruthy();
+    expect(screen.getByText("Chưa xác định định danh")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Xem gói đăng ký" }).getAttribute("href"))
       .toBe(`/subscriptions/${customerId}/${subscriptionId}`);
-    expect(screen.getByRole("link", { name: "View order" }).getAttribute("href")).toBe(`/orders/${orderId}`);
+    expect(screen.getByRole("link", { name: "Xem đơn hàng" }).getAttribute("href")).toBe(`/orders/${orderId}`);
     expect(screen.getByText("Fixture tier")).toBeTruthy();
     expect(screen.queryByText(active.apiKey)).toBeNull();
   } finally {
@@ -106,24 +106,24 @@ it("shows revoked and expired allocations independently of the current Source as
   ]);
   const revoked = within((await screen.findByText(allocationId, { selector: "code" })).closest("table")!);
   const expired = within(screen.getByText(historicalId, { selector: "code" }).closest("table")!);
-  expect(revoked.getAllByText("Revoked")).toHaveLength(2);
-  expect(revoked.getByText("Current assignment")).toBeTruthy();
-  expect(await revoked.findByText("Blocked · API key revoked")).toBeTruthy();
-  expect(expired.getAllByText("Expired")).toHaveLength(2);
-  expect(expired.getByText(/^Ended /)).toBeTruthy();
-  expect(await expired.findByText("Blocked · API key expired")).toBeTruthy();
-  expect(screen.getByText("Currently assigned")).toBeTruthy();
+  expect(revoked.getAllByText("Đã thu hồi")).toHaveLength(2);
+  expect(revoked.getByText("Lượt gán hiện tại")).toBeTruthy();
+  expect(await revoked.findByText("Bị chặn · Khóa API đã bị thu hồi")).toBeTruthy();
+  expect(expired.getAllByText("Hết hạn")).toHaveLength(2);
+  expect(expired.getByText(/^Đã kết thúc /)).toBeTruthy();
+  expect(await expired.findByText("Bị chặn · Khóa API đã hết hạn")).toBeTruthy();
+  expect(screen.getByText("Đang được gán")).toBeTruthy();
 });
 
 it("reports an unavailable allocation read separately from a known assignment", async () => {
   mount(new ApiError(503, "Allocation read unavailable"));
   expect(await screen.findByText("Allocation read unavailable")).toBeTruthy();
-  expect(screen.getByText("Currently assigned")).toBeTruthy();
-  expect(screen.queryByText("No dedicated allocation has been recorded for this Source.")).toBeNull();
+  expect(screen.getByText("Đang được gán")).toBeTruthy();
+  expect(screen.queryByText("Chưa ghi nhận phân bổ riêng cho nguồn này.")).toBeNull();
 });
 
 it("shows that maintenance blocks access even with an active Subscription and key", async () => {
   mount([active], "CURRENTLY_ASSIGNED", "allocation", true);
-  expect(await screen.findByText("Blocked · Gateway execution off")).toBeTruthy();
-  expect(screen.getAllByText("Active")).toHaveLength(2);
+  expect(await screen.findByText("Bị chặn · Chức năng thực thi Gateway đang tắt")).toBeTruthy();
+  expect(screen.getAllByText("Đang hoạt động")).toHaveLength(2);
 });

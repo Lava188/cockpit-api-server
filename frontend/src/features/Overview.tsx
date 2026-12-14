@@ -32,48 +32,48 @@ export function Overview() {
   const query = useOperationsRead<OverviewResult>(`/admin/operations/overview?${params}&timeZone=${encodeURIComponent(operatorTimeZone)}`);
   const activity = useOperationsRead<Page<AuditEvent>>(`/admin/audit-logs?${params}&includeTotal=true&limit=5`);
   return <>
-    <PageTitle title="Overview" description="Monitor commerce, inventory and Gateway execution." />
+    <PageTitle title="Tổng quan" description="Theo dõi đơn hàng, kho nguồn và lượt chạy qua Gateway." />
     <DateRange dates={dates} change={setDates} />
-    <DataPanel title="Current state" query={query}>{({ business, runtime }) => <>
+    <DataPanel title="Tình trạng hiện tại" query={query}>{({ business, runtime }) => <>
       <RuntimeSummary runtime={runtime} />
       <MetricStrip items={[
-        { label: "Customers", value: formatNumber(business.customers), note: `Enabled accounts · ${formatNumber(business.activeCustomers)}`, href: "/customers" },
-        { label: "Active subscriptions", value: formatNumber(business.activeSubscriptions),
-          note: `${formatNumber(business.expiringSubscriptions)} expire within 7 days`, href: "/subscriptions" },
-        { label: "Orders needing attention", value: formatNumber(business.ordersNeedingAttention),
-          note: `${formatNumber(business.outstandingOrders)} with outstanding fulfillment`, href: "/orders?tab=fulfillment&view=outstanding" },
-        { label: "Eligible Source inventory", value: formatNumber(business.eligibleAllowances),
-          note: "Distinct available allowances", href: "/sources?eligible=true" },
+        { label: "Khách hàng", value: formatNumber(business.customers), note: `Tài khoản đã bật · ${formatNumber(business.activeCustomers)}`, href: "/customers" },
+        { label: "Gói đăng ký đang hoạt động", value: formatNumber(business.activeSubscriptions),
+          note: `${formatNumber(business.expiringSubscriptions)} gói hết hạn trong 7 ngày`, href: "/subscriptions" },
+        { label: "Đơn hàng cần xử lý", value: formatNumber(business.ordersNeedingAttention),
+          note: `${formatNumber(business.outstandingOrders)} đơn đang chờ giao gói`, href: "/orders?tab=fulfillment&view=outstanding" },
+        { label: "Kho nguồn đủ điều kiện", value: formatNumber(business.eligibleAllowances),
+          note: "Số hạn mức khả dụng riêng biệt", href: "/sources?eligible=true" },
       ]} />
       {business.sourceInventory.length > 0 && <div className="operations-inventory-bar" aria-hidden="true">
         {business.sourceInventory.map(item => <i key={item.status} data-status={item.status} style={{ flexGrow: item.count }} />)}
       </div>}
       <div className="operations-inventory">
-        <span>Source administrative status</span>
+        <span>Trạng thái quản trị của nguồn</span>
         {business.sourceInventory.length
           ? business.sourceInventory.map(item => <Link key={item.status} to={`/sources?status=${item.status}`}>
             {human(item.status)} · {formatNumber(item.count)}</Link>)
-          : <span className="metadata">No Sources recorded</span>}
+          : <span className="metadata">Chưa ghi nhận nguồn</span>}
       </div>
-      <p className="metadata">As of {time(business.asOf)}</p>
+      <p className="metadata">Cập nhật lúc {time(business.asOf)}</p>
     </>}</DataPanel>
-    <DataPanel title="Selected date range" query={query}>{({ business, usage }) => {
+    <DataPanel title="Theo khoảng ngày đã chọn" query={query}>{({ business, usage }) => {
       const { summary } = usage;
       const terminal = summary.completed + summary.unsuccessful;
       return <>
         <MetricStrip items={[
-          { label: "Verified gross payments", value: business.revenue.length
+          { label: "Tổng thanh toán đã xác minh", value: business.revenue.length
             ? business.revenue.map(item => <span className="operations-currency" key={item.currency}>
               {formatNumber(item.amount)} {item.currency}</span>)
-            : "No verified payments", note: "Commercial payments with no recorded exception", href: "/orders?tab=payments" },
-          { label: "Execution attempts", value: formatNumber(summary.attempts),
-            note: usage.protocols.length ? usage.protocols.map(item => `${item.bucket} ${formatNumber(item.attempts)}`).join(" · ") : "No protocol activity",
+            : "Chưa có thanh toán đã xác minh", note: "Thanh toán thương mại chưa ghi nhận bất thường", href: "/orders?tab=payments" },
+          { label: "Lượt thực thi", value: formatNumber(summary.attempts),
+            note: usage.protocols.length ? usage.protocols.map(item => `${item.bucket} ${formatNumber(item.attempts)}`).join(" · ") : "Chưa có hoạt động theo giao thức",
             href: `/usage?tab=history&${params}` },
-          { label: "Completed / failed", value: `${formatNumber(summary.completed)} / ${formatNumber(summary.failed)}`,
-            note: `${formatNumber(summary.cancelled)} cancelled · ${formatNumber(summary.pending)} pending` },
-          { label: "Success rate", value: rate(summary.completed, terminal), note: `${summary.completed} completed out of ${terminal} terminal attempts` },
-          { label: "Finalized tokens", value: formatNumber(summary.tokens),
-            note: `Usage measured on ${formatNumber(summary.measured)} of ${formatNumber(summary.attempts)} attempts`, href: `/usage?${params}` },
+          { label: "Hoàn tất / thất bại", value: `${formatNumber(summary.completed)} / ${formatNumber(summary.failed)}`,
+            note: `${formatNumber(summary.cancelled)} đã hủy · ${formatNumber(summary.pending)} đang chờ` },
+          { label: "Tỷ lệ thành công", value: rate(summary.completed, terminal), note: `${summary.completed} lượt hoàn tất trên ${terminal} lượt đã kết thúc` },
+          { label: "Token đã chốt", value: formatNumber(summary.tokens),
+            note: `Đo được mức sử dụng ở ${formatNumber(summary.measured)} trên ${formatNumber(summary.attempts)} lượt`, href: `/usage?${params}` },
         ]} />
         <div className="operations-columns">
           <Trend series={usage.series} range={range} metric="attempts" />
@@ -81,34 +81,34 @@ export function Overview() {
         </div>
       </>;
     }}</DataPanel>
-    <DataPanel title="Needs attention" query={query}>{({ business }) => <div className="operations-columns">
-      <div><h3>Orders &amp; payments</h3>
-        <p><Link to="/orders?tab=fulfillment&view=outstanding">{business.outstandingOrders} orders with outstanding fulfillment</Link></p>
-        <p><Link to="/orders?view=reconciliation">{business.paymentReconciliation} orders with payment reconciliation evidence</Link></p>
+    <DataPanel title="Cần xử lý" query={query}>{({ business }) => <div className="operations-columns">
+      <div><h3>Đơn hàng &amp; thanh toán</h3>
+        <p><Link to="/orders?tab=fulfillment&view=outstanding">{business.outstandingOrders} đơn đang chờ giao gói</Link></p>
+        <p><Link to="/orders?view=reconciliation">{business.paymentReconciliation} đơn có dữ liệu cần đối soát thanh toán</Link></p>
         {business.orders.length > 0 && <ul className="operations-activity">{business.orders.map(order => <li key={order.id}>
           <Link to={`/orders/${order.id}`}>{order.customer_name}</Link>
-          <span>{order.payment_exception ? "Payment exception" : human(order.status)}</span>
+          <span>{order.payment_exception ? "Thanh toán bất thường" : human(order.status)}</span>
         </li>)}</ul>}
       </div>
-      <div><h3>Expiring subscriptions</h3>
+      <div><h3>Gói đăng ký sắp hết hạn</h3>
         {business.expiring.length ? <ul className="operations-activity">{business.expiring.map(row => <li key={row.id}>
           <Link to={`/subscriptions/${row.client_id}/${row.id}`}>{row.customer_name}</Link><span>{time(row.expires_at)}</span>
-        </li>)}</ul> : <p className="metadata">No active subscriptions expire in the next 7 days.</p>}
-        <Link to="/subscriptions?view=expiring">View expiring subscriptions</Link>
+        </li>)}</ul> : <p className="metadata">Không có gói đăng ký đang hoạt động nào hết hạn trong 7 ngày tới.</p>}
+        <Link to="/subscriptions?view=expiring">Xem gói sắp hết hạn</Link>
       </div>
-      <div><h3>Recent Source problems</h3>
+      <div><h3>Sự cố nguồn gần đây</h3>
         {business.sourceProblems.length ? <ul className="operations-activity">{business.sourceProblems.map(row => <li key={row.id + row.discovery_issue}>
           <Link to={`/sources/${row.id}?tab=health`}>{row.name}</Link><span>{human(row.discovery_issue)} · {time(row.observed_at)}</span>
-        </li>)}</ul> : <p className="metadata">No execution or discovery problems recorded in the last 24 hours.</p>}
-        <Link to="/sources?needsReview=true">View Sources requiring owner review</Link>
+        </li>)}</ul> : <p className="metadata">Chưa ghi nhận lỗi thực thi hay dò mô hình trong 24 giờ qua.</p>}
+        <Link to="/sources?needsReview=true">Xem nguồn cần chủ hệ thống rà soát</Link>
       </div>
     </div>}</DataPanel>
-    <DataPanel title="Recent administrator activity" query={activity}>{({ data }) => <>
+    <DataPanel title="Hoạt động quản trị gần đây" query={activity}>{({ data }) => <>
       {data.length ? <ul className="operations-activity">{data.map(event => <li key={event.id}>
-        <Link to={`/audit/${event.id}`}>{event.action}</Link>
+        <Link to={`/audit/${event.id}`} title={event.action}>{human(event.action)}</Link>
         <span>{event.actor_name} · {time(event.created_at)}</span>
-      </li>)}</ul> : <p className="metadata">No audit events in this range.</p>}
-      <Link to={`/audit?${params}`}>View Audit Logs</Link>
+      </li>)}</ul> : <p className="metadata">Chưa có sự kiện quản trị trong khoảng ngày này.</p>}
+      <Link to={`/audit?${params}`}>Xem nhật ký quản trị</Link>
     </>}</DataPanel>
   </>;
 }

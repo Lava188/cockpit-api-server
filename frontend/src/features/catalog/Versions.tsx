@@ -12,29 +12,29 @@ import { durationLabel, validPrice } from "./terms";
 export function Inventory({ plan }: { plan: Plan }) {
   const stock = useCatalogRecord<PlanInventory>("inventory", plan.commercial_kind === "SUBSCRIPTION" ? plan.id : undefined, plan.id);
   return <section className="surface catalog-section" aria-labelledby="plan-inventory-heading">
-    <h2 id="plan-inventory-heading">Plan inventory</h2>
-    {plan.commercial_kind === "LEGACY_CREDIT" ? <p>Inventory is not applicable to historical Credit plans.</p>
+    <h2 id="plan-inventory-heading">Tồn kho của gói</h2>
+    {plan.commercial_kind === "LEGACY_CREDIT" ? <p>Tồn kho không áp dụng cho các gói Credit cũ.</p>
       : stock.isError ? <>
-        <p>Inventory unavailable.</p>
+        <p>Không xem được tồn kho.</p>
         <ErrorState error={stock.error} retry={() => void stock.refetch()} />
       </> : stock.data ? <>
         <Descriptions size="small" column={1} items={[
-          { key: "stock", label: "Available inventory", children: `${stock.data.stockQuantity} eligible allowance units` },
-          { key: "scope", label: "Stock scope", children: "Public" },
-          { key: "checked", label: "Evaluated", children: operatorTime(stock.data.evaluatedAt) },
-          { key: "version", label: "Evaluated version", children: stock.data.planVersionId
-            ? <Link to={`/catalog/plans/${plan.id}?versionId=${stock.data.planVersionId}`}>View version</Link> : "None" },
+          { key: "stock", label: "Tồn kho khả dụng", children: `${stock.data.stockQuantity} đơn vị hạn mức đủ điều kiện` },
+          { key: "scope", label: "Phạm vi tồn kho", children: "Công khai" },
+          { key: "checked", label: "Đã đánh giá", children: operatorTime(stock.data.evaluatedAt) },
+          { key: "version", label: "Phiên bản được đánh giá", children: stock.data.planVersionId
+            ? <Link to={`/catalog/plans/${plan.id}?versionId=${stock.data.planVersionId}`}>Xem phiên bản</Link> : "Không có" },
         ]} />
         <p className="metadata">{stock.data.unavailableReason === "CATALOG_NOT_FOR_NEW_SALE"
-          ? "Inventory is not applicable for new sales until the catalog is eligible."
-          : stock.data.purchaseEnabled ? "Purchase enabled." : "Purchases are disabled during commerce maintenance."}
-          {" "}Stock reflects the eligibility checks at the evaluation time.</p>
-        <Button loading={stock.isFetching} onClick={() => void stock.refetch()}>Refresh inventory</Button>
-      </> : <p role="status">Loading inventory…</p>}
+          ? "Tồn kho chỉ áp dụng cho giao dịch mới khi danh mục đủ điều kiện mở bán."
+          : stock.data.purchaseEnabled ? "Đã bật mua hàng." : "Tạm dừng mua hàng trong thời gian bảo trì."}
+          {" "}Tồn kho phản ánh kết quả kiểm tra tại thời điểm đánh giá.</p>
+        <Button loading={stock.isFetching} onClick={() => void stock.refetch()}>Làm mới tồn kho</Button>
+      </> : <p role="status">Đang tải tồn kho…</p>}
   </section>;
 }
 
-export const inheritedAccess = "Eligible models are inherited from the assigned Source.";
+export const inheritedAccess = "Các mô hình đủ điều kiện được kế thừa từ nguồn được gán.";
 
 export function PlanVersions({ plan }: { plan: Plan }) {
   const [params, setParams] = useSearchParams();
@@ -44,17 +44,17 @@ export function PlanVersions({ plan }: { plan: Plan }) {
   const versions = useCatalogPage<PlanVersion>("versions", page, { parent: plan.id });
   const publishable = plan.commercial_kind === "SUBSCRIPTION" && plan.status === "ACTIVE" && Boolean(plan.service_tier_id);
   return <section className="catalog-history" aria-labelledby="version-history-heading">
-    <h2 id="version-history-heading">Version history</h2>
-    <CatalogTable query={versions} page={page} setPage={setPage} empty="No published or retired versions."
-      toolbar={publishable && <Button type="primary" onClick={() => setPublishing(true)}>Publish new version</Button>}
+    <h2 id="version-history-heading">Lịch sử phiên bản</h2>
+    <CatalogTable query={versions} page={page} setPage={setPage} empty="Chưa có phiên bản đã phát hành hoặc đã ngừng bán."
+      toolbar={publishable && <Button type="primary" onClick={() => setPublishing(true)}>Phát hành phiên bản mới</Button>}
       columns={[
-        { title: "Version", render: (_, row) => <Link to={`?versionId=${row.id}`}>v{row.version}</Link> },
-        { title: "Price", render: (_, row) => <span>{row.price_amount} {row.currency}</span> },
-        { title: "Duration", render: (_, row) => durationLabel(row.duration_seconds) },
-        { title: "Model access", render: (_, row) => row.model_access_policy === "INHERIT_SOURCE"
-          ? "Inherited from Source" : "Historical explicit rights" },
-        { title: "Status", dataIndex: "publication_status", render: value => <StatusTag status={value} /> },
-        { title: "Published", render: (_, row) => row.published_at ? operatorTime(row.published_at) : "—" },
+        { title: "Phiên bản", render: (_, row) => <Link to={`?versionId=${row.id}`}>v{row.version}</Link> },
+        { title: "Giá", render: (_, row) => <span>{row.price_amount} {row.currency}</span> },
+        { title: "Thời hạn", render: (_, row) => durationLabel(row.duration_seconds) },
+        { title: "Quyền truy cập mô hình", render: (_, row) => row.model_access_policy === "INHERIT_SOURCE"
+          ? "Kế thừa từ nguồn" : "Quyền mô hình được chỉ định trước đây" },
+        { title: "Trạng thái", dataIndex: "publication_status", render: value => <StatusTag status={value} /> },
+        { title: "Đã phát hành", render: (_, row) => row.published_at ? operatorTime(row.published_at) : "—" },
       ]} />
     {detail && <VersionDetail key={detail} plan={plan} id={detail} close={() => setParams({})} />}
     {publishing && <PublishVersion plan={plan} close={() => setPublishing(false)}
@@ -66,47 +66,47 @@ function VersionDetail({ plan, id, close }: { plan: Plan; id: string; close: () 
   const query = useCatalogRecord<PlanVersion>("versions", id, plan.id);
   const retire = useCatalogMutation();
   const { message } = App.useApp();
-  return <Drawer open size="min(620px, 100vw)" title="Plan version details" onClose={() => { if (!retire.isPending) close(); }}
+  return <Drawer open size="min(620px, 100vw)" title="Chi tiết phiên bản gói" onClose={() => { if (!retire.isPending) close(); }}
     keyboard={!retire.isPending} maskClosable={!retire.isPending}>
     <QueryContent query={query}>{version => <>
       <Descriptions className="catalog-details" column={1} size="small" bordered items={[
-        identifierItem("Plan Version ID", version.id),
-        identifierItem("Parent Plan ID", version.plan_id),
-        { key: "version", label: "Version", children: `v${version.version}` },
-        { key: "status", label: "Status", children: <StatusTag status={version.publication_status} /> },
-        { key: "price", label: "Price", children: `${version.price_amount} ${version.currency}` },
-        { key: "duration", label: "Duration", children: durationLabel(version.duration_seconds) },
-        { key: "created", label: "Created", children: operatorTime(version.created_at) },
-        { key: "published", label: "Published", children: version.published_at ? operatorTime(version.published_at) : "—" },
+        identifierItem("ID phiên bản gói", version.id),
+        identifierItem("ID gói dịch vụ", version.plan_id),
+        { key: "version", label: "Phiên bản", children: `v${version.version}` },
+        { key: "status", label: "Trạng thái", children: <StatusTag status={version.publication_status} /> },
+        { key: "price", label: "Giá", children: `${version.price_amount} ${version.currency}` },
+        { key: "duration", label: "Thời hạn", children: durationLabel(version.duration_seconds) },
+        { key: "created", label: "Ngày tạo", children: operatorTime(version.created_at) },
+        { key: "published", label: "Đã phát hành", children: version.published_at ? operatorTime(version.published_at) : "—" },
       ]} />
-      <h2>Model access</h2>
+      <h2>Quyền truy cập mô hình</h2>
       {version.model_access_policy === "INHERIT_SOURCE" ? <p>{inheritedAccess}</p> : <>
-        <p>Historical explicit rights</p>
+        <p>Quyền mô hình được chỉ định trước đây</p>
         {version.model_rights.length
           ? <ul>{version.model_rights.map(right => <li key={right.productModelId}><code>{right.publicModelId}</code></li>)}</ul>
-          : <p>No model rights recorded.</p>}
+          : <p>Chưa ghi nhận quyền truy cập mô hình.</p>}
       </>}
       {version.tier_snapshot && <>
-        <h2>Service tier at publication</h2>
+        <h2>Cấp dịch vụ khi phát hành</h2>
         <p>{version.tier_snapshot.name} · <code>{version.tier_snapshot.code}</code></p>
         {version.tier_snapshot.description && <p>{version.tier_snapshot.description}</p>}
         <RequirementsDetails requirements={version.tier_snapshot.requirements} />
       </>}
       {retire.isError && <ErrorState error={retire.error} />}
       {version.publication_status === "PUBLISHED" && plan.commercial_kind === "SUBSCRIPTION" &&
-        <Popconfirm title="Retire this version?" description="Retirement removes it from new sales. Existing subscriptions retain their terms."
-          okText="Retire version" onConfirm={() => retire.mutateAsync({ resource: "versions", parent: plan.id, id, values: {}, retire: true })
-            .then(() => { message.success("Version retired."); }, () => undefined)}>
-          <Button danger loading={retire.isPending}>Retire version</Button>
+        <Popconfirm title="Ngừng bán phiên bản này?" description="Phiên bản sẽ ngừng mở bán. Các gói đăng ký hiện có vẫn giữ điều khoản đã mua."
+          okText="Ngừng bán phiên bản" onConfirm={() => retire.mutateAsync({ resource: "versions", parent: plan.id, id, values: {}, retire: true })
+            .then(() => { message.success("Đã ngừng bán phiên bản."); }, () => undefined)}>
+          <Button danger loading={retire.isPending}>Ngừng bán phiên bản</Button>
         </Popconfirm>}
     </>}</QueryContent>
   </Drawer>;
 }
 
-export function PublicationPriceField({ label = "Price amount (XTR)" }: { label?: string }) {
-  return <Form.Item name="priceAmount" label={label} extra="Enter the whole amount in XTR (Telegram Stars)."
+export function PublicationPriceField({ label = "Giá (XTR)" }: { label?: string }) {
+  return <Form.Item name="priceAmount" label={label} extra="Nhập giá theo số nguyên XTR (Telegram Stars)."
     rules={[{ required: true }, { validator: async (_, value: string) => {
-      if (value && !validPrice(value)) throw new Error("Enter a whole XTR amount from 0 to 9223372036854775807.");
+      if (value && !validPrice(value)) throw new Error("Nhập số nguyên XTR từ 0 đến 9223372036854775807.");
     } }]}>
     <Input inputMode="numeric" maxLength={19} />
   </Form.Item>;
@@ -132,7 +132,7 @@ function PublishVersion({ plan, close, published }: { plan: Plan; close: () => v
     pending.current = true;
     try {
       const version = await mutation.mutateAsync({ resource: "versions", parent: plan.id, values });
-      message.success("Version published.");
+      message.success("Đã phát hành phiên bản.");
       published(version.id);
     } catch {
       // Keep the reviewed terms available for correction.
@@ -140,11 +140,11 @@ function PublishVersion({ plan, close, published }: { plan: Plan; close: () => v
       pending.current = false;
     }
   }
-  return <Drawer open size={620} title="Publish new plan version" onClose={() => { if (!pending.current) close(); }}
+  return <Drawer open size={620} title="Phát hành phiên bản gói mới" onClose={() => { if (!pending.current) close(); }}
     keyboard={!mutation.isPending} maskClosable={!mutation.isPending}>
     {mutation.isError && <ErrorState error={mutation.error} />}
     {mutation.error instanceof ApiError && (mutation.error.statusCode === 0 || mutation.error.statusCode >= 500) &&
-      <p className="metadata">Refresh version history before retrying if the publication outcome is unclear.</p>}
+      <p className="metadata">Hãy làm mới lịch sử phiên bản trước khi thử lại nếu chưa rõ kết quả phát hành.</p>}
     <div hidden={Boolean(summary)}>
       <Form<PublicationFields> layout="vertical" requiredMark={false} scrollToFirstError={{ focus: true }}
         onFinish={values => {
@@ -156,26 +156,26 @@ function PublishVersion({ plan, close, published }: { plan: Plan; close: () => v
         {product.isError && <ErrorState error={product.error} retry={() => void product.refetch()} />}
         {tier.isError && <ErrorState error={tier.error} retry={() => void tier.refetch()} />}
         <Space>
-          <Button type="primary" htmlType="submit" loading={product.isPending || tier.isPending} disabled={!product.data || !tier.data}>Review publication</Button>
-          <Button onClick={close}>Cancel</Button>
+          <Button type="primary" htmlType="submit" loading={product.isPending || tier.isPending} disabled={!product.data || !tier.data}>Xem lại trước khi phát hành</Button>
+          <Button onClick={close}>Hủy</Button>
         </Space>
       </Form>
     </div>
     {summary && <section aria-labelledby="publish-summary-heading">
-      <h2 id="publish-summary-heading" ref={reviewHeading} tabIndex={-1}>Review publication</h2>
+      <h2 id="publish-summary-heading" ref={reviewHeading} tabIndex={-1}>Xem lại trước khi phát hành</h2>
       <Descriptions className="catalog-details" size="small" bordered column={1} items={[
-        { key: "product", label: "Product", children: product.data?.name },
-        { key: "tier", label: "Service tier", children: tier.data?.name },
-        { key: "plan", label: "Plan", children: plan.name },
-        { key: "price", label: "Price", children: `${summary.priceAmount} XTR` },
-        { key: "duration", label: "Duration", children: durationLabel(plan.duration_seconds) },
-        { key: "access", label: "Model access", children: inheritedAccess },
+        { key: "product", label: "Sản phẩm", children: product.data?.name },
+        { key: "tier", label: "Cấp dịch vụ", children: tier.data?.name },
+        { key: "plan", label: "Gói dịch vụ", children: plan.name },
+        { key: "price", label: "Giá", children: `${summary.priceAmount} XTR` },
+        { key: "duration", label: "Thời hạn", children: durationLabel(plan.duration_seconds) },
+        { key: "access", label: "Quyền truy cập mô hình", children: inheritedAccess },
       ]} />
-      <Alert showIcon type="warning" title="Publishing retires the previous published version."
-        description="Existing subscriptions retain their published terms. Supplier authorization, protocol verification and eligible inventory are evaluated separately." />
+      <Alert showIcon type="warning" title="Phát hành sẽ ngừng bán phiên bản đang mở bán trước đó."
+        description="Các gói đăng ký hiện có vẫn giữ điều khoản đã phát hành. Quyền từ nhà cung cấp, xác minh giao thức và tồn kho đủ điều kiện được đánh giá riêng." />
       <Space wrap className="catalog-actions">
-        <Button disabled={mutation.isPending} onClick={() => setSummary(undefined)}>Back to edit</Button>
-        <Button type="primary" loading={mutation.isPending} onClick={() => void publish()}>Publish version</Button>
+        <Button disabled={mutation.isPending} onClick={() => setSummary(undefined)}>Quay lại chỉnh sửa</Button>
+        <Button type="primary" loading={mutation.isPending} onClick={() => void publish()}>Phát hành phiên bản</Button>
       </Space>
     </section>}
   </Drawer>;

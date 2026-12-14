@@ -44,14 +44,14 @@ it("shows a Telegram Buyer without a Customer and exposes unresolved charge evid
   render(<QueryClientProvider client={client}><App><MemoryRouter initialEntries={["/orders?tab=telegram"]}>
     <OrdersAndPayments />
   </MemoryRouter></App></QueryClientProvider>);
-  expect(await screen.findByText("Buyer unlinked")).toBeTruthy();
-  expect(screen.getByText("Needs reconciliation")).toBeTruthy();
-  expect(screen.getByText("Accepted by Telegram")).toBeTruthy();
-  expect(screen.getByRole("link", { name: "View key · generation 1" }).getAttribute("href")).toBe(`/keys/${customerId}/${keyId}`);
-  expect(screen.queryByRole("link", { name: "Buyer unlinked" })).toBeNull();
-  fireEvent.click(screen.getByText("Payment evidence", { exact: true }));
+  expect(await screen.findByText("Chưa liên kết người mua")).toBeTruthy();
+  expect(screen.getByText("Cần đối soát")).toBeTruthy();
+  expect(screen.getByText("Telegram đã tiếp nhận")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Xem khóa · lần cấp 1" }).getAttribute("href")).toBe(`/keys/${customerId}/${keyId}`);
+  expect(screen.queryByRole("link", { name: "Chưa liên kết người mua" })).toBeNull();
+  fireEvent.click(screen.getByText("Bằng chứng thanh toán", { exact: true }));
   expect(await screen.findByText("synthetic-charge")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Copy Telegram charge ID" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Sao chép ID giao dịch Telegram" })).toBeTruthy();
 });
 
 it("schedules only an eligible Telegram checkout retry and displays safe notification metadata", async () => {
@@ -71,14 +71,14 @@ it("schedules only an eligible Telegram checkout retry and displays safe notific
   render(<QueryClientProvider client={client}><App><MemoryRouter initialEntries={["/orders?tab=telegram"]}>
     <OrdersAndPayments />
   </MemoryRouter></App></QueryClientProvider>);
-  fireEvent.click(await screen.findByRole("button", { name:"Retry fulfillment" }));
+  fireEvent.click(await screen.findByRole("button", { name:"Thử giao lại gói" }));
   expect(request.mock.calls.some(([path]) => path === retry)).toBe(false);
-  fireEvent.click(await screen.findByRole("button", { name:"Schedule retry" }));
+  fireEvent.click(await screen.findByRole("button", { name:"Lên lịch thử lại" }));
   await waitFor(() => expect(request).toHaveBeenCalledWith(retry,{ method:"POST", body:{ retryToken } }));
-  fireEvent.click(screen.getByText("Notifications",{ exact:true }));
-  expect(await screen.findByText("Accepted by Telegram")).toBeTruthy();
-  expect(screen.getByText("Attempts 1")).toBeTruthy();
-  expect(screen.getByRole("button",{ name:"Copy Customer order reference" })).toBeTruthy();
+  fireEvent.click(screen.getByText("Thông báo",{ exact:true }));
+  expect(await screen.findByText("Telegram đã tiếp nhận")).toBeTruthy();
+  expect(screen.getByText("Lượt thử 1")).toBeTruthy();
+  expect(screen.getByRole("button",{ name:"Sao chép Mã tham chiếu đơn khách hàng" })).toBeTruthy();
 });
 
 it("requires refund confirmation and queues a provider history recheck from the pilot view", async () => {
@@ -108,29 +108,29 @@ it("requires refund confirmation and queues a provider history recheck from the 
   render(<QueryClientProvider client={client}><App><MemoryRouter initialEntries={["/orders?tab=telegram"]}>
     <OrdersAndPayments />
   </MemoryRouter></App></QueryClientProvider>);
-  fireEvent.click(await screen.findByRole("button",{name:"Request Stars refund"}));
+  fireEvent.click(await screen.findByRole("button",{name:"Yêu cầu hoàn Stars"}));
   expect(request.mock.calls.some(([path]) => path === refund)).toBe(false);
-  fireEvent.click(await screen.findByRole("button",{name:"Request refund and revoke access"}));
+  fireEvent.click(await screen.findByRole("button",{name:"Yêu cầu hoàn tiền và thu hồi quyền"}));
   await waitFor(() => expect(request).toHaveBeenCalledWith(refund,
     {method:"POST",body:{confirmation:"REFUND_AND_REVOKE_ACCESS"}}));
-  fireEvent.click(screen.getByText("Pilot status",{exact:true}));
-  expect(await screen.findByText(/Controlled intake disabled/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button",{name:"Recheck Stars history"}));
+  fireEvent.click(screen.getByText("Trạng thái thí điểm",{exact:true}));
+  expect(await screen.findByText(/Tiếp nhận có kiểm soát đã tắt/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button",{name:"Kiểm tra lại lịch sử Stars"}));
   await waitFor(() => expect(request).toHaveBeenCalledWith(recheck,{method:"POST"}));
-  expect((await screen.findByRole("button",{name:"History recheck queued"})).hasAttribute("disabled")).toBe(true);
+  expect((await screen.findByRole("button",{name:"Đang chờ kiểm tra lại lịch sử"})).hasAttribute("disabled")).toBe(true);
 });
 
 it.each([
-  [`/customers/${customerId}`, [["Customer ID", customerId]]],
-  [`/subscriptions/${customerId}/${entitlementId}`, [["Entitlement ID", entitlementId], ["Customer ID", customerId],
-    ["Plan Version ID", versionId], ["Source ID", sourceId], ["Allocation ID", allocationId], ["Package Key ID", keyId],
-    ["Order ID", orderId], ["Payment ID", paymentId], ["Canonical Allowance ID", allowanceId]]],
-  [`/keys/${customerId}/${keyId}`, [["Key ID", keyId], ["Customer ID", customerId], ["Preferred Entitlement ID", null]]],
-  [`/orders/${orderId}`, [["Order ID", orderId], ["Customer ID", customerId], ["Plan ID", planId], ["Plan Version ID", versionId],
-    ["Product ID", productId], ["Service Tier ID", tierId], ["Source ID", sourceId], ["Canonical Allowance ID", allowanceId],
-    ["Allocation ID", allocationId], ["Entitlement ID", entitlementId], ["Package Key ID", keyId],
-    ["Payment ID used for fulfillment", paymentId], ["Assignment ID", assignmentId]]],
-  [`/orders/payments/${paymentId}`, [["Payment ID", paymentId], ["Order ID", orderId], ["Allocation ID", allocationId]]],
+  [`/customers/${customerId}`, [["ID khách hàng", customerId]]],
+  [`/subscriptions/${customerId}/${entitlementId}`, [["ID quyền sử dụng", entitlementId], ["ID khách hàng", customerId],
+    ["ID phiên bản gói", versionId], ["ID nguồn", sourceId], ["ID phân bổ", allocationId], ["ID khóa theo gói", keyId],
+    ["ID đơn hàng", orderId], ["ID thanh toán", paymentId], ["ID hạn mức chuẩn", allowanceId]]],
+  [`/keys/${customerId}/${keyId}`, [["ID khóa", keyId], ["ID khách hàng", customerId], ["ID quyền sử dụng ưu tiên", null]]],
+  [`/orders/${orderId}`, [["ID đơn hàng", orderId], ["ID khách hàng", customerId], ["ID gói dịch vụ", planId], ["ID phiên bản gói", versionId],
+    ["ID sản phẩm", productId], ["ID cấp dịch vụ", tierId], ["ID nguồn", sourceId], ["ID hạn mức chuẩn", allowanceId],
+    ["ID phân bổ", allocationId], ["ID quyền sử dụng", entitlementId], ["ID khóa theo gói", keyId],
+    ["ID thanh toán dùng để giao gói", paymentId], ["ID lượt gán", assignmentId]]],
+  [`/orders/payments/${paymentId}`, [["ID thanh toán", paymentId], ["ID đơn hàng", orderId], ["ID phân bổ", allocationId]]],
 ] satisfies [string, [string, string | null][]][])("exposes only explicit business identifiers at %s", async (path, expected) => {
   const empty = { data: [], limit: 20, offset: 0 };
   vi.spyOn(api, "request").mockImplementation(async request => {
@@ -175,9 +175,9 @@ it.each([
     const field = (await screen.findByText(label, { selector: ".ant-descriptions-item-label > span" })).closest("tr")!;
     if (value) {
       expect(await within(field).findByText(value, { selector: "code" })).toBeTruthy();
-      expect(screen.getByRole("button", { name: `Copy ${label}` })).toBe(within(field).getByRole("button", { name: `Copy ${label}` }));
+      expect(screen.getByRole("button", { name: `Sao chép ${label}` })).toBe(within(field).getByRole("button", { name: `Sao chép ${label}` }));
     } else {
-      expect(within(field).getByText("Not recorded")).toBeTruthy();
+      expect(within(field).getByText("Chưa ghi nhận")).toBeTruthy();
       expect(within(field).queryByRole("button")).toBeNull();
     }
   }
@@ -185,10 +185,10 @@ it.each([
     expect(screen.getAllByText(paymentId, { selector: "code" })).toHaveLength(1);
   }
   if (path === `/customers/${customerId}`) {
-    const first = screen.getByText("Customer ID", { selector: ".ant-descriptions-item-label > span" });
+    const first = screen.getByText("ID khách hàng", { selector: ".ant-descriptions-item-label > span" });
     expect(Array.from(first.closest("table")!.querySelectorAll(".ant-descriptions-item-label"), node => node.textContent))
-      .toEqual(["Customer ID", "Status", "Account access", "Created", "Last updated"]);
+      .toEqual(["ID khách hàng", "Trạng thái", "Quyền truy cập tài khoản", "Ngày tạo", "Cập nhật lần cuối"]);
   }
-  expect(screen.queryByText("Technical details", { selector: "summary" })).toBeNull();
+  expect(screen.queryByText("Chi tiết kỹ thuật", { selector: "summary" })).toBeNull();
   expect(screen.queryByText("fixture-secret-should-not-render")).toBeNull();
 });

@@ -27,13 +27,13 @@ export function EntityFilter<T extends { id: string }>({ id, label, path, search
   const hasSelection = options.some(row => row.value === value);
   const detail = useOperationsRead<T>(detailPath ?? path, Boolean(value && detailPath && !hasSelection && selected?.value !== value));
   if (value && !hasSelection) options.unshift({
-    value, label: selected?.value === value ? selected.label : detail.data?.id === value ? name(detail.data) : "Selected " + label.toLowerCase(),
+    value, label: selected?.value === value ? selected.label : detail.data?.id === value ? name(detail.data) : `Đã chọn ${label.toLowerCase()}`,
   });
   return <>
-    <Select id={id} aria-label={label} className="operations-select" placeholder={"Search " + label.toLowerCase()}
+    <Select id={id} aria-label={label} className="operations-select" placeholder={`Tìm ${label.toLowerCase()}`}
       value={value} showSearch allowClear filterOption={false} onSearch={setSearch} options={options}
       loading={query.isFetching || term !== search.trim().slice(0, 120)}
-      notFoundContent={query.isFetching ? "Searching…" : query.isError ? "Search unavailable" : "No matches"}
+      notFoundContent={query.isFetching ? "Đang tìm…" : query.isError ? "Tìm kiếm không khả dụng" : "Không tìm thấy kết quả"}
       onChange={(id, option) => {
         setSelected(id && option && !Array.isArray(option) ? option : undefined);
         change(id);

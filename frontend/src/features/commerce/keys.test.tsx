@@ -23,17 +23,17 @@ it("shows issuance once and keeps plaintext out of both TanStack Query caches", 
   const request = vi.spyOn(api, "request").mockImplementation(async (_, options) => options?.method === "POST"
     ? { id: "created", apiKey: draftKey } : { data: [], limit: 20, offset: 0 });
   const client = showKeys();
-  await screen.findByText("No API keys match this view.");
-  fireEvent.click(screen.getByRole("button", { name: "Issue additional Universal key" }));
-  fireEvent.change(await screen.findByLabelText("Label"), { target: { value: "For acceptance" } });
-  fireEvent.click(screen.getByRole("button", { name: "Issue key" }));
+  await screen.findByText("Không có khóa API phù hợp.");
+  fireEvent.click(screen.getByRole("button", { name: "Cấp thêm khóa đa gói" }));
+  fireEvent.change(await screen.findByLabelText("Nhãn"), { target: { value: "For acceptance" } });
+  fireEvent.click(screen.getByRole("button", { name: "Cấp khóa" }));
   expect(await screen.findByText(draftKey)).toBeTruthy();
   expect(request).toHaveBeenCalledWith("/admin/customers/fixture-customer/api-keys", {
     method: "POST", body: { label: "For acceptance", expiresAt: undefined },
   });
   expect(JSON.stringify(client.getQueryCache().getAll().map(query => query.state))).not.toContain(draftKey);
   expect(client.getMutationCache().getAll()).toHaveLength(0);
-  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  fireEvent.click(screen.getByRole("button", { name: "Hoàn tất" }));
   await waitFor(() => expect(screen.queryByText(draftKey)).toBeNull());
 });
 
@@ -43,10 +43,10 @@ it("refreshes the key list after an ambiguous issuance without retrying the POST
     return { data: [], limit: 20, offset: 0 };
   });
   showKeys();
-  await screen.findByText("No API keys match this view.");
-  fireEvent.click(screen.getByRole("button", { name: "Issue additional Universal key" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Issue key" }));
-  expect(await screen.findByText("Key issuance could not be confirmed. Refresh and check the existing keys before issuing another.")).toBeTruthy();
+  await screen.findByText("Không có khóa API phù hợp.");
+  fireEvent.click(screen.getByRole("button", { name: "Cấp thêm khóa đa gói" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Cấp khóa" }));
+  expect(await screen.findByText("Chưa xác nhận được việc cấp khóa. Hãy làm mới và kiểm tra khóa hiện có trước khi cấp khóa khác.")).toBeTruthy();
   await waitFor(() => expect(request.mock.calls.filter(([, options]) => !options?.method)).toHaveLength(2));
   expect(request.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(1);
 });
@@ -68,10 +68,10 @@ it("refreshes key lifecycle and access after a successful revoke", async () => {
   render(<QueryClientProvider client={client}><App><MemoryRouter initialEntries={[`/keys/${customer.id}/key`]}>
     <Routes><Route path="/keys/:customerId/:keyId" element={<KeyDetail />} /></Routes>
   </MemoryRouter></App></QueryClientProvider>);
-  await screen.findByText("Conditional · Subject to Gateway admission for each request");
-  fireEvent.click(screen.getByRole("button", { name: "Revoke API key" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Revoke key" }));
-  expect(await screen.findByText("Blocked · API key revoked")).toBeTruthy();
-  expect(screen.getByText("Revoked", { selector: ".business-state" })).toBeTruthy();
-  expect(screen.queryByText("Active", { selector: ".business-state" })).toBeNull();
+  await screen.findByText("Có điều kiện · Gateway xét điều kiện tiếp nhận cho từng yêu cầu");
+  fireEvent.click(screen.getByRole("button", { name: "Thu hồi khóa API" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Thu hồi khóa" }));
+  expect(await screen.findByText("Bị chặn · Khóa API đã bị thu hồi")).toBeTruthy();
+  expect(screen.getByText("Đã thu hồi", { selector: ".business-state" })).toBeTruthy();
+  expect(screen.queryByText("Đang hoạt động", { selector: ".business-state" })).toBeNull();
 }, 20_000);

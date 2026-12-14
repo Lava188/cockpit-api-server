@@ -1,6 +1,7 @@
 import { useCommerceRefresh } from "../commerce/data";
 import { parseOperatorTime } from "../../time";
 import { identifierItem } from "../../components/IdentifierValue";
+import { ImportOutlined, SearchOutlined } from "@ant-design/icons";
 import { useRef, useState } from "react";
 import { Alert, App, Button, Descriptions, Drawer, Form, Input, Select, Space, Table, Tabs } from "antd";
 import { useMutation } from "@tanstack/react-query";
@@ -16,18 +17,18 @@ import { LifecycleActions, SourceActionError, SourceNameField, SourceValidationM
 import { DetailSection, human, rate, time } from "../operations/shared";
 
 import { label, useSourceProfiles, useSourceRead, useSourceRefresh, type Discovery, type SourceRow } from "./data";
-const origin = { MANUAL: "Manual", EXTERNAL_PURCHASED: "Externally purchased" };
+const origin = { MANUAL: "Thủ công", EXTERNAL_PURCHASED: "Mua từ nhà cung cấp" };
 const statusOptions = ["ACTIVE", "DISABLED", "EXHAUSTED", "EXPIRED", "INVALID"].map(value => ({ value, label: label(value) }));
 const listSize = 20;
 
 function allowanceStatus(row: SourceRow) {
   const { claim, allowanceId, profileId, reviewRequired, publicEligible, internalOnly } = row.inventory;
   if (claim) return label(claim.state);
-  if (internalOnly) return "Internal only";
-  if (!allowanceId) return "Identity unresolved";
-  if (reviewRequired) return "Allowance review required";
-  if (publicEligible) return "Eligible for a published plan";
-  return profileId ? "Ineligible for published plans" : "Profile required";
+  if (internalOnly) return "Chỉ dùng nội bộ";
+  if (!allowanceId) return "Chưa xác định định danh";
+  if (reviewRequired) return "Cần rà soát hạn mức";
+  if (publicEligible) return "Đủ điều kiện cho gói đã phát hành";
+  return profileId ? "Không đủ điều kiện cho gói đã phát hành" : "Cần hồ sơ";
 }
 
 export function SourceInventory({ suppliers = false }: { suppliers?: boolean }) {
@@ -55,41 +56,41 @@ function SourceList({ suppliers, scope }: { suppliers: boolean; scope: URLSearch
   const query = useSourceRead<Page<SourceRow>>(`/admin/sources?${params}`);
   const products = useCatalogOptions<Product>("products", { enabled: !suppliers });
   return <>
-    <PageTitle title={suppliers ? "Suppliers" : "Source Inventory"}
-      description={suppliers ? "Review supplier references recorded on externally purchased Sources."
-        : "Import upstream credentials and review the dedicated allowances behind your subscription plans."}
-      action={!suppliers && <Button type="primary" onClick={() => setOpen(true)}>Import Source</Button>} />
+    <PageTitle title={suppliers ? "Nhà cung cấp" : "Kho nguồn"}
+      description={suppliers ? "Xem thông tin nhà cung cấp ghi nhận trên các nguồn mua ngoài."
+        : "Nhập thông tin truy cập từ nhà cung cấp và kiểm tra hạn mức riêng dành cho các gói đăng ký."}
+      action={!suppliers && <Button type="primary" icon={<ImportOutlined aria-hidden="true" />} onClick={() => setOpen(true)}>Nhập nguồn</Button>} />
     <CatalogTable query={query} page={page} setPage={setPage} width={suppliers ? 750 : 1090}
-      empty={suppliers ? "No externally purchased Sources match these filters." : "No Sources match these filters."}
+      empty={suppliers ? "Không có nguồn mua ngoài phù hợp với bộ lọc." : "Không có nguồn phù hợp với bộ lọc."}
       filtering={term !== name.trim() || reference !== supplier.trim()}
       toolbar={<>
-        {(scope.has("eligible") || scope.has("needsReview")) && <Link to="/sources">Clear {scope.has("eligible") ? "eligible inventory" : "owner review"} filter</Link>}
-        <Input aria-label="Search Source names" placeholder="Search Source names" value={name} maxLength={200} allowClear
+        {(scope.has("eligible") || scope.has("needsReview")) && <Link to="/sources">Bỏ lọc {scope.has("eligible") ? "kho đủ điều kiện" : "nguồn cần rà soát"}</Link>}
+        <Input prefix={<SearchOutlined aria-hidden="true" />} aria-label="Tìm theo tên nguồn" placeholder="Tìm theo tên nguồn" value={name} maxLength={200} allowClear
           onChange={event => { setName(event.target.value); setPage(1); }} />
-        {suppliers ? <Input aria-label="Supplier reference" placeholder="Exact supplier reference" value={supplier} maxLength={160}
+        {suppliers ? <Input aria-label="Tham chiếu nhà cung cấp" placeholder="Tham chiếu nhà cung cấp chính xác" value={supplier} maxLength={160}
           allowClear onChange={event => { setSupplier(event.target.value); setPage(1); }} /> : <>
-          <Select aria-label="Filter by origin" className="catalog-selector" allowClear placeholder="All origins" options={sourceOrigins}
+          <Select aria-label="Lọc theo loại nguồn" className="catalog-selector" allowClear placeholder="Tất cả loại nguồn" options={sourceOrigins}
             value={sourceType} onChange={value => { setSourceType(value); setPage(1); }} />
-          <Select aria-label="Filter by Source status" className="catalog-status" allowClear placeholder="All statuses" options={statusOptions}
+          <Select aria-label="Lọc theo trạng thái nguồn" className="catalog-status" allowClear placeholder="Tất cả trạng thái" options={statusOptions}
             value={status} onChange={value => { setStatus(value); setPage(1); }} />
-          <QueryContent query={products}>{rows => <Select aria-label="Filter by Product" className="catalog-selector" allowClear showSearch
-            optionFilterProp="label" placeholder="All products" options={rows.map(option)} value={productId}
+          <QueryContent query={products}>{rows => <Select aria-label="Lọc theo sản phẩm" className="catalog-selector" allowClear showSearch
+            optionFilterProp="label" placeholder="Tất cả sản phẩm" options={rows.map(option)} value={productId}
             onChange={value => { setProductId(value); setPage(1); }} />}</QueryContent>
         </>}
       </>}
       columns={[
-        { title: "Source", render: (_, row) => <Link to={`/sources/${row.id}`}>{row.name}</Link> },
-        { title: "Product / Tier", render: (_, row) => <>{row.inventory.productName ?? "Unspecified"}
+        { title: "Nguồn", render: (_, row) => <Link to={`/sources/${row.id}`}>{row.name}</Link> },
+        { title: "Sản phẩm / cấp dịch vụ", render: (_, row) => <>{row.inventory.productName ?? "Chưa xác định"}
           {row.inventory.tierName && <><br /><small>{row.inventory.tierName}</small></>}</> },
-        ...(suppliers ? [] : [{ title: "Origin", render: (_: unknown, row: SourceRow) => origin[row.source_type] }]),
-        { title: "Supplier reference", render: (_, row) => row.inventory.supplierReference ?? (row.source_type === "MANUAL" ? "—" : "Unspecified") },
-        { title: "Source status", render: (_, row) => <StatusTag status={row.status} /> },
-        { title: "Allowance", render: (_, row) => <Link to={`/sources/${row.id}?tab=${row.inventory.claim ? "allocation" : "eligibility"}`}
-          aria-label={`Review allowance for ${row.name}`}>{allowanceStatus(row)}</Link> },
+        ...(suppliers ? [] : [{ title: "Loại nguồn", render: (_: unknown, row: SourceRow) => origin[row.source_type] }]),
+        { title: "Tham chiếu nhà cung cấp", render: (_, row) => row.inventory.supplierReference ?? (row.source_type === "MANUAL" ? "—" : "Chưa xác định") },
+        { title: "Trạng thái nguồn", render: (_, row) => <StatusTag status={row.status} /> },
+        { title: "Hạn mức", render: (_, row) => <Link to={`/sources/${row.id}?tab=${row.inventory.claim ? "allocation" : "eligibility"}`}
+          aria-label={`Rà soát hạn mức của ${row.name}`}>{allowanceStatus(row)}</Link> },
         ...(!suppliers ? [
-          { title: "Valid until", render: (_: unknown, row: SourceRow) => row.expires_at ? operatorTime(row.expires_at) : "Unspecified" },
-          { title: "Discovery", render: (_: unknown, row: SourceRow) => discoveryLabel(row.inventory.discovery) },
-          { title: "Execution health", render: (_: unknown, row: SourceRow) => healthText(row) },
+          { title: "Có hiệu lực đến", render: (_: unknown, row: SourceRow) => row.expires_at ? operatorTime(row.expires_at) : "Chưa xác định" },
+          { title: "Dò mô hình", render: (_: unknown, row: SourceRow) => discoveryLabel(row.inventory.discovery) },
+          { title: "Tình trạng thực thi", render: (_: unknown, row: SourceRow) => healthText(row) },
         ] : []),
       ]} />
     {open && <ImportSource close={() => setOpen(false)} />}
@@ -155,9 +156,9 @@ function ImportSource({ close }: { close: () => void }) {
       setSaving(false);
     }
   }
-  return <Drawer open title="Import Source" size={500} onClose={saving ? undefined : close} closable={!saving} keyboard={!saving}
-    footer={<Space><Button onClick={close} disabled={saving}>Cancel</Button>
-      <Button type="primary" loading={saving} onClick={() => form.submit()}>Validate &amp; Save Source</Button></Space>}>
+  return <Drawer open title="Nhập nguồn" size={500} onClose={saving ? undefined : close} closable={!saving} keyboard={!saving}
+    footer={<Space><Button onClick={close} disabled={saving}>Hủy</Button>
+      <Button type="primary" loading={saving} onClick={() => form.submit()}>Kiểm tra và lưu nguồn</Button></Space>}>
     <Form form={form} layout="vertical" initialValues={{ sourceType: "MANUAL" }} disabled={saving} onFinish={submit}
       onValuesChange={changes => {
         if ("baseUrl" in changes || "apiKey" in changes) {
@@ -167,45 +168,45 @@ function ImportSource({ close }: { close: () => void }) {
         }
       }}>
       {error ? <SourceActionError error={error} close={close} /> : null}
-      {saving && <p role="status">Validating the endpoint and model access…</p>}
-      <Alert type="info" showIcon title="Validation runs one short AI response test and may consume upstream allowance. The Source is saved after the test succeeds." />
+      {saving && <p role="status">Đang kiểm tra điểm cuối và quyền truy cập mô hình…</p>}
+      <Alert type="info" showIcon title="Xác thực chạy một phép thử phản hồi AI ngắn và có thể dùng hạn mức nhà cung cấp. Nguồn được lưu sau khi kiểm thử thành công." />
       <SourceNameField />
-      <Form.Item name="sourceType" label="Origin" extra="Choose Manual for self-owned access. Manual inventory has allocation priority.">
+      <Form.Item name="sourceType" label="Loại nguồn" extra="Chọn Thủ công nếu bạn sở hữu quyền truy cập. Nguồn thủ công được ưu tiên khi phân bổ.">
         <Select options={sourceOrigins} />
       </Form.Item>
-      {type === "EXTERNAL_PURCHASED" && <Form.Item name="supplierReference" label="Supplier reference" preserve={false}
-        extra="Use a supplier name or purchase reference. Keep credentials in the API key field."><Input maxLength={160} /></Form.Item>}
-      <QueryContent query={categories}>{rows => <Form.Item name="categoryId" label="Category" rules={[{ required: true }]}>
+      {type === "EXTERNAL_PURCHASED" && <Form.Item name="supplierReference" label="Tham chiếu nhà cung cấp" preserve={false}
+        extra="Nhập tên nhà cung cấp hoặc mã giao dịch mua. Điền thông tin xác thực vào trường khóa API."><Input maxLength={160} /></Form.Item>}
+      <QueryContent query={categories}>{rows => <Form.Item name="categoryId" label="Danh mục" rules={[{ required: true }]}>
         <Select showSearch optionFilterProp="label" options={rows.map(option)} onChange={() => form.setFieldsValue({ productId: undefined, serviceTierId: undefined })} />
       </Form.Item>}</QueryContent>
-      <Form.Item name="productId" label="Product" rules={[{ required: true }]}>
+      <Form.Item name="productId" label="Sản phẩm" rules={[{ required: true }]}>
         <Select showSearch optionFilterProp="label" options={products.data?.map(option)} disabled={!category}
           loading={Boolean(category) && products.isFetching} onChange={() => form.setFieldValue("serviceTierId", undefined)} />
       </Form.Item>
       {products.isError && <ErrorState error={products.error} retry={() => void products.refetch()} />}
-      <Form.Item name="serviceTierId" label="Service tier" rules={[{ required: true }]}>
+      <Form.Item name="serviceTierId" label="Cấp dịch vụ" rules={[{ required: true }]}>
         <Select showSearch optionFilterProp="label" options={tiers.data?.map(option)} disabled={!product} loading={Boolean(product) && tiers.isFetching} />
       </Form.Item>
       {tiers.isError && <ErrorState error={tiers.error} retry={() => void tiers.refetch()} />}
-      <Form.Item name="baseUrl" label="Base URL" rules={[{ required: true, whitespace: true }]}
-        extra="Enter the upstream API prefix, including /v1 when the provider uses it.">
+      <Form.Item name="baseUrl" label="URL cơ sở" rules={[{ required: true, whitespace: true }]}
+        extra="Nhập tiền tố API của nhà cung cấp, gồm /v1 nếu nhà cung cấp sử dụng.">
         <Input maxLength={2048} inputMode="url" autoComplete="off" placeholder="https://provider.example/v1" />
       </Form.Item>
-      <Form.Item name="apiKey" label="Upstream API key" rules={[{ required: true }]}>
+      <Form.Item name="apiKey" label="Khóa API nhà cung cấp" rules={[{ required: true }]}>
         <Input type="password" autoComplete="new-password" maxLength={8192} />
       </Form.Item>
       <SourceValidationModel models={validationModels} />
-      <Form.Item name="expiry" label="Declared validity" extra="Leave blank if unknown. Commercial eligibility requires verified validity."
-        rules={[{ validator: (_, value) => !value || Number.isFinite(Date.parse(value)) ? Promise.resolve() : Promise.reject(new Error("Enter a valid date and time.")) }]}>
+      <Form.Item name="expiry" label="Hiệu lực khai báo" extra="Có thể để trống nếu chưa rõ. Cần xác minh hiệu lực để đủ điều kiện kinh doanh."
+        rules={[{ validator: (_, value) => !value || Number.isFinite(Date.parse(value)) ? Promise.resolve() : Promise.reject(new Error("Nhập ngày giờ hợp lệ.")) }]}>
         <Input type="datetime-local" />
       </Form.Item>
-      <p>Commercial eligibility requires an approved allowance and profile.</p>
+      <p>Cần hạn mức và hồ sơ đã phê duyệt để đủ điều kiện kinh doanh.</p>
     </Form>
   </Drawer>;
 }
 
 function discoveryLabel(observation: Discovery) {
-  if (observation.status === "SUCCESS") return observation.modelCount ? `${observation.modelCount} reported` : "No models reported";
+  if (observation.status === "SUCCESS") return observation.modelCount ? `${observation.modelCount} mô hình được báo cáo` : "Chưa có mô hình được báo cáo";
   return label(observation.status);
 }
 
@@ -227,69 +228,69 @@ function SourceRecord({ source, path }: { source: SourceRow; path: string }) {
   const activeTab = requestedTab && ["models", "eligibility", "allocation", "health"].includes(requestedTab) ? requestedTab : "overview";
   const profiles = useSourceProfiles<{ identity: { credentialRevisionId: string | null } }>(path, 1, activeTab === "overview");
   return <>
-    <PageTitle title={source.name} description="Review the Source connection, discovery and allowance."
-      action={<Link to="/sources">Back to Source Inventory</Link>} />
+    <PageTitle title={source.name} description="Xem kết nối nguồn, kết quả dò mô hình và hạn mức."
+      action={<Link to="/sources">Quay lại kho nguồn</Link>} />
     <Tabs activeKey={activeTab}
       onChange={tab => setParams(tab === "overview" ? {} : { tab }, { replace: true })} items={[
-      { key: "overview", label: "Overview", children: <section className="surface source-panel">
+      { key: "overview", label: "Tổng quan", children: <section className="surface source-panel">
         <Descriptions column={1} items={[
-          identifierItem("Source ID", source.id),
-          identifierItem("Current Credential Revision ID", profiles.isError ? undefined : profiles.data?.identity.credentialRevisionId,
-            profiles.isError ? "Unavailable" : profiles.isPending ? "Loading…" : "Not recorded"),
-          { key: "status", label: "Source status", children: <StatusTag status={source.status} /> },
-          { key: "origin", label: "Origin", children: origin[source.source_type] },
-          { key: "product", label: "Product", children: inventory.productName ?? "Unspecified" },
-          { key: "tier", label: "Declared service tier", children: inventory.tierName ?? "Unspecified" },
-          { key: "supplier", label: "Supplier reference", children: inventory.supplierReference ?? "Unspecified" },
-          { key: "base", label: "Base URL", children: <code>{source.base_url}</code> },
-          { key: "expires", label: "Declared validity", children: source.expires_at ? operatorTime(source.expires_at) : "Unspecified" },
+          identifierItem("ID nguồn", source.id),
+          identifierItem("ID phiên bản thông tin truy cập hiện tại", profiles.isError ? undefined : profiles.data?.identity.credentialRevisionId,
+            profiles.isError ? "Không khả dụng" : profiles.isPending ? "Đang tải…" : "Chưa ghi nhận"),
+          { key: "status", label: "Trạng thái nguồn", children: <StatusTag status={source.status} /> },
+          { key: "origin", label: "Loại nguồn", children: origin[source.source_type] },
+          { key: "product", label: "Sản phẩm", children: inventory.productName ?? "Chưa xác định" },
+          { key: "tier", label: "Cấp dịch vụ khai báo", children: inventory.tierName ?? "Chưa xác định" },
+          { key: "supplier", label: "Tham chiếu nhà cung cấp", children: inventory.supplierReference ?? "Chưa xác định" },
+          { key: "base", label: "URL cơ sở", children: <code>{source.base_url}</code> },
+          { key: "expires", label: "Hiệu lực khai báo", children: source.expires_at ? operatorTime(source.expires_at) : "Chưa xác định" },
         ]} />
         <LifecycleActions source={source} path={path} />
         {disable.isError && <ErrorState error={disable.error} />}
         {source.status !== "DISABLED" && <Button danger loading={disable.isPending} onClick={() => modal.confirm({
-          title: "Disable this Source?", content: source.allocation_state==="CURRENTLY_ASSIGNED" || inventory.claim?.state==="ALLOCATED"
-            ? "This Source has an active assignment or allocated allowance. Disabling can interrupt customer access. Existing subscriptions and payment obligations remain recorded."
-            : "New requests and allocations through this Source will be blocked. Existing subscriptions and payment obligations remain recorded.",
-          okText: "Disable Source", okButtonProps: { danger: true }, onOk: () => disable.mutateAsync().then(() => undefined, () => undefined),
-        })}>Disable Source</Button>}
+          title: "Tắt nguồn này?", content: source.allocation_state==="CURRENTLY_ASSIGNED" || inventory.claim?.state==="ALLOCATED"
+            ? "Nguồn đang được gán hoặc có hạn mức đã phân bổ. Tắt nguồn có thể gián đoạn truy cập của khách hàng. Gói đăng ký và nghĩa vụ thanh toán hiện có vẫn được ghi nhận."
+            : "Yêu cầu và phân bổ mới qua nguồn này sẽ bị chặn. Gói đăng ký và nghĩa vụ thanh toán hiện có vẫn được ghi nhận.",
+          okText: "Tắt nguồn", okButtonProps: { danger: true }, onOk: () => disable.mutateAsync().then(() => undefined, () => undefined),
+        })}>Tắt nguồn</Button>}
       </section> },
-      { key: "models", label: "Models", children: <Models source={source} path={path} /> },
-      { key: "health", label: "Health", children: <SourceHealth source={source} /> },
-      { key: "eligibility", label: "Eligibility & history", children: <Eligibility source={source} path={path} /> },
-      { key: "allocation", label: "Allocation", children: <Allocations source={source} active={activeTab === "allocation"} /> },
+      { key: "models", label: "Mô hình", children: <Models source={source} path={path} /> },
+      { key: "health", label: "Tình trạng", children: <SourceHealth source={source} /> },
+      { key: "eligibility", label: "Điều kiện & lịch sử", children: <Eligibility source={source} path={path} /> },
+      { key: "allocation", label: "Phân bổ", children: <Allocations source={source} active={activeTab === "allocation"} /> },
     ]} />
   </>;
 }
 
 function healthText(source: SourceRow) {
-  return source.executionHealth ? human(source.executionHealth.state) : "Unavailable";
+  return source.executionHealth ? human(source.executionHealth.state) : "Không khả dụng";
 }
 
 function SourceHealth({ source }: { source: SourceRow }) {
   const health = source.executionHealth;
-  const field = (label: string, children: React.ReactNode) => ({ key: label, label, children: children ?? "Unavailable" });
+  const field = (label: string, children: React.ReactNode) => ({ key: label, label, children: children ?? "Không khả dụng" });
   return <>
-    <p className="metadata">Reports recorded activity for the current credential revision. Recent means the last 24 hours.</p>
-    <DetailSection title="Passive execution evidence" items={[
-      field("Execution health", healthText(source)),
-      field("Latest outcome", health?.latestAt ? `${human(health.latestStatus)} · ${human(health.latestSignal)} · ${time(health.latestAt)}` : "No observation recorded"),
-      field("Last successful execution", time(health?.lastSuccess)), field("Last failed execution", time(health?.lastFailure)),
-      field("Recent observed requests", health?.recentRequests), field("Recent failures", health?.recentFailures),
-      field("Recent success rate", health ? `${rate(health.recentSuccesses, health.recentRequests)} · ${health.recentSuccesses} of ${health.recentRequests} observations` : null),
-      field("Upstream authentication / permission", health ? `${health.authentication} / ${health.authorization}` : null),
-      field("Rate limited", health?.rateLimit), field("Explicit quota exhaustion", health?.quotaExhaustion),
-      field("Unconfirmed connection or transport problems", health?.connectionProblems), field("Timeouts", health?.timeouts),
-      field("Upstream service failures", health?.serviceFailures),
-      field("History", <Link to={`/usage?tab=history&sourceId=${source.id}`}>View Source executions</Link>),
+    <p className="metadata">Hiển thị hoạt động đã ghi nhận của phiên bản thông tin truy cập hiện tại. Hoạt động gần đây tính trong 24 giờ qua.</p>
+    <DetailSection title="Bằng chứng từ lượt thực thi đã ghi nhận" items={[
+      field("Tình trạng thực thi", healthText(source)),
+      field("Kết quả gần nhất", health?.latestAt ? `${human(health.latestStatus)} · ${human(health.latestSignal)} · ${time(health.latestAt)}` : "Chưa ghi nhận quan sát"),
+      field("Lượt thực thi thành công gần nhất", time(health?.lastSuccess)), field("Lượt thực thi thất bại gần nhất", time(health?.lastFailure)),
+      field("Yêu cầu ghi nhận gần đây", health?.recentRequests), field("Lỗi gần đây", health?.recentFailures),
+      field("Tỷ lệ thành công gần đây", health ? `${rate(health.recentSuccesses, health.recentRequests)} · ${health.recentSuccesses} trên ${health.recentRequests} lượt quan sát` : null),
+      field("Xác thực / quyền tại nhà cung cấp", health ? `${health.authentication} / ${health.authorization}` : null),
+      field("Bị giới hạn tần suất", health?.rateLimit), field("Đã xác nhận hết hạn mức", health?.quotaExhaustion),
+      field("Sự cố kết nối hoặc truyền tải chưa xác nhận", health?.connectionProblems), field("Lượt quá thời gian chờ", health?.timeouts),
+      field("Lỗi dịch vụ nhà cung cấp", health?.serviceFailures),
+      field("Lịch sử", <Link to={`/usage?tab=history&sourceId=${source.id}`}>Xem lượt thực thi qua nguồn</Link>),
     ]} />
-    <DetailSection title="Discovery and validation evidence" items={[
-      field("Discovery", discoveryLabel(source.inventory.discovery)),
-      field("Latest discovery observation", time(source.inventory.discovery.observedAt)),
-      field("Last successful discovery", time(source.inventory.discovery.successAt)),
-      field("Import validation", source.importValidation
-        ? <>Responses test passed for <code>{source.importValidation.testedModel}</code> on {operatorTime(source.importValidation.validatedAt)}</>
-        : "No current revision test recorded"),
-      field("Models", <Link to={`/sources/${source.id}?tab=models`}>View model discovery</Link>),
+    <DetailSection title="Bằng chứng dò mô hình và xác thực" items={[
+      field("Dò mô hình", discoveryLabel(source.inventory.discovery)),
+      field("Kết quả dò mô hình gần nhất", time(source.inventory.discovery.observedAt)),
+      field("Lần dò mô hình thành công gần nhất", time(source.inventory.discovery.successAt)),
+      field("Xác thực khi nhập", source.importValidation
+        ? <>Kiểm thử Responses đạt với <code>{source.importValidation.testedModel}</code> lúc {operatorTime(source.importValidation.validatedAt)}</>
+        : "Chưa ghi nhận kiểm thử phiên bản hiện tại"),
+      field("Mô hình", <Link to={`/sources/${source.id}?tab=models`}>Xem kết quả dò mô hình</Link>),
     ]} />
   </>;
 }
@@ -305,19 +306,19 @@ function Models({ source, path }: { source: SourceRow; path: string }) {
   return <section className="surface source-panel">
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
       <Button type="primary" loading={fetchModels.isPending} disabled={source.status !== "ACTIVE" || source.inventory.internalOnly}
-        onClick={() => fetchModels.mutate()}>Fetch Models</Button>
-      {source.inventory.internalOnly && <Alert type="info" showIcon title="Internal Sources use their dedicated discovery authorization." />}
-      <p>These identifiers come from the upstream model list. Capability, Responses protocol support and commercial authorization require separate review.</p>
-      {source.importValidation && <p>Responses test passed for <code>{source.importValidation.testedModel}</code> on {operatorTime(source.importValidation.validatedAt)}.</p>}
+        onClick={() => fetchModels.mutate()}>Dò mô hình</Button>
+      {source.inventory.internalOnly && <Alert type="info" showIcon title="Nguồn nội bộ dùng quyền dò mô hình riêng." />}
+      <p>Các mã này lấy từ danh sách mô hình của nhà cung cấp. Năng lực, hỗ trợ giao thức Responses và quyền sử dụng thương mại cần được rà soát riêng.</p>
+      {source.importValidation && <p>Kiểm thử Responses đạt với <code>{source.importValidation.testedModel}</code> lúc {operatorTime(source.importValidation.validatedAt)}.</p>}
       {fetchModels.isError && <ErrorState error={fetchModels.error} />}
       <Alert type={["SUCCESS", "NEVER_DISCOVERED"].includes(observation.status) ? "info" : "warning"} showIcon
         title={diagnostic ?? discoveryLabel(observation)} description={observation.observedAt ? operatorTime(observation.observedAt) : undefined} />
       {observation.models !== null && <>
-        {previous && <div><h2>Previous successful observation</h2><p>{operatorTime(previous)}</p></div>}
+        {previous && <div><h2>Ghi nhận thành công trước đó</h2><p>{operatorTime(previous)}</p></div>}
         <Table rowKey="id" size="small" dataSource={observation.models.map(id => ({ id }))}
           pagination={{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
-          columns={[{ title: "Model identifier", dataIndex: "id", render: id => <code>{id}</code> }]}
-          locale={{ emptyText: "The upstream returned a successful empty list." }} />
+          columns={[{ title: "Mã mô hình", dataIndex: "id", render: id => <code>{id}</code> }]}
+          locale={{ emptyText: "Nhà cung cấp phản hồi thành công nhưng danh sách mô hình trống." }} />
       </>}
     </Space>
   </section>;

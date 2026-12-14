@@ -4,8 +4,8 @@ import { api } from "../api/client";
 import { connectionError, connectionProfile, localOrigin, saveConnection, testConnection, type Health } from "./desktop";
 
 const healthText: Record<Health, string> = {
-  reachable: "Backend reachable. Gateway ready.",
-  readiness_unavailable: "Backend reachable. Gateway readiness is unavailable during maintenance or a database issue. You can continue to Admin sign-in.",
+  reachable: "Đã kết nối máy chủ. Gateway đã sẵn sàng.",
+  readiness_unavailable: "Đã kết nối máy chủ. Gateway có thể chưa sẵn sàng do bảo trì hoặc sự cố cơ sở dữ liệu. Bạn vẫn có thể đăng nhập quản trị.",
 };
 
 export function ConnectionSettings({ onReady, disabled }: { onReady?: (ready: boolean) => void; disabled?: boolean }) {
@@ -38,18 +38,18 @@ export function ConnectionSettings({ onReady, disabled }: { onReady?: (ready: bo
 
   return <div className="desktop-connection">
     {origin && <code className="desktop-origin">{origin}</code>}
-    {checking && <div role="status">Checking backend…</div>}
+    {checking && <div role="status">Đang kiểm tra máy chủ…</div>}
     {health && <div role="status">{healthText[health]}</div>}
     {error && <Alert type="error" showIcon title={error} />}
     <Space wrap>
-      <Button size="small" disabled={disabled || !origin} onClick={() => setEditing(true)}>Change server connection</Button>
+      <Button size="small" disabled={disabled || !origin} onClick={() => setEditing(true)}>Đổi kết nối máy chủ</Button>
       {onReady && <Button size="small" loading={checking} disabled={disabled} onClick={() => {
         onReady(false);
         setHealth(undefined);
         setError("");
         setChecking(true);
         setRetry((attempt) => attempt + 1);
-      }}>Retry connection check</Button>}
+      }}>Kiểm tra lại kết nối</Button>}
     </Space>
     {editing && <ConnectionEditor origin={origin} close={() => setEditing(false)} />}
   </div>;
@@ -74,11 +74,11 @@ function ConnectionEditor({ origin, close }: { origin: string; close: () => void
     setError("");
     try {
       if (mode === "remote" && !candidate.trim().startsWith("https://")) {
-        setError("Enter an HTTPS origin for a remote server.");
+        setError("Nhập địa chỉ HTTPS của máy chủ từ xa.");
         return;
       }
       if (mode === "local" && !candidate.trim().startsWith("http://")) {
-        setError("Enter a loopback HTTP origin for local development.");
+        setError("Nhập địa chỉ HTTP loopback để phát triển cục bộ.");
         return;
       }
       if (operation === "test") {
@@ -98,23 +98,23 @@ function ConnectionEditor({ origin, close }: { origin: string; close: () => void
     }
   }
 
-  return <Modal open title="Server connection" onCancel={close} closable={!action}
+  return <Modal open title="Kết nối máy chủ" onCancel={close} closable={!action}
     mask={{ closable: false }} keyboard={!action}
     footer={[
-      <Button key="cancel" onClick={close} disabled={!!action}>Cancel</Button>,
+      <Button key="cancel" onClick={close} disabled={!!action}>Hủy</Button>,
       <Button key="test" form="desktop-origin-form" htmlType="submit" loading={action === "test"}
-        disabled={!candidate.trim() || action === "save"}>Test connection</Button>,
+        disabled={!candidate.trim() || action === "save"}>Kiểm tra kết nối</Button>,
       <Button key="save" type="primary" loading={action === "save"} disabled={!health || action === "test"}
-        onClick={() => void submit("save")}>Save and sign in</Button>,
+        onClick={() => void submit("save")}>Lưu và đăng nhập</Button>,
     ]}>
     <Form id="desktop-origin-form" layout="vertical" onFinish={() => void submit("test")}>
-      <Form.Item label="Connection type">
-        <Radio.Group aria-label="Connection type" value={mode} disabled={!!action} onChange={(event) => {
+      <Form.Item label="Loại kết nối">
+        <Radio.Group aria-label="Loại kết nối" value={mode} disabled={!!action} onChange={(event) => {
           setMode(event.target.value);
           resetResult();
-        }} options={[{ label: "Local development", value: "local" }, { label: "Remote server", value: "remote" }]} />
+        }} options={[{ label: "Phát triển cục bộ", value: "local" }, { label: "Máy chủ từ xa", value: "remote" }]} />
       </Form.Item>
-      <Form.Item label="Backend origin" htmlFor="desktop-backend-origin" validateStatus={error ? "error" : undefined}>
+      <Form.Item label="Địa chỉ máy chủ" htmlFor="desktop-backend-origin" validateStatus={error ? "error" : undefined}>
         <Input id="desktop-backend-origin" value={candidate} disabled={!!action} autoComplete="off" spellCheck={false}
           onChange={(event) => {
             (mode === "local" ? setLocal : setRemote)(event.target.value);

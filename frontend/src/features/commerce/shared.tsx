@@ -9,12 +9,12 @@ import { customerPath, useCommercePage, useCommerceRead, type Customer } from ".
 export const when = (value: string | null) => value ? operatorTime(value) : "—";
 
 export function State({ value }: { value: string }) {
-  const color = ["Active", "Delivered", "Paid", "Allocated", "Acknowledged", "Fulfilled", "Completed"].includes(value) ? "success"
-    : ["Failed", "Blocked"].includes(value) ? "error"
-      : ["Revoked", "Expired", "Disabled", "Needs attention", "Quarantined", "Timeout", "Incomplete"].includes(value) ? "warning" : "default";
+  const color = ["Đang hoạt động", "Đã giao", "Đã thanh toán", "Đã phân bổ", "Đã xác nhận", "Đã giao gói", "Hoàn tất"].includes(value) ? "success"
+    : ["Thất bại", "Bị chặn"].includes(value) ? "error"
+      : ["Đã thu hồi", "Hết hạn", "Đã tắt", "Cần xử lý", "Đã cách ly", "Quá thời gian chờ", "Chưa hoàn tất"].includes(value) ? "warning" : "default";
   return <Tag className="business-state" data-tone={color}>{value}</Tag>;
 }
-export const lifecycleLabel = (value?: string) => value === "PENDING_ACTIVATION" ? "Pending activation" : value ? label(value) : "Unavailable";
+export const lifecycleLabel = (value?: string) => value ? label(value) : "Không khả dụng";
 export const recordOptions = (values: string[]) => values.map(value => ({ value, label: lifecycleLabel(value) }));
 
 export function RecordDetails({ fields }: { fields: [string, ReactNode][] }) {
@@ -23,23 +23,23 @@ export function RecordDetails({ fields }: { fields: [string, ReactNode][] }) {
 }
 
 const accessReasons: Record<string, string> = {
-  CUSTOMER_DISABLED: "Customer disabled",
-  KEY_REVOKED: "API key revoked",
-  KEY_EXPIRED: "API key expired",
-  KEY_DISABLED: "API key disabled",
-  KEY_UNAVAILABLE: "Package key unavailable",
-  SUBSCRIPTION_INACTIVE: "Subscription inactive",
-  SUBSCRIPTION_NOT_STARTED: "Subscription has not started",
-  ALLOCATION_UNAVAILABLE: "Dedicated allocation unavailable",
-  ASSIGNMENT_ENDED: "Assignment ended",
-  SOURCE_INACTIVE: "Source inactive",
-  GATEWAY_OFF: "Gateway execution off",
-  NO_APPROVED_ENDPOINT: "No Gateway endpoint is approved",
-  EXECUTION_SCOPE: "Gateway mode does not authorize this scope",
-  ADMISSION_REQUIREMENTS: "Current Gateway admission requirements are unmet",
-  NO_ELIGIBLE_SUBSCRIPTION: "No eligible subscription for this key",
-  ACCOUNT_CHECK_REQUIRED: "Depends on the key, subscription and request",
-  REQUEST_CHECK_REQUIRED: "Subject to Gateway admission for each request",
+  CUSTOMER_DISABLED: "Tài khoản khách hàng đã tắt",
+  KEY_REVOKED: "Khóa API đã bị thu hồi",
+  KEY_EXPIRED: "Khóa API đã hết hạn",
+  KEY_DISABLED: "Khóa API đã bị tắt",
+  KEY_UNAVAILABLE: "Khóa theo gói không khả dụng",
+  SUBSCRIPTION_INACTIVE: "Gói đăng ký không hoạt động",
+  SUBSCRIPTION_NOT_STARTED: "Gói đăng ký chưa bắt đầu",
+  ALLOCATION_UNAVAILABLE: "Phân bổ riêng không khả dụng",
+  ASSIGNMENT_ENDED: "Lượt gán đã kết thúc",
+  SOURCE_INACTIVE: "Nguồn không hoạt động",
+  GATEWAY_OFF: "Chức năng thực thi Gateway đang tắt",
+  NO_APPROVED_ENDPOINT: "Chưa có điểm cuối Gateway được phê duyệt",
+  EXECUTION_SCOPE: "Chế độ Gateway không cho phép phạm vi này",
+  ADMISSION_REQUIREMENTS: "Chưa đáp ứng điều kiện tiếp nhận của Gateway",
+  NO_ELIGIBLE_SUBSCRIPTION: "Không có gói đăng ký đủ điều kiện cho khóa này",
+  ACCOUNT_CHECK_REQUIRED: "Phụ thuộc vào khóa, gói đăng ký và yêu cầu",
+  REQUEST_CHECK_REQUIRED: "Gateway xét điều kiện tiếp nhận cho từng yêu cầu",
 };
 
 export function EffectiveAccess({ customerId, keyId, subscriptionId, fallback }: {
@@ -50,15 +50,15 @@ export function EffectiveAccess({ customerId, keyId, subscriptionId, fallback }:
   if (subscriptionId) scope.set("subscriptionId", subscriptionId);
   const query = useCommerceRead<{ status: "BLOCKED" | "CONDITIONAL"; reason: string }>(
     `${customerPath(customerId)}/effective-access?${scope}`, true, 30_000);
-  if (query.isError) return <>{fallback ?? "Unavailable"}</>;
-  if (!query.data) return <span role="status">Checking access…</span>;
+  if (query.isError) return <>{fallback ?? "Không khả dụng"}</>;
+  if (!query.data) return <span role="status">Đang kiểm tra quyền truy cập…</span>;
   const { status, reason } = query.data;
-  if (status !== "BLOCKED" && status !== "CONDITIONAL") return <>Unavailable</>;
-  return <>{status === "BLOCKED" ? "Blocked" : "Conditional"} · {accessReasons[reason] ?? "See Gateway policy"}</>;
+  if (status !== "BLOCKED" && status !== "CONDITIONAL") return <>Không khả dụng</>;
+  return <>{status === "BLOCKED" ? "Bị chặn" : "Có điều kiện"} · {accessReasons[reason] ?? "Xem chính sách Gateway"}</>;
 }
 
 export function CustomerLink({ id, name }: { id: string; name?: string }) {
-  return <Link to={`/customers/${id}`}>{name ?? "View customer"}</Link>;
+  return <Link to={`/customers/${id}`}>{name ?? "Xem khách hàng"}</Link>;
 }
 
 export function CustomerPicker({ value, change }: { value?: string; change: (value?: string) => void }) {
@@ -69,23 +69,23 @@ export function CustomerPicker({ value, change }: { value?: string; change: (val
   const options = query.data?.data.map(row => ({ value: row.id, label: row.name })) ?? [];
   if (selected && value === selected.value && !options.some(row => row.value === value)) options.unshift(selected);
   return <>
-    <Select aria-label="Filter by customer" className="commerce-selector" placeholder="All customers"
+    <Select aria-label="Lọc theo khách hàng" className="commerce-selector" placeholder="Tất cả khách hàng"
       allowClear showSearch filterOption={false} value={value} onSearch={setSearch}
       loading={query.isFetching || term !== search.trim()} options={options}
       onChange={(id, option) => {
         setSelected(option && !Array.isArray(option) ? option : undefined);
         change(id);
       }}
-      notFoundContent={query.isFetching ? "Searching customers…" : query.isError ? "Customer search unavailable" : "No matching customers"} />
+      notFoundContent={query.isFetching ? "Đang tìm khách hàng…" : query.isError ? "Không tìm kiếm được khách hàng" : "Không tìm thấy khách hàng phù hợp"} />
     {query.isError && <ErrorState error={query.error} retry={() => void query.refetch()} />}
   </>;
 }
 
 export function RecordScope({ synthetic, internal, complimentary }: { synthetic: boolean; internal?: boolean; complimentary?: boolean }) {
   return <>
-    {synthetic && <Tag color="warning">Synthetic fixture</Tag>}
-    {internal && <Tag color="blue">Internal acceptance</Tag>}
-    {complimentary && <Tag color="blue">Complimentary grant</Tag>}
+    {synthetic && <Tag color="warning">Dữ liệu kiểm thử</Tag>}
+    {internal && <Tag color="blue">Nghiệm thu nội bộ</Tag>}
+    {complimentary && <Tag color="blue">Cấp miễn phí</Tag>}
   </>;
 }
 
@@ -125,7 +125,7 @@ export function ActionDrawer<T extends object>({ title, initial, close, submit, 
       {children}
       <Space wrap>
         <Button type="primary" htmlType="submit" danger={danger} loading={pending} disabled={!ready}>{action}</Button>
-        <Button disabled={pending} onClick={close}>Cancel</Button>
+        <Button disabled={pending} onClick={close}>Hủy</Button>
       </Space>
     </Form>
   </Drawer>;

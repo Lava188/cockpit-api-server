@@ -1,6 +1,6 @@
 import { Alert, Button, Space, Tag } from "antd";
 import { errorText } from "../api/client";
-import { text } from "../text";
+import { codeLabel, text } from "../text";
 import type { ReactNode } from "react";
 export function PageTitle({
   title,
@@ -41,7 +41,7 @@ export function ErrorState({
 export function StatusTag({ status }: { status: string }) {
   return (
     <Tag color={["ACTIVE", "PUBLISHED"].includes(status) ? "success" : "default"}>
-      {status[0] + status.slice(1).toLowerCase()}
+      {codeLabel(status)}
     </Tag>
   );
 }
@@ -63,14 +63,14 @@ export function Pager({
   return (
     <div className="pager">
       <span>
-        Page {page} · {total === undefined ? `${count} ${count === 1 ? "record" : "records"} loaded · Total unavailable` : `${total} matching ${total === 1 ? "record" : "records"}`}
+        Trang {page} · {total === undefined ? `Đã tải ${count} bản ghi · Chưa có tổng số` : `${total} bản ghi phù hợp`}
       </span>
       <Space>
         <Button disabled={page === 1 || loading} onClick={previous}>
-          Previous
+          Trang trước
         </Button>
         <Button disabled={(total === undefined ? count < 20 : page * 20 >= total) || page >= 5001 || loading} onClick={next}>
-          Next
+          Trang sau
         </Button>
       </Space>
     </div>

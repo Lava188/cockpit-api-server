@@ -45,7 +45,7 @@ describe("central transport", () => {
     const request = client.request("/admin/auth/login", { anonymous: true, method: "POST" });
     client.clear();
     deliver(response());
-    await expect(request).rejects.toThrow("administrator session changed");
+    await expect(request).rejects.toThrow("Phiên quản trị đã thay đổi");
     expect(client.hasSession()).toBe(false);
   });
   it("clears a revoked session on 401 and notifies listeners", async () => {
@@ -77,7 +77,7 @@ describe("central transport", () => {
     client.clear();
     client.setSession({ ...session, token: "adm_next_session" });
     deliver(response(status));
-    await expect(request).rejects.toThrow("administrator session changed");
+    await expect(request).rejects.toThrow("Phiên quản trị đã thay đổi");
     expect(client.hasSession()).toBe(true);
     client.clear();
   });
@@ -98,18 +98,18 @@ describe("central transport", () => {
     );
     await expect(client.request("/admin/auth/me")).rejects.toMatchObject({
       statusCode: 0,
-      message: expect.stringContaining("Cannot reach"),
+      message: expect.stringContaining("Không kết nối được"),
     });
   });
   it.each([
-    ["source_credential_rejected", /rejected the API key/],
-    ["source_model_access_denied", /denied model listing/],
-    ["source_models_rate_limited", /Wait before retrying/],
-    ["source_models_timeout", /timed out/],
-    ["source_models_too_large", /2 MiB decoded size limit/],
-    ["source_models_malformed_json", /malformed JSON/],
-    ["source_models_unsupported_schema", /unsupported model-list response/],
-    ["source_models_empty", /empty model list/],
+    ["source_credential_rejected", /từ chối khóa API/],
+    ["source_model_access_denied", /từ chối liệt kê mô hình/],
+    ["source_models_rate_limited", /đợi trước khi thử lại/],
+    ["source_models_timeout", /quá thời gian chờ/],
+    ["source_models_too_large", /giới hạn 2 MiB sau giải mã/],
+    ["source_models_malformed_json", /JSON sai định dạng/],
+    ["source_models_unsupported_schema", /Phản hồi danh sách mô hình không được hỗ trợ/],
+    ["source_models_empty", /danh sách mô hình trống/],
   ])("shows a sanitized message for %s", async (code, message) => {
     const client = new ApiClient("", vi.fn().mockResolvedValue(
       Response.json({ error: { code, message: "synthetic private upstream detail" } }, { status: 422 }),
@@ -133,6 +133,6 @@ describe("central transport", () => {
   it("rejects arbitrary endpoints", async () => {
     await expect(
       new ApiClient().request("https://example.com"),
-    ).rejects.toThrow("Unsupported API path");
+    ).rejects.toThrow("Đường dẫn API không được hỗ trợ.");
   });
 });

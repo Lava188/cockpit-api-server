@@ -6,6 +6,8 @@ import { desktop } from "./platform/desktop";
 import "@fontsource/inter/400.css";
 import "@fontsource/inter/500.css";
 import "@fontsource/inter/600.css";
+import "@fontsource/inter/latin-700.css";
+import "@fontsource/inter/vietnamese-700.css";
 import "@fontsource/jetbrains-mono/400.css";
 import "./styles.css";
 const Router = desktop ? HashRouter : BrowserRouter;

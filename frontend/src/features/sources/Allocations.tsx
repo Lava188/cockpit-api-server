@@ -40,12 +40,12 @@ interface SourceAllocation {
 }
 
 const accessReasons: Record<AccessBlocker, string> = {
-  SUBSCRIPTION_INACTIVE: "Blocked · Subscription inactive",
-  SUBSCRIPTION_NOT_STARTED: "Blocked · Subscription has not started",
-  CUSTOMER_DISABLED: "Blocked · Customer disabled",
-  ASSIGNMENT_ENDED: "Blocked · Assignment ended",
-  SOURCE_INACTIVE: "Blocked \u00b7 Source inactive",
-  PACKAGE_KEY_INACTIVE: "Blocked for this API key",
+  SUBSCRIPTION_INACTIVE: "Bị chặn · gói đăng ký không hoạt động",
+  SUBSCRIPTION_NOT_STARTED: "Bị chặn · gói đăng ký chưa bắt đầu",
+  CUSTOMER_DISABLED: "Bị chặn · tài khoản khách hàng đã tắt",
+  ASSIGNMENT_ENDED: "Bị chặn · lượt gán đã kết thúc",
+  SOURCE_INACTIVE: "Bị chặn · nguồn không hoạt động",
+  PACKAGE_KEY_INACTIVE: "Khóa API này bị chặn",
 };
 
 export function Allocations({ source, active }: { source: SourceRow; active: boolean }) {
@@ -55,25 +55,25 @@ export function Allocations({ source, active }: { source: SourceRow; active: boo
   const { allowanceId, claim } = source.inventory;
   const sharedClaim = claim && claim.sourceId !== source.id ? claim : null;
   const sharedClaimFields: [string, ReactNode][] = sharedClaim ? [
-    ["Claimed Source", <Link to={`/sources/${sharedClaim.sourceId}?tab=allocation`}>View Source sharing this allowance</Link>],
-    identifierField("Claim Subscription ID", sharedClaim.entitlementId),
-    ["Claim subscription expiry", when(sharedClaim.expiresAt)],
-    ["Claim subscription revoked", when(sharedClaim.revokedAt)],
+    ["Nguồn được giữ hạn mức", <Link to={`/sources/${sharedClaim.sourceId}?tab=allocation`}>Xem nguồn dùng chung hạn mức này</Link>],
+    identifierField("ID gói đăng ký giữ hạn mức", sharedClaim.entitlementId),
+    ["Hạn của gói đăng ký giữ hạn mức", when(sharedClaim.expiresAt)],
+    ["Thời điểm thu hồi gói giữ hạn mức", when(sharedClaim.revokedAt)],
   ] : [];
   return <>
     <section className="surface source-panel commerce-section">
-      <h2>Source assignment</h2>
+      <h2>Gán nguồn</h2>
       <RecordDetails fields={[
-        ["Assignment state", <State value={label(source.allocation_state)} />],
-        ["Assigned customer", source.customer_id
-          ? <CustomerLink id={source.customer_id} name={source.customer_name ?? undefined} /> : source.customer_name ?? "None"],
+        ["Trạng thái lượt gán", <State value={label(source.allocation_state)} />],
+        ["Khách hàng được gán", source.customer_id
+          ? <CustomerLink id={source.customer_id} name={source.customer_name ?? undefined} /> : source.customer_name ?? "Không có"],
       ]} />
     </section>
     <section className="surface source-panel commerce-section">
-      <h2>Dedicated allocations</h2>
+      <h2>Phân bổ riêng</h2>
       <QueryContent query={query}>{result => <>
-        {result.total === 0 && <p>No dedicated allocation has been recorded for this Source.</p>}
-        {result.total !== 0 && result.data.length === 0 && <p>No allocations on this page.</p>}
+        {result.total === 0 && <p>Chưa ghi nhận phân bổ riêng cho nguồn này.</p>}
+        {result.total !== 0 && result.data.length === 0 && <p>Trang này chưa có phân bổ.</p>}
         {result.data.map(row => <AllocationRecord key={row.allocationId} row={row} gatewayExecutionOff={result.gatewayExecutionOff} />)}
         {(page > 1 || (result.total ?? result.data.length) > result.data.length) &&
           <Pager page={page} count={result.data.length} total={result.total} loading={query.isFetching}
@@ -81,10 +81,10 @@ export function Allocations({ source, active }: { source: SourceRow; active: boo
       </>}</QueryContent>
     </section>
     <section className="surface source-panel commerce-section">
-      <h2>Canonical allowance</h2>
+      <h2>Hạn mức chuẩn</h2>
       <RecordDetails fields={[
-        identifierField("Canonical Allowance ID", allowanceId, "Identity unresolved"),
-        ["Allowance claim", claim ? label(claim.state) : "No commercial allowance claim recorded"],
+        identifierField("ID hạn mức chuẩn", allowanceId, "Chưa xác định định danh"),
+        ["Lượt giữ hạn mức", claim ? label(claim.state) : "Chưa ghi nhận lượt giữ hạn mức thương mại"],
         ...sharedClaimFields,
       ]} />
     </section>
@@ -93,29 +93,29 @@ export function Allocations({ source, active }: { source: SourceRow; active: boo
 
 function AllocationRecord({ row, gatewayExecutionOff }: { row: SourceAllocation; gatewayExecutionOff: boolean }) {
   const access = row.accessBlocker ? accessReasons[row.accessBlocker]
-    : gatewayExecutionOff ? "Blocked · Gateway execution off"
+    : gatewayExecutionOff ? "Bị chặn · chức năng thực thi Gateway đang tắt"
     : undefined;
   return <RecordDetails fields={[
-    identifierField("Allocation ID", row.allocationId),
-    ["Allocation origin", row.internalGrant ? "Internal Grant" : row.grantOrigin === "COMPLIMENTARY" ? "Complimentary grant" : row.syntheticOnly ? "Synthetic purchase" : "Purchase"],
-    ["Allocation state", <State value={label(row.allocationState)} />],
-    ["Fulfilled at", when(row.fulfilledAt)],
-    ["Allocation assignment", row.assignmentEndedAt ? `Ended ${when(row.assignmentEndedAt)}` : "Current assignment"],
-    ["Customer", <CustomerLink id={row.customerId} name={row.customerName} />],
-    ["Subscription", <Link to={subscriptionLink(row.customerId, row.subscriptionId)}>View subscription</Link>],
-    identifierField("Subscription ID", row.subscriptionId),
-    ["Subscription status", <State value={lifecycleLabel(row.subscriptionLifecycle)} />],
-    ["Starts at", row.startsAt ? when(row.startsAt) : "Not recorded"],
-    ["Expires at", row.expiresAt ? when(row.expiresAt) : "Not recorded"],
-    ["Product", <Link to={`/catalog/products/${row.productId}`}>{row.productName}</Link>],
-    ["Service Tier", row.serviceTierName ?? "Not recorded"],
-    ["Plan Version", <Link to={`/catalog/plans/${row.planId}?versionId=${row.planVersionId}`}>{row.planName} · v{row.version}</Link>],
-    identifierField("Plan Version ID", row.planVersionId),
-    ["Order", <Link to={`/orders/${row.orderId}`}>View order</Link>],
-    identifierField("Order ID", row.orderId),
-    ["Package API key", row.keyId ? <Link to={keyLink(row.customerId, row.keyId)}>View package key</Link> : "Not recorded"],
-    identifierField("API Key ID", row.keyId),
-    ["API key status", row.keyLifecycle ? <State value={lifecycleLabel(row.keyLifecycle)} /> : "Unavailable"],
-    ["Effective access", <EffectiveAccess customerId={row.customerId} subscriptionId={row.subscriptionId} fallback={access} />],
+    identifierField("ID phân bổ", row.allocationId),
+    ["Nguồn gốc phân bổ", row.internalGrant ? "Cấp nội bộ" : row.grantOrigin === "COMPLIMENTARY" ? "Cấp miễn phí" : row.syntheticOnly ? "Giao dịch mua thử" : "Giao dịch mua"],
+    ["Trạng thái phân bổ", <State value={label(row.allocationState)} />],
+    ["Giao gói lúc", when(row.fulfilledAt)],
+    ["Lượt gán của phân bổ", row.assignmentEndedAt ? `Đã kết thúc ${when(row.assignmentEndedAt)}` : "Lượt gán hiện tại"],
+    ["Khách hàng", <CustomerLink id={row.customerId} name={row.customerName} />],
+    ["Gói đăng ký", <Link to={subscriptionLink(row.customerId, row.subscriptionId)}>Xem gói đăng ký</Link>],
+    identifierField("ID gói đăng ký", row.subscriptionId),
+    ["Trạng thái gói đăng ký", <State value={lifecycleLabel(row.subscriptionLifecycle)} />],
+    ["Bắt đầu lúc", row.startsAt ? when(row.startsAt) : "Chưa ghi nhận"],
+    ["Hết hạn lúc", row.expiresAt ? when(row.expiresAt) : "Chưa ghi nhận"],
+    ["Sản phẩm", <Link to={`/catalog/products/${row.productId}`}>{row.productName}</Link>],
+    ["Cấp dịch vụ", row.serviceTierName ?? "Chưa ghi nhận"],
+    ["Phiên bản gói", <Link to={`/catalog/plans/${row.planId}?versionId=${row.planVersionId}`}>{row.planName} · v{row.version}</Link>],
+    identifierField("ID phiên bản gói", row.planVersionId),
+    ["Đơn hàng", <Link to={`/orders/${row.orderId}`}>Xem đơn hàng</Link>],
+    identifierField("ID đơn hàng", row.orderId),
+    ["Khóa API theo gói", row.keyId ? <Link to={keyLink(row.customerId, row.keyId)}>Xem khóa theo gói</Link> : "Chưa ghi nhận"],
+    identifierField("ID khóa API", row.keyId),
+    ["Trạng thái khóa API", row.keyLifecycle ? <State value={lifecycleLabel(row.keyLifecycle)} /> : "Không khả dụng"],
+    ["Quyền truy cập hiện tại", <EffectiveAccess customerId={row.customerId} subscriptionId={row.subscriptionId} fallback={access} />],
   ]} />;
 }

@@ -1,5 +1,6 @@
 export const units = { days: 86400, hours: 3600, minutes: 60, seconds: 1 };
 export type DurationUnit = keyof typeof units;
+export const durationUnits: Record<DurationUnit, string> = { days: "ngày", hours: "giờ", minutes: "phút", seconds: "giây" };
 export const maxDuration = 315360000;
 
 export function durationSeconds(value: string, unit: DurationUnit) {
@@ -11,10 +12,11 @@ export function durationSeconds(value: string, unit: DurationUnit) {
 export function durationLabel(seconds: number | null) {
   if (seconds === null) return "—";
   let remaining = seconds;
-  const parts = Object.entries(units).flatMap(([unit, divisor]) => {
+  const parts = (Object.keys(units) as DurationUnit[]).flatMap(unit => {
+    const divisor = units[unit];
     const count = Math.floor(remaining / divisor);
     remaining %= divisor;
-    return count ? [`${count} ${count === 1 ? unit.slice(0, -1) : unit}`] : [];
+    return count ? [`${count} ${durationUnits[unit]}`] : [];
   });
   return parts.join(" ");
 }

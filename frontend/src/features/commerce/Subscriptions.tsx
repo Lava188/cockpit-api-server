@@ -16,13 +16,13 @@ import { ActionDrawer, CustomerLink, CustomerPicker, EffectiveAccess, lifecycleL
 
 const conditions = recordOptions(["ACTIVE", "PENDING_ACTIVATION", "EXPIRED", "REVOKED", "EXHAUSTED"]);
 const planHref = (row: Subscription) => `/catalog/plans/${row.plan_id}?versionId=${row.plan_version_id}`;
-const price = (row: Subscription) => row.allocation?.internalGrant ? "Internal grant" : row.allocation?.grantOrigin === "COMPLIMENTARY" ? "Complimentary grant" : `${row.price_amount} ${row.currency}`;
+const price = (row: Subscription) => row.allocation?.internalGrant ? "Cấp nội bộ" : row.allocation?.grantOrigin === "COMPLIMENTARY" ? "Cấp miễn phí" : `${row.price_amount} ${row.currency}`;
 
 export function Subscriptions() {
   const [params] = useSearchParams();
   const expiring = params.get("view") === "expiring";
   return <>
-    <PageTitle title="Subscriptions" description="Review each customer's package, purchased terms and dedicated Source." />
+    <PageTitle title="Gói đăng ký" description="Xem gói, điều khoản đã mua và nguồn riêng của từng khách hàng." />
     <SubscriptionsPanel key={String(expiring)} expiring={expiring} />
   </>;
 }
@@ -40,36 +40,36 @@ export function SubscriptionsPanel({ customerId, expiring }: { customerId?: stri
   const query = useCommercePage<Subscription>(customerId ? `${customerPath(customerId)}/entitlements` : "/admin/entitlements",
     page, { customerId: customer, productId, tierId, lifecycle, validAt, expiringSoon: expiring ? "true" : undefined });
   return <CatalogTable query={query} page={page} setPage={setPage} width={customerId ? 755 : 880}
-    empty="No subscriptions match this view." toolbar={<>
-      {expiring && <Link to="/subscriptions">Clear expiring soon filter</Link>}
+    empty="Không có gói đăng ký phù hợp." toolbar={<>
+      {expiring && <Link to="/subscriptions">Bỏ lọc gói sắp hết hạn</Link>}
       {!customerId && <CustomerPicker value={customer} change={value => { setCustomer(value); setPage(1); }} />}
-      <Select aria-label="Filter by product" className="commerce-selector" placeholder="All products" allowClear showSearch
+      <Select aria-label="Lọc theo sản phẩm" className="commerce-selector" placeholder="Tất cả sản phẩm" allowClear showSearch
         optionFilterProp="label" value={productId} loading={products.isFetching}
         options={products.data?.map(row => ({ value: row.id, label: row.name }))}
         onChange={value => { setProduct(value); setTier(undefined); setPage(1); }} />
-      {productId && <Select aria-label="Filter by service tier" className="commerce-selector" placeholder="All service tiers" allowClear
+      {productId && <Select aria-label="Lọc theo cấp dịch vụ" className="commerce-selector" placeholder="Tất cả cấp dịch vụ" allowClear
         value={tierId} loading={tiers.isFetching} options={tiers.data?.map(row => ({ value: row.id, label: row.name }))}
         onChange={value => { setTier(value); setPage(1); }} />}
-      <Select aria-label="Filter by subscription status" className="catalog-status" placeholder="All statuses" allowClear
+      <Select aria-label="Lọc theo trạng thái gói" className="catalog-status" placeholder="Tất cả trạng thái" allowClear
         value={lifecycle} options={conditions} onChange={value => { setLifecycle(value); setPage(1); }} />
-      <label className="commerce-date">Valid at 00:00
+      <label className="commerce-date">Có hiệu lực lúc 00:00
         <Input type="date" min="0001-01-01" max="9999-12-31" value={validOn}
           onChange={event => { setValidOn(event.target.value); setPage(1); }} />
       </label>
       {(products.isError || tiers.isError) && <ErrorState error={products.error ?? tiers.error}
         retry={() => { if (products.isError) void products.refetch(); if (tiers.isError) void tiers.refetch(); }} />}
     </>} columns={[
-      ...(!customerId ? [{ title: "Customer", render: (_: unknown, row: Subscription) => <CustomerLink id={row.client_id} name={row.customer_name} /> }] : []),
-      { title: "Package", render: (_, row) => <>
+      ...(!customerId ? [{ title: "Khách hàng", render: (_: unknown, row: Subscription) => <CustomerLink id={row.client_id} name={row.customer_name} /> }] : []),
+      { title: "Gói dịch vụ", render: (_, row) => <>
         <Link to={subscriptionLink(row.client_id, row.id)}>{row.plan_name}</Link>
         <div className="metadata">{row.product_name}{row.tier_name && ` · ${row.tier_name}`} · v{row.version}</div>
       </> },
-      { title: "Terms", render: (_, row) => <>{price(row)}<div className="metadata">{durationLabel(row.duration_seconds)}</div></> },
-      { title: "Status", render: (_, row) => <State value={lifecycleLabel(row.lifecycle_condition)} /> },
-      { title: "Valid until", render: (_, row) => when(row.expires_at) },
-      { title: "Dedicated Source", render: (_, row) => row.allocation
+      { title: "Điều khoản", render: (_, row) => <>{price(row)}<div className="metadata">{durationLabel(row.duration_seconds)}</div></> },
+      { title: "Trạng thái", render: (_, row) => <State value={lifecycleLabel(row.lifecycle_condition)} /> },
+      { title: "Có hiệu lực đến", render: (_, row) => when(row.expires_at) },
+      { title: "Nguồn riêng", render: (_, row) => row.allocation
         ? <Link to={`/sources/${row.allocation.sourceId}?tab=allocation`}>{row.allocation.sourceName}</Link>
-        : "No allocation" },
+        : "Chưa phân bổ" },
     ]} />;
 }
 
@@ -85,50 +85,50 @@ function SubscriptionRecord({ row }: { row: Subscription & { model_rights: { pro
   const refresh = useCommerceRefresh();
   const { message } = App.useApp();
   return <>
-    <PageTitle title={row.plan_name} description={row.commercial_kind === "LEGACY_CREDIT" ? "Historical Credit entitlement" : "Subscription details"}
-      action={<Link to={`/customers/${row.client_id}?tab=subscriptions`}>Customer subscriptions</Link>} />
+    <PageTitle title={row.plan_name} description={row.commercial_kind === "LEGACY_CREDIT" ? "Quyền sử dụng Credit cũ" : "Chi tiết gói đăng ký"}
+      action={<Link to={`/customers/${row.client_id}?tab=subscriptions`}>Gói đăng ký của khách hàng</Link>} />
     <section className="surface source-panel">
       {row.allocation && <RecordScope synthetic={row.allocation.syntheticOnly} internal={row.allocation.internalGrant}
         complimentary={row.allocation.grantOrigin === "COMPLIMENTARY"} />}
-      {!row.customer_active && <Alert type="warning" showIcon title="Customer disabled. Their keys cannot authenticate." />}
+      {!row.customer_active && <Alert type="warning" showIcon title="Tài khoản khách hàng đã bị tắt. Các khóa của họ không thể xác thực." />}
       <RecordDetails fields={[
-        identifierField("Entitlement ID", row.id),
-        ["Customer", <CustomerLink id={row.client_id} name={row.customer_name} />],
-        identifierField("Customer ID", row.client_id),
-        ["Status", <State value={lifecycleLabel(row.lifecycle_condition)} />],
-        ["Package key access", <EffectiveAccess customerId={row.client_id} subscriptionId={row.id} />],
-        ["Product", <Link to={`/catalog/products/${row.product_id}`}>{row.product_name}</Link>],
-        ["Purchased service tier", row.tier_name ?? "—"],
-        ["Plan version", <Link to={planHref(row)}>{row.plan_name} · v{row.version}</Link>],
-        identifierField("Plan Version ID", row.plan_version_id),
+        identifierField("ID quyền sử dụng", row.id),
+        ["Khách hàng", <CustomerLink id={row.client_id} name={row.customer_name} />],
+        identifierField("ID khách hàng", row.client_id),
+        ["Trạng thái", <State value={lifecycleLabel(row.lifecycle_condition)} />],
+        ["Quyền truy cập của khóa theo gói", <EffectiveAccess customerId={row.client_id} subscriptionId={row.id} />],
+        ["Sản phẩm", <Link to={`/catalog/products/${row.product_id}`}>{row.product_name}</Link>],
+        ["Cấp dịch vụ đã mua", row.tier_name ?? "—"],
+        ["Phiên bản gói", <Link to={planHref(row)}>{row.plan_name} · v{row.version}</Link>],
+        identifierField("ID phiên bản gói", row.plan_version_id),
         row.allocation?.grantOrigin === "COMPLIMENTARY"
-          ? ["Catalog amount", `${row.price_amount} ${row.currency}`]
-          : ["Purchased amount", price(row)],
-        ["Purchased duration", durationLabel(row.duration_seconds)],
-        ["Starts", when(row.starts_at)],
-        ["Activated", when(row.activated_at)],
-        ["Valid until", when(row.expires_at)],
-        ["Revoked", when(row.revoked_at)],
-        ["Model access", row.model_access_policy === "INHERIT_SOURCE" ? "Inherited from the assigned Source" : <>
-          Historical explicit rights
+          ? ["Giá niêm yết", `${row.price_amount} ${row.currency}`]
+          : ["Giá đã mua", price(row)],
+        ["Thời hạn đã mua", durationLabel(row.duration_seconds)],
+        ["Bắt đầu", when(row.starts_at)],
+        ["Đã kích hoạt", when(row.activated_at)],
+        ["Có hiệu lực đến", when(row.expires_at)],
+        ["Đã thu hồi", when(row.revoked_at)],
+        ["Quyền truy cập mô hình", row.model_access_policy === "INHERIT_SOURCE" ? "Kế thừa từ nguồn được gán" : <>
+          Quyền mô hình được chỉ định trước đây
           {row.model_rights.length ? <ul>{row.model_rights.map(right => <li key={right.productModelId}><code>{right.publicModelId}</code></li>)}</ul>
-            : <div>No explicit model rights recorded.</div>}
+            : <div>Chưa ghi nhận quyền mô hình được chỉ định.</div>}
         </>],
       ]} />
-      {row.lifecycle_condition !== "REVOKED" && <Button danger onClick={() => setRevoking(true)}>Revoke subscription</Button>}
+      {row.lifecycle_condition !== "REVOKED" && <Button danger onClick={() => setRevoking(true)}>Thu hồi gói đăng ký</Button>}
     </section>
     <section className="surface source-panel commerce-section">
-      <h2>Dedicated Source and delivery</h2>
-      {row.allocation ? <SubscriptionSource allocation={row.allocation} /> : <p>No dedicated allocation is recorded for this entitlement.</p>}
+      <h2>Nguồn riêng và bàn giao</h2>
+      {row.allocation ? <SubscriptionSource allocation={row.allocation} /> : <p>Chưa ghi nhận phân bổ riêng cho quyền sử dụng này.</p>}
     </section>
-    {revoking && <ActionDrawer<{ reason: string }> title="Revoke subscription" action="Revoke subscription" danger close={() => setRevoking(false)}
+    {revoking && <ActionDrawer<{ reason: string }> title="Thu hồi gói đăng ký" action="Thu hồi gói đăng ký" danger close={() => setRevoking(false)}
       submit={async ({ reason }) => {
         await api.request(`${subscriptionPath(row.client_id, row.id)}/revoke`, { method: "POST", body: { reason: reason.trim() } });
         await refresh();
-        message.success("Subscription revoked.");
+        message.success("Đã thu hồi gói đăng ký.");
       }}>
-      <p>Revocation permanently ends access to this package. Its Source allowance remains allocated and other packages keep their own status.</p>
-      <Form.Item label="Reason" name="reason" rules={[{ required: true, whitespace: true }, { max: 300 }]}>
+      <p>Thu hồi sẽ chấm dứt vĩnh viễn quyền truy cập gói này. Hạn mức nguồn vẫn được phân bổ và các gói khác giữ nguyên trạng thái.</p>
+      <Form.Item label="Lý do" name="reason" rules={[{ required: true, whitespace: true }, { max: 300 }]}>
         <Input.TextArea maxLength={300} rows={3} />
       </Form.Item>
     </ActionDrawer>}
@@ -137,25 +137,25 @@ function SubscriptionRecord({ row }: { row: Subscription & { model_rights: { pro
 
 function SubscriptionSource({ allocation }: { allocation: SubscriptionAllocation }) {
   return <RecordDetails fields={[
-    identifierField("Allocation ID", allocation.allocationId),
-    ["Source", <Link to={`/sources/${allocation.sourceId}?tab=allocation`}>{allocation.sourceName}</Link>],
-    identifierField("Source ID", allocation.sourceId),
-    ["Source status", <State value={label(allocation.sourceStatus)} />],
-    ["Source validity", when(allocation.sourceExpiresAt)],
-    ["Allowance claim", <State value={label(allocation.claimState)} />],
-    identifierField("Canonical Allowance ID", allocation.allowanceId),
-    ["Assignment", allocation.assignmentEndedAt ? `Ended ${when(allocation.assignmentEndedAt)}` : "Current assignment"],
-    ["Order", <Link to={`/orders/${allocation.orderId}`}>View order</Link>],
-    identifierField("Order ID", allocation.orderId),
-    ["Payment", allocation.paymentId ? <Link to={`/orders/payments/${allocation.paymentId}`}>View payment</Link> : "No payment recorded"],
-    identifierField("Payment ID", allocation.paymentId),
-    ["Restricted package key", <Link to={keyLink(allocation.customerId, allocation.keyId)}>View key · generation {allocation.generation}</Link>],
-    ["Package key status", <State value={lifecycleLabel(allocation.keyLifecycle)} />],
-    identifierField("Package Key ID", allocation.keyId),
-    ["Key delivery", label(allocation.delivery)],
-    ["Source checks", <Space orientation="vertical">
-      <Link to={`/sources/${allocation.sourceId}?tab=models`}>Source discovery and Responses validation</Link>
-      <Link to={`/sources/${allocation.sourceId}?tab=eligibility`}>Source eligibility and evidence</Link>
+    identifierField("ID phân bổ", allocation.allocationId),
+    ["Nguồn", <Link to={`/sources/${allocation.sourceId}?tab=allocation`}>{allocation.sourceName}</Link>],
+    identifierField("ID nguồn", allocation.sourceId),
+    ["Trạng thái nguồn", <State value={label(allocation.sourceStatus)} />],
+    ["Hiệu lực nguồn", when(allocation.sourceExpiresAt)],
+    ["Lượt giữ hạn mức", <State value={label(allocation.claimState)} />],
+    identifierField("ID hạn mức chuẩn", allocation.allowanceId),
+    ["Lượt gán", allocation.assignmentEndedAt ? `Đã kết thúc ${when(allocation.assignmentEndedAt)}` : "Lượt gán hiện tại"],
+    ["Đơn hàng", <Link to={`/orders/${allocation.orderId}`}>Xem đơn hàng</Link>],
+    identifierField("ID đơn hàng", allocation.orderId),
+    ["Thanh toán", allocation.paymentId ? <Link to={`/orders/payments/${allocation.paymentId}`}>Xem thanh toán</Link> : "Chưa ghi nhận thanh toán"],
+    identifierField("ID thanh toán", allocation.paymentId),
+    ["Khóa giới hạn theo gói", <Link to={keyLink(allocation.customerId, allocation.keyId)}>Xem khóa · lần cấp {allocation.generation}</Link>],
+    ["Trạng thái khóa theo gói", <State value={lifecycleLabel(allocation.keyLifecycle)} />],
+    identifierField("ID khóa theo gói", allocation.keyId),
+    ["Bàn giao khóa", label(allocation.delivery)],
+    ["Kiểm tra nguồn", <Space orientation="vertical">
+      <Link to={`/sources/${allocation.sourceId}?tab=models`}>Dò mô hình và xác thực Responses</Link>
+      <Link to={`/sources/${allocation.sourceId}?tab=eligibility`}>Điều kiện và bằng chứng của nguồn</Link>
     </Space>],
   ]} />;
 }

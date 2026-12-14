@@ -16,7 +16,7 @@ import { DataPanel, DateRange, defaultDates, DetailSection, duration, formatNumb
 const statuses = ["started", "completed", "failed", "timeout", "incomplete", "cancelled"];
 const scopes = ["COMMERCIAL", "INTERNAL", "SYNTHETIC"];
 
-const unavailable = "Not recorded";
+const unavailable = "Chưa ghi nhận";
 const field = (label: string, children: React.ReactNode) => ({ key: label, label, children: children ?? unavailable });
 
 const relationship = (label: string, idLabel: string, id: string, to: string, name: string) =>
@@ -74,8 +74,8 @@ export function UsageAndExecutions() {
     const value = draftIds[name] ?? filters[name] ?? "";
     const invalid = value !== "" && !exactId.test(value);
     return <Form.Item key={name} label={label} validateStatus={invalid ? "warning" : undefined}
-      help={invalid ? "Enter a complete UUID to apply this filter." : undefined}>
-      <Input aria-label={label} placeholder="Exact UUID" allowClear maxLength={36} value={value} onChange={event => {
+      help={invalid ? "Nhập UUID đầy đủ để áp dụng bộ lọc." : undefined}>
+      <Input aria-label={label} placeholder="UUID chính xác" allowClear maxLength={36} value={value} onChange={event => {
         const next = event.target.value.trim();
         if (!next || exactId.test(next)) change(name, next);
         else {
@@ -87,52 +87,52 @@ export function UsageAndExecutions() {
   };
 
   return <>
-    <PageTitle title="Usage & Executions" description="Analyze subscription activity and inspect Gateway execution records." />
+    <PageTitle title="Sử dụng & lượt chạy" description="Phân tích mức sử dụng gói đăng ký và kiểm tra bản ghi thực thi Gateway." />
     <Tabs activeKey={history ? "history" : "analytics"} onChange={tab => update({ tab: tab === "history" ? tab : undefined })} items={[
-      { key: "analytics", label: "Usage Analytics" },
-      { key: "history", label: "Execution History" },
+      { key: "analytics", label: "Phân tích sử dụng" },
+      { key: "history", label: "Lịch sử thực thi" },
     ]} />
     <section className="surface operations-panel">
       <Form component="div" layout="vertical" className="operations-filters">
         <DateRange dates={dates} change={next => update(operatorRange(next))} />
-        <Form.Item label="Customer"><EntityFilter<Customer> label="Customer" path="/admin/customers"
+        <Form.Item label="Khách hàng"><EntityFilter<Customer> label="Khách hàng" path="/admin/customers"
           value={filters.customerId} detailPath={filters.customerId && "/admin/customers/" + filters.customerId}
           name={row => row.name} change={value => change("customerId", value)} /></Form.Item>
-        <Form.Item label="Category"><EntityFilter<Category> label="Category" path="/admin/categories"
+        <Form.Item label="Danh mục"><EntityFilter<Category> label="Danh mục" path="/admin/categories"
           value={filters.categoryId} detailPath={filters.categoryId && "/admin/categories/" + filters.categoryId}
           name={row => row.name} change={value => change("categoryId", value)} /></Form.Item>
-        <Form.Item label="Product"><EntityFilter<Product> key={filters.categoryId} label="Product" path="/admin/products"
+        <Form.Item label="Sản phẩm"><EntityFilter<Product> key={filters.categoryId} label="Sản phẩm" path="/admin/products"
           filters={{ categoryId: filters.categoryId }} value={filters.productId}
           detailPath={filters.productId && "/admin/products/" + filters.productId}
           name={row => row.name} change={value => change("productId", value)} /></Form.Item>
-        {filters.productId && <Form.Item label="Service tier"><EntityFilter<ServiceTier> key={filters.productId}
-          label="Service tier" path={`/admin/products/${filters.productId}/service-tiers`} value={filters.tierId}
+        {filters.productId && <Form.Item label="Cấp dịch vụ"><EntityFilter<ServiceTier> key={filters.productId}
+          label="Cấp dịch vụ" path={`/admin/products/${filters.productId}/service-tiers`} value={filters.tierId}
           detailPath={filters.tierId && `/admin/products/${filters.productId}/service-tiers/${filters.tierId}`}
           name={row => row.name} change={value => change("tierId", value)} /></Form.Item>}
-        <Form.Item label="Source"><EntityFilter<SourceRow> label="Source" path="/admin/sources" searchField="name"
+        <Form.Item label="Nguồn"><EntityFilter<SourceRow> label="Nguồn" path="/admin/sources" searchField="name"
           value={filters.sourceId} detailPath={filters.sourceId && "/admin/sources/" + filters.sourceId}
           name={row => row.name} change={value => change("sourceId", value)} /></Form.Item>
-        <Form.Item label="Subscription"><EntityFilter<Subscription> label="Subscription" path="/admin/entitlements"
+        <Form.Item label="Gói đăng ký"><EntityFilter<Subscription> label="Gói đăng ký" path="/admin/entitlements"
           filters={{ customerId: filters.customerId, productId: filters.productId, tierId: filters.tierId }}
-          value={filters.subscriptionId} name={row => `${row.plan_name} ? ${row.customer_name} ? v${row.version} ? ${human(row.lifecycle_condition)}`}
+          value={filters.subscriptionId} name={row => `${row.plan_name} · ${row.customer_name} · v${row.version} · ${human(row.lifecycle_condition)}`}
           change={value => change("subscriptionId", value)} /></Form.Item>
-        <Form.Item label="API key"><EntityFilter<KeyRecord> label="API key" path="/admin/api-keys"
+        <Form.Item label="Khóa API"><EntityFilter<KeyRecord> label="Khóa API" path="/admin/api-keys"
           filters={{ customerId: filters.customerId }} value={filters.apiKeyId}
-          name={row => `${row.label ?? human(row.policy_type) + " key"} ? ${row.customer_name} ? ${human(row.lifecycle_condition)}`}
+          name={row => `${row.label ?? `Khóa ${human(row.policy_type).toLowerCase()}`} · ${row.customer_name} · ${human(row.lifecycle_condition)}`}
           change={value => change("apiKeyId", value)} /></Form.Item>
-        <Form.Item label="Protocol">{enumSelect("protocol", "All protocols", ["JSON", "SSE"])}</Form.Item>
-        <Form.Item label="Execution status">{enumSelect("status", "All statuses", statuses)}</Form.Item>
-        <Form.Item label="Activity scope">{enumSelect("provenance", "All activity", scopes)}</Form.Item>
-        <Form.Item label="Requested model"><Input aria-label="Requested model" placeholder="Exact model ID" maxLength={200}
+        <Form.Item label="Giao thức">{enumSelect("protocol", "Tất cả giao thức", ["JSON", "SSE"])}</Form.Item>
+        <Form.Item label="Trạng thái thực thi">{enumSelect("status", "Tất cả trạng thái", statuses)}</Form.Item>
+        <Form.Item label="Phạm vi hoạt động">{enumSelect("provenance", "Tất cả hoạt động", scopes)}</Form.Item>
+        <Form.Item label="Mô hình được yêu cầu"><Input aria-label="Mô hình được yêu cầu" placeholder="ID mô hình chính xác" maxLength={200}
           allowClear value={filters.model ?? ""} onChange={event => change("model", event.target.value)} /></Form.Item>
-        {history && <Form.Item label="Search history"><Input aria-label="Search history" placeholder="Customer, product, Source or model"
+        {history && <Form.Item label="Tìm trong lịch sử"><Input aria-label="Tìm trong lịch sử" placeholder="Khách hàng, sản phẩm, nguồn hoặc mô hình"
           maxLength={120} allowClear value={filters.search ?? ""} onChange={event => change("search", event.target.value)} /></Form.Item>}
-        {advanced && idFields.map(name => idInput(name, (({ customerId: "Customer", categoryId: "Category",
-          productId: "Product", tierId: "Service tier", subscriptionId: "Subscription", sourceId: "Source", apiKeyId: "API key" }) as Record<string, string>)[name] + " ID"))}
+        {advanced && idFields.map(name => idInput(name, (({ customerId: "Khách hàng", categoryId: "Danh mục",
+          productId: "Sản phẩm", tierId: "Cấp dịch vụ", subscriptionId: "Gói đăng ký", sourceId: "Nguồn", apiKeyId: "Khóa API" }) as Record<string, string>)[name] + " ID"))}
       </Form>
       <div className="catalog-actions">
-        <Button onClick={() => { update(Object.fromEntries(focusedFields.map(field => [field, undefined]))); setDraftIds({}); }}>Reset filters</Button>
-        <Button aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>{advanced ? "Hide exact IDs" : "Filter by exact ID"}</Button>
+        <Button onClick={() => { update(Object.fromEntries(focusedFields.map(field => [field, undefined]))); setDraftIds({}); }}>Đặt lại bộ lọc</Button>
+        <Button aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>{advanced ? "Ẩn bộ lọc theo ID" : "Lọc theo ID chính xác"}</Button>
       </div>
     </section>
     {history ? <ExecutionHistory params={params} page={page} setPage={setPage} backSearch={location.toString()} />
@@ -142,29 +142,29 @@ export function UsageAndExecutions() {
 
 function UsageAnalytics({ params, range }: { params: URLSearchParams; range: { from: string; to: string } }) {
   const query = useOperationsRead<Analytics>(`/admin/operations/usage?${params}`);
-  return <DataPanel title="Activity and token evidence" query={query}>{({ summary, series, protocols, provenance }) => <>
+  return <DataPanel title="Hoạt động và số liệu token" query={query}>{({ summary, series, protocols, provenance }) => <>
     <MetricStrip items={[
-      { label: "Execution attempts", value: formatNumber(summary.attempts), note: `${summary.dispatched} dispatch intents committed` },
-      { label: "Completed", value: formatNumber(summary.completed), note: `${summary.pending} still pending` },
-      { label: "Failed", value: formatNumber(summary.failed), note: `${summary.cancelled} separately cancelled` },
-      { label: "Success rate", value: rate(summary.completed, summary.completed + summary.unsuccessful),
-        note: `${summary.completed} of ${summary.completed + summary.unsuccessful} terminal attempts` },
-      { label: "Finalized tokens", value: formatNumber(summary.tokens), note: `Recorded on ${summary.measured} of ${summary.attempts} attempts` },
-      { label: "Input tokens", value: formatNumber(summary.input), note: `Cached subset: ${formatNumber(summary.cached)} · ${summary.cached_measured} measured` },
-      { label: "Output tokens", value: formatNumber(summary.output), note: `Reasoning subset: ${formatNumber(summary.reasoning)} · ${summary.reasoning_measured} measured` },
+      { label: "Lượt thực thi", value: formatNumber(summary.attempts), note: `${summary.dispatched} ý định gửi đã ghi nhận` },
+      { label: "Hoàn tất", value: formatNumber(summary.completed), note: `${summary.pending} lượt đang chờ` },
+      { label: "Thất bại", value: formatNumber(summary.failed), note: `${summary.cancelled} lượt đã hủy` },
+      { label: "Tỷ lệ thành công", value: rate(summary.completed, summary.completed + summary.unsuccessful),
+        note: `${summary.completed} trên ${summary.completed + summary.unsuccessful} lượt đã kết thúc` },
+      { label: "Token đã chốt", value: formatNumber(summary.tokens), note: `Ghi nhận ở ${summary.measured} trên ${summary.attempts} lượt` },
+      { label: "Token đầu vào", value: formatNumber(summary.input), note: `Trong bộ nhớ đệm ${formatNumber(summary.cached)} · ${summary.cached_measured} lượt được đo` },
+      { label: "Token đầu ra", value: formatNumber(summary.output), note: `Token suy luận ${formatNumber(summary.reasoning)} · ${summary.reasoning_measured} lượt được đo` },
     ]} />
     <div className="operations-columns">
       <Trend series={series} range={range} metric="attempts" />
       <Trend series={series} range={range} metric="tokens" />
     </div>
     <div className="operations-columns">
-      {([["By protocol", protocols], ["By activity scope", provenance]] as const).map(([title, rows]) => <section key={title} className="operations-panel">
+      {([["Theo giao thức", protocols], ["Theo phạm vi hoạt động", provenance]] as const).map(([title, rows]) => <section key={title} className="operations-panel">
         <h3>{title}</h3>
-        <Table size="small" rowKey="bucket" pagination={false} dataSource={rows} locale={{ emptyText: "No matching attempts" }}
+        <Table size="small" rowKey="bucket" pagination={false} dataSource={rows} locale={{ emptyText: "Không có lượt thử phù hợp" }}
           columns={[
-            { title: "Group", render: (_, row) => title === "By protocol" ? row.bucket : human(row.bucket) },
-            { title: "Attempts", dataIndex: "attempts" }, { title: "Completed", dataIndex: "completed" },
-            { title: "Failed", dataIndex: "failed" }, { title: "Tokens", render: (_, row) => formatNumber(row.tokens) },
+            { title: "Nhóm", render: (_, row) => title === "Theo giao thức" ? row.bucket : human(row.bucket) },
+            { title: "Lượt thử", dataIndex: "attempts" }, { title: "Hoàn tất", dataIndex: "completed" },
+            { title: "Thất bại", dataIndex: "failed" }, { title: "Token", render: (_, row) => formatNumber(row.tokens) },
           ]} />
       </section>)}
     </div>
@@ -177,16 +177,16 @@ function ExecutionHistory({ params, page, setPage, backSearch }: { params: URLSe
   search.set("offset", String((page - 1) * 20));
   const query = useOperationsRead<Page<ExecutionRow>>(`/admin/operations/executions?${search}`);
   return <CatalogTable query={query} page={page} setPage={setPage} rowKey="execution_id" width={910}
-    empty="No executions match this range and filters." columns={[
-      { title: "Admitted", render: (_, row) => <Link to={`/usage/executions/${row.execution_id}?${backSearch}`}>{time(row.admitted_at)}</Link> },
-      { title: "Customer", render: (_, row) => <Link to={`/customers/${row.customer_id}`}>{row.customer_name}</Link> },
-      { title: "Product", render: (_, row) => <Link to={`/subscriptions/${row.customer_id}/${row.subscription_id}`}>{row.product_name}</Link> },
-      { title: "Source", render: (_, row) => <Link to={`/sources/${row.source_id}`}>{row.source_name}</Link> },
-      { title: "Model", dataIndex: "requested_model" },
-      { title: "Protocol", dataIndex: "protocol" },
-      { title: "Status", render: (_, row) => <><State value={human(row.status)} /><div className="metadata">{human(row.provenance)}</div></> },
-      { title: "Tokens", render: (_, row) => row.total_tokens == null ? unavailable : formatNumber(row.total_tokens) },
-      { title: "Duration", render: (_, row) => duration(row.duration_ms) },
+    empty="Không có lượt thực thi phù hợp với khoảng ngày và bộ lọc." columns={[
+      { title: "Đã tiếp nhận", render: (_, row) => <Link to={`/usage/executions/${row.execution_id}?${backSearch}`}>{time(row.admitted_at)}</Link> },
+      { title: "Khách hàng", render: (_, row) => <Link to={`/customers/${row.customer_id}`}>{row.customer_name}</Link> },
+      { title: "Sản phẩm", render: (_, row) => <Link to={`/subscriptions/${row.customer_id}/${row.subscription_id}`}>{row.product_name}</Link> },
+      { title: "Nguồn", render: (_, row) => <Link to={`/sources/${row.source_id}`}>{row.source_name}</Link> },
+      { title: "Mô hình", dataIndex: "requested_model" },
+      { title: "Giao thức", dataIndex: "protocol" },
+      { title: "Trạng thái", render: (_, row) => <><State value={human(row.status)} /><div className="metadata">{human(row.provenance)}</div></> },
+      { title: "Token", render: (_, row) => row.total_tokens == null ? unavailable : formatNumber(row.total_tokens) },
+      { title: "Thời hạn", render: (_, row) => duration(row.duration_ms) },
     ]} />;
 }
 
@@ -197,45 +197,45 @@ export function ExecutionRecord() {
   back.set("tab", "history");
   const query = useOperationsRead<ExecutionDetail>(`/admin/operations/executions/${executionId}`);
   return <>
-    <PageTitle title="Execution detail" description="Inspect attribution, dispatch, outcome and token evidence."
-      action={<Link to={"/usage?" + back}>Back to Execution History</Link>} />
+    <PageTitle title="Chi tiết lượt thực thi" description="Xem liên kết nghiệp vụ, quá trình gửi yêu cầu, kết quả và số liệu token."
+      action={<Link to={"/usage?" + back}>Quay lại lịch sử thực thi</Link>} />
     <QueryContent query={query}>{row => <>
       <div className="operations-columns">
-        <DetailSection title="Attribution" items={[
-          identifierItem("Execution ID", row.execution_id), identifierItem("Usage ID", row.usage_id),
-          relationship("Customer", "Customer ID", row.customer_id, `/customers/${row.customer_id}`, row.customer_name),
-          relationship("Subscription", "Subscription ID", row.subscription_id, `/subscriptions/${row.customer_id}/${row.subscription_id}`, row.product_name),
-          relationship("Allocation", "Allocation ID", row.allocation_id, `/sources/${row.source_id}?tab=allocation`, "Source allocations"),
-          identifierItem("Assignment ID", row.assignment_id),
-          relationship("Source", "Source ID", row.source_id, `/sources/${row.source_id}`, row.source_name),
-          identifierItem("Credential Revision ID", row.credential_revision_id),
-          relationship("API key", "API Key ID", row.key_id, `/keys/${row.customer_id}/${row.key_id}`, "Key details"),
-          relationship("Order", "Order ID", row.order_id, `/orders/${row.order_id}`, "Order details"),
-          identifierItem("Plan Version ID", row.plan_version_id), field("Purchased tier", row.tier_name), field("Activity scope", human(row.provenance)),
+        <DetailSection title="Liên kết nghiệp vụ" items={[
+          identifierItem("ID lượt thực thi", row.execution_id), identifierItem("ID bản ghi sử dụng", row.usage_id),
+          relationship("Khách hàng", "ID khách hàng", row.customer_id, `/customers/${row.customer_id}`, row.customer_name),
+          relationship("Gói đăng ký", "ID gói đăng ký", row.subscription_id, `/subscriptions/${row.customer_id}/${row.subscription_id}`, row.product_name),
+          relationship("Phân bổ", "ID phân bổ", row.allocation_id, `/sources/${row.source_id}?tab=allocation`, "Phân bổ nguồn"),
+          identifierItem("ID lượt gán", row.assignment_id),
+          relationship("Nguồn", "ID nguồn", row.source_id, `/sources/${row.source_id}`, row.source_name),
+          identifierItem("ID phiên bản thông tin truy cập", row.credential_revision_id),
+          relationship("Khóa API", "ID khóa API", row.key_id, `/keys/${row.customer_id}/${row.key_id}`, "Chi tiết khóa"),
+          relationship("Đơn hàng", "ID đơn hàng", row.order_id, `/orders/${row.order_id}`, "Chi tiết đơn hàng"),
+          identifierItem("ID phiên bản gói", row.plan_version_id), field("Cấp dịch vụ đã mua", row.tier_name), field("Phạm vi hoạt động", human(row.provenance)),
         ]} />
-        <DetailSection title="Execution lifecycle" items={[
-          field("Status", <State value={human(row.status)} />), field("Persistence", human(row.persistence_state)),
-          field("Protocol", row.protocol), field("Requested model", row.requested_model), field("Public model", row.public_model),
-          field("Upstream model", row.upstream_model), field("Reported model", row.reported_model),
-          field("Dispatch intent", row.intent_committed ? "Committed" : "No committed intent"),
-          field("Admitted at", time(row.admitted_at)), field("Intent committed at", time(row.dispatched_at)),
-          field("Completed at", time(row.completed_at)), field("Duration", duration(row.duration_ms)),
-          field("Applied upstream HTTP status", row.upstream_http_status), field("Final reason", row.outcome_reason),
-          field("Applied supplier signal", row.protocol_issue), field("Usage state", human(row.usage_state)),
+        <DetailSection title="Vòng đời thực thi" items={[
+          field("Trạng thái", <State value={human(row.status)} />), field("Trạng thái lưu trữ", human(row.persistence_state)),
+          field("Giao thức", row.protocol), field("Mô hình được yêu cầu", row.requested_model), field("Mô hình công khai", row.public_model),
+          field("Mô hình nhà cung cấp", row.upstream_model), field("Mô hình được báo cáo", row.reported_model),
+          field("Ý định gửi yêu cầu", row.intent_committed ? "Đã ghi nhận" : "Chưa ghi nhận ý định gửi"),
+          field("Tiếp nhận lúc", time(row.admitted_at)), field("Ghi nhận ý định gửi lúc", time(row.dispatched_at)),
+          field("Hoàn tất lúc", time(row.completed_at)), field("Thời hạn", duration(row.duration_ms)),
+          field("Mã HTTP áp dụng từ nhà cung cấp", row.upstream_http_status), field("Lý do cuối cùng", row.outcome_reason && human(row.outcome_reason)),
+          field("Tín hiệu nhà cung cấp đã áp dụng", row.protocol_issue && human(row.protocol_issue)), field("Trạng thái sử dụng", human(row.usage_state)),
         ]} />
       </div>
       <div className="operations-columns">
-        <DetailSection title="Finalized token usage" items={[
-          field("Total tokens", formatNumber(row.total_tokens)), field("Input tokens", formatNumber(row.input_tokens)),
-          field("Output tokens", formatNumber(row.output_tokens)), field("Cached input subset", formatNumber(row.cached_input_tokens)),
-          field("Reasoning output subset", formatNumber(row.reasoning_output_tokens)),
-          field("Financial applicability", row.financial_applicable ? "Applicable" : "Non-financial subscription usage"),
+        <DetailSection title="Mức sử dụng token đã chốt" items={[
+          field("Tổng token", formatNumber(row.total_tokens)), field("Token đầu vào", formatNumber(row.input_tokens)),
+          field("Token đầu ra", formatNumber(row.output_tokens)), field("Token đầu vào từ bộ nhớ đệm", formatNumber(row.cached_input_tokens)),
+          field("Token suy luận đầu ra", formatNumber(row.reasoning_output_tokens)),
+          field("Áp dụng tài chính", row.financial_applicable ? "Có áp dụng" : "Mức sử dụng gói không tính tài chính"),
         ]} />
-        <DetailSection title="Observed outcome" items={[
-          field("Recorded at", time(row.observation_at)), field("Status", human(row.observed_status)),
-          field("Usage state", human(row.observed_usage_state)), field("Upstream HTTP status", row.observed_upstream_http_status),
-          field("Reason", row.observed_reason), field("Supplier signal", row.observed_issue),
-          field("Late evidence", row.observation_at ? row.late_evidence ? "Yes" : "No" : null),
+        <DetailSection title="Kết quả quan sát" items={[
+          field("Ghi nhận lúc", time(row.observation_at)), field("Trạng thái", human(row.observed_status)),
+          field("Trạng thái sử dụng", human(row.observed_usage_state)), field("Mã HTTP từ nhà cung cấp", row.observed_upstream_http_status),
+          field("Lý do", row.observed_reason && human(row.observed_reason)), field("Tín hiệu nhà cung cấp", row.observed_issue && human(row.observed_issue)),
+          field("Bằng chứng đến muộn", row.observation_at ? row.late_evidence ? "Có" : "Không" : null),
         ]} />
       </div>
     </>}</QueryContent>

@@ -23,8 +23,8 @@ import { errorText } from "../api/client";
 import { useCatalogMutation, useCatalogPage, useCatalogRecord } from "./catalog/queries";
 import { useDebouncedSearch } from "./catalog/shared";
 const statuses = [
-  { value: "ACTIVE", label: "Active" },
-  { value: "DISABLED", label: "Disabled" },
+  { value: "ACTIVE", label: "Đang hoạt động" },
+  { value: "DISABLED", label: "Đã tắt" },
 ];
 const date = (v: string) =>
   operatorTime(v);
@@ -81,7 +81,7 @@ export function Categories() {
     <>
       <PageTitle
         title={text.categories}
-        description="Manage the ecosystems at the root of your catalog."
+        description="Quản lý các danh mục cấp cao dùng để nhóm sản phẩm."
         action={
           <Button
             type="primary"
@@ -97,8 +97,8 @@ export function Categories() {
           <Space wrap>
             <Input
               allowClear
-              aria-label="Search categories"
-              placeholder="Search categories"
+              aria-label="Tìm danh mục"
+              placeholder="Tìm danh mục"
               maxLength={200}
               value={search}
               onChange={(e) => { setSearch(e.target.value); setPage(1); }}
@@ -106,8 +106,8 @@ export function Categories() {
             />
             <Select
               allowClear
-              aria-label="Filter categories by status"
-              placeholder="All statuses"
+              aria-label="Lọc danh mục theo trạng thái"
+              placeholder="Tất cả trạng thái"
               options={statuses}
               value={status}
               onChange={(value) => { setStatus(value); setPage(1); }}
@@ -119,7 +119,7 @@ export function Categories() {
             onClick={() => void list.refetch()}
             loading={list.isFetching}
           >
-            Refresh
+            Làm mới
           </Button>
         </div>
         {list.isError ? (
@@ -140,7 +140,7 @@ export function Categories() {
                 <Empty
                   description={
                     search || status
-                      ? "No categories match these filters."
+                      ? "Không có danh mục phù hợp với bộ lọc."
                       : text.noCategories
                   }
                 />
@@ -148,7 +148,7 @@ export function Categories() {
             }}
             columns={[
               {
-                title: "Category",
+                title: "Danh mục",
                 dataIndex: "name",
                 render: (name, c) => (
                   <Button
@@ -160,26 +160,26 @@ export function Categories() {
                 ),
               },
               {
-                title: "Description",
+                title: "Mô tả",
                 dataIndex: "description",
                 ellipsis: true,
                 render: (v) => v || "—",
               },
               {
-                title: "Status",
+                title: "Trạng thái",
                 dataIndex: "status",
                 render: (v) => <StatusTag status={v} />,
               },
               {
-                title: "Updated",
+                title: "Cập nhật",
                 dataIndex: "updated_at",
                 render: (v) => <span className="metadata">{date(v)}</span>,
               },
               {
-                title: "Actions",
+                title: "Thao tác",
                 render: (_, c) => (
                   <Button size="small" onClick={() => open(c)}>
-                    Edit
+                    Sửa
                   </Button>
                 ),
               },
@@ -225,18 +225,18 @@ export function Categories() {
             <Alert
               type="warning"
               showIcon
-              title="Status changes affect catalog availability."
-              description="Disabling a category can prevent its plans from being available. Review the category before saving."
+              title="Thay đổi trạng thái ảnh hưởng đến khả năng mở bán."
+              description="Việc tắt danh mục có thể làm các gói liên quan ngừng mở bán. Hãy kiểm tra danh mục trước khi lưu."
             />
           )}
           <Form.Item
             name="name"
-            label="Name"
+            label="Tên"
             rules={[
               {
                 required: true,
                 whitespace: true,
-                message: "Enter a category name.",
+                message: "Nhập tên danh mục.",
               },
               { max: 200 },
             ]}
@@ -245,12 +245,12 @@ export function Categories() {
           </Form.Item>
           <Form.Item
             name="description"
-            label="Description"
+            label="Mô tả"
             rules={[{ max: 2000 }]}
           >
             <Input.TextArea rows={4} maxLength={2000} showCount />
           </Form.Item>
-          <Form.Item name="status" label="Status" rules={[{ required: true }]}>
+          <Form.Item name="status" label="Trạng thái" rules={[{ required: true }]}>
             <Select options={statuses} />
           </Form.Item>
           <Button type="primary" htmlType="submit" loading={busy}>
@@ -287,14 +287,14 @@ function CategoryDetail({
   const category = detail.data;
   const rows = products.data?.data || [];
   return (
-    <Drawer open title="Category details" size="min(620px, 100vw)" onClose={close}>
+    <Drawer open title="Chi tiết danh mục" size="min(620px, 100vw)" onClose={close}>
       {detail.isError ? (
         <ErrorState
           error={detail.error}
           retry={() => void detail.refetch()}
         />
       ) : detail.isLoading ? (
-        <p role="status">Loading category…</p>
+        <p role="status">Đang tải danh mục…</p>
       ) : (
         category && (
           <>
@@ -304,39 +304,39 @@ function CategoryDetail({
               bordered
               size="small"
               items={[
-                identifierItem("Category ID", category.id),
-                { key: "name", label: "Name", children: category.name },
+                identifierItem("ID danh mục", category.id),
+                { key: "name", label: "Tên", children: category.name },
                 {
                   key: "description",
-                  label: "Description",
+                  label: "Mô tả",
                   children: category.description || "—",
                 },
                 {
                   key: "status",
-                  label: "Status",
+                  label: "Trạng thái",
                   children: <StatusTag status={category.status} />,
                 },
                 {
                   key: "created",
-                  label: "Created",
+                  label: "Ngày tạo",
                   children: date(category.created_at),
                 },
                 {
                   key: "updated",
-                  label: "Updated",
+                  label: "Cập nhật",
                   children: date(category.updated_at),
                 },
               ]}
             />
             <Button className="detail-edit" onClick={() => edit(category)}>
-              Edit category
+              Sửa danh mục
             </Button>
           </>
         )
       )}
       {category && <>
-      <h2>Related products</h2>
-      <Link to={`/catalog/products?categoryId=${encodeURIComponent(id)}`}>View filtered products</Link>
+      <h2>Sản phẩm liên quan</h2>
+      <Link to={`/catalog/products?categoryId=${encodeURIComponent(id)}`}>Xem sản phẩm thuộc danh mục</Link>
       {products.isError ? (
         <ErrorState
           error={products.error}
@@ -349,11 +349,11 @@ function CategoryDetail({
           loading={products.isFetching}
           pagination={false}
           dataSource={rows}
-          locale={{ emptyText: "No related products." }}
+          locale={{ emptyText: "Chưa có sản phẩm liên quan." }}
           columns={[
-            { title: "Name", dataIndex: "name", render: (name, product) => <Link to={`/catalog/products/${product.id}`}>{name}</Link> },
+            { title: "Tên", dataIndex: "name", render: (name, product) => <Link to={`/catalog/products/${product.id}`}>{name}</Link> },
             {
-              title: "Status",
+              title: "Trạng thái",
               dataIndex: "status",
               render: (v) => <StatusTag status={v} />,
             },

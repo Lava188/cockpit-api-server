@@ -12,7 +12,7 @@ export const localToday = () => dayjs().tz(operatorTimeZone).format(dayFormat);
 export const parseOperatorTime = (value: string) => dayjs.tz(value, operatorTimeZone).toDate();
 export const operatorInputTime = (value: string) => dayjs(value).tz(operatorTimeZone).format("YYYY-MM-DDTHH:mm");
 export const localMidnight = (day: string) => dayjs.tz(day, operatorTimeZone).toISOString();
-export const operatorTime = (value: string) => dayjs(value).tz(operatorTimeZone).format("YYYY-MM-DD HH:mm:ss");
+export const operatorTime = (value: string) => dayjs(value).tz(operatorTimeZone).format("DD/MM/YYYY HH:mm:ss");
 
 export function operatorRange([start, end]: [string, string]) {
   return { from: localMidnight(start), to: localMidnight(dayjs.utc(end).add(1, "day").format(dayFormat)) };

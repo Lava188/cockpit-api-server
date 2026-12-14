@@ -6,6 +6,8 @@ import {
 } from "@refinedev/core";
 import routerProvider from "@refinedev/react-router";
 import { App, ConfigProvider, Result, Spin } from "antd";
+import viVN from "antd/locale/vi_VN";
+import "dayjs/locale/vi";
 import { Navigate, Outlet, Route, Routes } from "react-router";
 import { authProvider } from "./providers/auth";
 import { dataProvider } from "./providers/data";
@@ -37,6 +39,14 @@ const OperationalSettings = lazy(() => import("./features/operations/Settings").
 const SourceDetail = lazy(() => import("./features/sources/Inventory").then(module => ({ default: module.SourceDetail })));
 const SourceInventory = lazy(() => import("./features/sources/Inventory").then(module => ({ default: module.SourceInventory })));
 
+const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
+const reducedMotionTheme = { ...theme, token: { ...theme.token, motion: false } };
+const subscribeMotionPreference = (listener: () => void) => {
+  motionPreference.addEventListener("change", listener);
+  return () => motionPreference.removeEventListener("change", listener);
+};
+const prefersReducedMotion = () => motionPreference.matches;
+
 const subscribeSession = (listener: () => void) => api.subscribe(listener);
 const sessionRevision = () => api.sessionRevision();
 
@@ -57,11 +67,11 @@ function ProtectedShell() {
     return (
       <div className="route-loading">
         <Spin />
-        <p role="status">Checking session…</p>
+        <p role="status">Đang kiểm tra phiên đăng nhập…</p>
       </div>
     );
   return auth.data?.authenticated ? (
-    <Suspense fallback={<div className="route-loading" role="status"><Spin /> Loading workspace?</div>}>
+    <Suspense fallback={<div className="route-loading" role="status"><Spin /> Đang tải trang quản trị…</div>}>
       <Shell key={revision} />
     </Suspense>
   ) : (
@@ -90,8 +100,9 @@ function SessionBoundary() {
   return <Outlet />;
 }
 export function DashboardApp() {
+  const reduceMotion = useSyncExternalStore(subscribeMotionPreference, prefersReducedMotion);
   return (
-    <ConfigProvider theme={theme}>
+    <ConfigProvider theme={reduceMotion ? reducedMotionTheme : theme} locale={viVN}>
       <App>
         <Refine
           authProvider={authProvider}
@@ -157,8 +168,8 @@ export function DashboardApp() {
                   element={
                     <Result
                       status="404"
-                      title="Page unavailable"
-                      subTitle="Use the workspace navigation to open an available module."
+                      title="Không tìm thấy trang"
+                      subTitle="Chọn một mục trong thanh điều hướng để tiếp tục."
                     />
                   }
                 />

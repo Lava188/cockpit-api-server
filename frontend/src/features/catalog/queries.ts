@@ -54,7 +54,7 @@ export function useCatalogOptions<T>(resource: CatalogResource, options: {
         if (page.data.length < limit || (page.total !== undefined && offset + limit >= page.total))
           return records;
       }
-      throw new Error("This collection exceeds the Admin API pagination limit.");
+      throw new Error("Danh sách này vượt giới hạn phân trang của API quản trị.");
     },
   });
 }

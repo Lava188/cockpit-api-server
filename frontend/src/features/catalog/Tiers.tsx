@@ -21,10 +21,10 @@ export function ServiceTiers() {
   const productId = params.get("productId") ?? undefined;
   const tierId = params.get("tierId") ?? undefined;
   return <>
-    <PageTitle title="Service Tiers" description="Manage requirements and status for a product’s service tiers." />
+    <PageTitle title="Cấp dịch vụ" description="Quản lý yêu cầu và trạng thái các cấp dịch vụ của sản phẩm." />
     <ProductScope value={productId} change={value => setParams(value ? { productId: value } : {})} />
     {productId ? <TierList key={productId} productId={productId} tierId={tierId}
-      onDetail={value => setParams(value ? { productId, tierId: value } : { productId })} /> : <p>Select a product to view its service tiers.</p>}
+      onDetail={value => setParams(value ? { productId, tierId: value } : { productId })} /> : <p>Chọn sản phẩm để xem các cấp dịch vụ.</p>}
   </>;
 }
 
@@ -42,31 +42,31 @@ export function TierList({ productId, tierId, onDetail }: {
   const query = useCatalogPage<ServiceTier>("service-tiers", page, { parent: productId, filters: { status } });
   const tier = useCatalogRecord<ServiceTier>("service-tiers", selected, productId);
   return <>
-    <CatalogTable query={query} page={page} setPage={setPage} empty="No service tiers match these filters."
+    <CatalogTable query={query} page={page} setPage={setPage} empty="Không có cấp dịch vụ phù hợp với bộ lọc."
       toolbar={<>
-        <Button type="primary" onClick={() => setEditing("new")}>Create service tier</Button>
-        <Select aria-label="Filter service tiers by status" allowClear placeholder="All statuses"
+        <Button type="primary" onClick={() => setEditing("new")}>Tạo cấp dịch vụ</Button>
+        <Select aria-label="Lọc cấp dịch vụ theo trạng thái" allowClear placeholder="Tất cả trạng thái"
           className="catalog-status" options={activeStatuses} value={status}
           onChange={value => { setStatus(value); setPage(1); }} />
       </>}
       columns={[
-        { title: "Service tier", dataIndex: "name", render: (name, row) =>
+        { title: "Cấp dịch vụ", dataIndex: "name", render: (name, row) =>
           <Button type="link" onClick={() => choose(row.id)}>{name}</Button> },
-        { title: "Status", dataIndex: "status", render: value => <StatusTag status={value} /> },
-        { title: "Actions", render: (_, row) => <Button size="small" onClick={() => setEditing(row)}>Edit</Button> },
+        { title: "Trạng thái", dataIndex: "status", render: value => <StatusTag status={value} /> },
+        { title: "Thao tác", render: (_, row) => <Button size="small" onClick={() => setEditing(row)}>Sửa</Button> },
       ]} />
-    {selected && <Drawer open title="Service tier details" onClose={() => choose()} size="min(620px, 100vw)">
+    {selected && <Drawer open title="Chi tiết cấp dịch vụ" onClose={() => choose()} size="min(620px, 100vw)">
       <QueryContent query={tier}>{row => <>
-        <NamedDetails record={row} primaryIdLabel="Service Tier ID" extra={[
-          { key: "product", label: "Product", children: <Link to={`/catalog/products/${productId}?tab=tiers`}>View product</Link> },
-          identifierItem("Product ID", row.product_id),
-          { key: "updated", label: "Updated", children: operatorTime(row.updated_at) },
+        <NamedDetails record={row} primaryIdLabel="ID cấp dịch vụ" extra={[
+          { key: "product", label: "Sản phẩm", children: <Link to={`/catalog/products/${productId}?tab=tiers`}>Xem sản phẩm</Link> },
+          identifierItem("ID sản phẩm", row.product_id),
+          { key: "updated", label: "Cập nhật", children: operatorTime(row.updated_at) },
         ]} />
-        <h2>Requirements</h2>
+        <h2>Yêu cầu</h2>
         <RequirementsDetails requirements={row.requirements} />
         <Space wrap>
-          <Button onClick={() => { choose(); setEditing(row); }}>Edit service tier</Button>
-          <Link to={`/catalog/plans?productId=${productId}&serviceTierId=${row.id}`}>View plans for this tier</Link>
+          <Button onClick={() => { choose(); setEditing(row); }}>Sửa cấp dịch vụ</Button>
+          <Link to={`/catalog/plans?productId=${productId}&serviceTierId=${row.id}`}>Xem gói thuộc cấp này</Link>
         </Space>
       </>}</QueryContent>
     </Drawer>}
@@ -75,9 +75,9 @@ export function TierList({ productId, tierId, onDetail }: {
 }
 
 function TierEditor({ productId, tier, close }: { productId: string; tier?: ServiceTier; close: () => void }) {
-  return <CatalogEditor<TierFields> title={tier ? "Edit service tier" : "Create service tier"}
+  return <CatalogEditor<TierFields> title={tier ? "Sửa cấp dịch vụ" : "Tạo cấp dịch vụ"}
     initial={{ name: tier?.name ?? "", description: tier?.description, status: tier?.status, ...tier?.requirements }}
-    submitLabel={tier ? undefined : "Create service tier"} close={close}
+    submitLabel={tier ? undefined : "Tạo cấp dịch vụ"} close={close}
     request={values => ({
       resource: "service-tiers", parent: productId, id: tier?.id,
       values: {
@@ -94,15 +94,15 @@ function TierEditor({ productId, tier, close }: { productId: string; tier?: Serv
     <NameField />
     <DescriptionField />
     {tier && <StatusField />}
-    <p className="metadata">Set minimum Source requirements when the tier needs them.</p>
-    <Form.Item name="requiredCapabilities" label="Required capabilities" extra="Optional. Enter up to 32 capability identifiers. Press Enter to add each one."
+    <p className="metadata">Đặt yêu cầu tối thiểu cho nguồn khi cấp dịch vụ cần.</p>
+    <Form.Item name="requiredCapabilities" label="Năng lực bắt buộc" extra="Không bắt buộc. Nhập tối đa 32 mã năng lực. Nhấn Enter để thêm từng mã."
       rules={[{ validator: async (_, value?: string[]) => {
         if (value && (value.length > 32 || value.some(item => !/^[a-z][a-z0-9_.-]{0,63}$/.test(item))))
-          throw new Error("Use unique identifiers with up to 64 lowercase letters, digits, underscores, periods or hyphens. Start with a letter.");
+          throw new Error("Mỗi mã phải khác nhau, bắt đầu bằng chữ cái và có tối đa 64 ký tự gồm chữ thường, số, dấu gạch dưới, dấu chấm hoặc gạch ngang.");
       } }]}>
       <Select mode="tags" options={[]} tokenSeparators={[","]} />
     </Form.Item>
-    <Form.Item name="usageAllowanceRef" label="Usage allowance reference" extra="Optional. Set this when the tier requires a specific upstream allowance arrangement."><Input maxLength={160} /></Form.Item>
-    <Form.Item name="resetPolicyRef" label="Reset policy reference" extra="Optional. Set this when the tier requires a specific upstream reset policy."><Input maxLength={160} /></Form.Item>
+    <Form.Item name="usageAllowanceRef" label="Mã tham chiếu hạn mức sử dụng" extra="Không bắt buộc. Điền khi cấp dịch vụ yêu cầu một cơ chế hạn mức cụ thể của nhà cung cấp."><Input maxLength={160} /></Form.Item>
+    <Form.Item name="resetPolicyRef" label="Mã tham chiếu chính sách đặt lại" extra="Không bắt buộc. Điền khi cấp dịch vụ yêu cầu chính sách đặt lại cụ thể của nhà cung cấp."><Input maxLength={160} /></Form.Item>
   </CatalogEditor>;
 }

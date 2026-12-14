@@ -1,43 +1,43 @@
 import type { Session } from "./contracts";
 import { desktop, desktopFetch, DesktopTransportError } from "../platform/desktop";
 const sourceValidationErrors: Record<string, string> = {
-  source_restore_unavailable: "The Source can no longer be restored to its existing allocation. Review access and eligibility.",
-  source_endpoint_rejected: "Enter a public HTTPS API Base URL or an approved local fixture URL.",
-  source_connection_failed: "Could not reach the endpoint securely. Check the Base URL and TLS.",
-  source_credential_rejected: "The upstream rejected the API key or its permissions.",
-  source_model_access_denied: "The upstream denied model listing. Check the API key permissions.",
-  source_models_rate_limited: "The upstream rate-limited model listing. Wait before retrying.",
-  source_models_timeout: "Model discovery timed out. Check upstream availability and retry.",
-  source_models_too_large: "The upstream model list exceeds the 2 MiB decoded size limit. Use an endpoint that returns a smaller list.",
-  source_models_malformed_json: "The upstream returned malformed JSON for model listing. Check the API Base URL or contact the provider.",
-  source_models_unsupported_schema: "The upstream returned an unsupported model-list response. Check that the API Base URL serves a compatible JSON model list.",
-  source_models_empty: "The upstream returned an empty model list. Check which models the API key can access.",
-  source_models_failed: "The upstream refused model listing. Check the API Base URL and upstream availability.",
-  source_validation_model_missing: "The upstream no longer reports that model. Discover models again.",
-  source_response_failed: "The selected model did not complete a text response through the Responses API. You can choose a different reported model if a list is available.",
-  source_already_imported: "This API key is already associated with a Source.",
+  source_restore_unavailable: "Không còn thể khôi phục nguồn cho phân bổ hiện tại. Hãy kiểm tra quyền truy cập và điều kiện.",
+  source_endpoint_rejected: "Nhập URL cơ sở API HTTPS công khai hoặc URL kiểm thử cục bộ đã được phê duyệt.",
+  source_connection_failed: "Không thể kết nối an toàn. Hãy kiểm tra URL cơ sở và TLS.",
+  source_credential_rejected: "Nhà cung cấp đã từ chối khóa API hoặc quyền của khóa.",
+  source_model_access_denied: "Nhà cung cấp từ chối liệt kê mô hình. Hãy kiểm tra quyền của khóa API.",
+  source_models_rate_limited: "Nhà cung cấp giới hạn tần suất liệt kê mô hình. Hãy đợi trước khi thử lại.",
+  source_models_timeout: "Dò mô hình quá thời gian chờ. Hãy kiểm tra nhà cung cấp rồi thử lại.",
+  source_models_too_large: "Danh sách mô hình vượt giới hạn 2 MiB sau giải mã. Hãy dùng điểm cuối trả về danh sách nhỏ hơn.",
+  source_models_malformed_json: "Danh sách mô hình có JSON sai định dạng. Hãy kiểm tra URL cơ sở API hoặc liên hệ nhà cung cấp.",
+  source_models_unsupported_schema: "Phản hồi danh sách mô hình không được hỗ trợ. Hãy kiểm tra URL cơ sở API có trả về danh sách JSON tương thích.",
+  source_models_empty: "Nhà cung cấp trả về danh sách mô hình trống. Hãy kiểm tra các mô hình khóa API được phép truy cập.",
+  source_models_failed: "Nhà cung cấp từ chối liệt kê mô hình. Hãy kiểm tra URL cơ sở API và tình trạng dịch vụ.",
+  source_validation_model_missing: "Nhà cung cấp không còn liệt kê mô hình đó. Hãy dò lại mô hình.",
+  source_response_failed: "Mô hình đã chọn chưa hoàn tất phản hồi văn bản qua Responses API. Bạn có thể chọn mô hình khác nếu có danh sách.",
+  source_already_imported: "Khóa API này đã được liên kết với một nguồn.",
 };
 export function sourceValidationMessage(code: unknown): string | undefined {
   return typeof code === "string" && Object.hasOwn(sourceValidationErrors, code) ? sourceValidationErrors[code] : undefined;
 }
 const customerActionErrors: Record<string, string> = {
-  customer_disabled: "Enable the customer before issuing an API key.",
-  entitlement_outside_customer: "The preferred subscription is outside this customer?s account.",
-  package_key_scope: "The scope of a restricted package key is fixed.",
-  grant_customer_disabled: "Enable this customer before granting a subscription.",
-  grant_package_unavailable: "This package is no longer available for a new grant.",
-  grant_source_unavailable: "The Source is no longer eligible. Review its allowance, profile, validity and assignment.",
-  grant_selected_source_unavailable: "The selected Source was claimed or is no longer eligible. Choose another eligible Source.",
+  customer_disabled: "Hãy bật tài khoản khách hàng trước khi cấp khóa API.",
+  entitlement_outside_customer: "Gói ưu tiên không thuộc tài khoản khách hàng này.",
+  package_key_scope: "Phạm vi của khóa giới hạn theo gói là cố định.",
+  grant_customer_disabled: "Hãy bật tài khoản khách hàng này trước khi cấp gói đăng ký.",
+  grant_package_unavailable: "Gói này không còn khả dụng để cấp mới.",
+  grant_source_unavailable: "Nguồn không còn đủ điều kiện. Hãy kiểm tra hạn mức, hồ sơ, hiệu lực và lượt gán.",
+  grant_selected_source_unavailable: "Nguồn đã chọn đã được giữ chỗ hoặc không còn đủ điều kiện. Hãy chọn nguồn đủ điều kiện khác.",
 };
 const telegramRetryErrors: Record<string,string> = {
-  RETRY_UNAVAILABLE: "The checkout is no longer eligible for retry. Review its current status.",
-  PAYMENT_RECONCILIATION: "The payment must be reconciled before fulfillment can resume.",
-  CUSTOMER_DISABLED: "The Customer is disabled.",
-  SOURCE_DISABLED: "The reserved Source is disabled.",
-  INVALID_RESERVED_CLAIM: "The original reserved claim cannot be used.",
-  SUBSCRIPTION_INTERVAL_ELAPSED: "The purchased validity interval has elapsed.",
-  COMPATIBILITY_LOST: "The reserved Source still fails fulfillment eligibility.",
-  OUTSIDE_TEST_SCOPE: "Fulfillment retry is only available for isolated Telegram test orders.",
+  RETRY_UNAVAILABLE: "Phiên thanh toán không còn đủ điều kiện thử lại. Hãy kiểm tra trạng thái hiện tại.",
+  PAYMENT_RECONCILIATION: "Cần đối soát thanh toán trước khi tiếp tục giao gói.",
+  CUSTOMER_DISABLED: "Tài khoản khách hàng đã bị tắt.",
+  SOURCE_DISABLED: "Nguồn đã giữ chỗ đang bị tắt.",
+  INVALID_RESERVED_CLAIM: "Không thể dùng lượt giữ hạn mức ban đầu.",
+  SUBSCRIPTION_INTERVAL_ELAPSED: "Thời hạn đã mua đã hết.",
+  COMPATIBILITY_LOST: "Nguồn đã giữ chỗ vẫn chưa đủ điều kiện giao gói.",
+  OUTSIDE_TEST_SCOPE: "Chỉ có thể thử giao lại với đơn Telegram kiểm thử biệt lập.",
 };
 export interface ExistingSource { id:string; name:string; status:string; canEnable:boolean }
 
@@ -55,7 +55,7 @@ export class ApiError extends Error {
 export function errorText(error: unknown) {
   return error instanceof Error
     ? error.message
-    : "The request failed. Try again.";
+    : "Yêu cầu thất bại. Hãy thử lại.";
 }
 export class ApiClient {
   private session: Session | null = null;
@@ -81,7 +81,7 @@ export class ApiClient {
             ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
           ))
       )
-        throw new Error("Admin API origin must use HTTPS or loopback HTTP.");
+        throw new Error("Địa chỉ API quản trị phải dùng HTTPS hoặc HTTP loopback.");
     }
   }
   setSession(session: Session | null) {
@@ -132,7 +132,7 @@ export class ApiClient {
     path: string,
     options: { method?: string; body?: unknown; anonymous?: boolean; signal?: AbortSignal } = {},
   ): Promise<T> {
-    if (!/^\/admin\//.test(path)) throw new Error("Unsupported API path");
+    if (!/^\/admin\//.test(path)) throw new Error("Đường dẫn API không được hỗ trợ.");
     const token = options.anonymous
       ? undefined
       : this.hasSession()
@@ -161,11 +161,11 @@ export class ApiClient {
     } catch (error) {
       throw new ApiError(
         0,
-        error instanceof DesktopTransportError ? error.message : "Cannot reach the Admin API. Check the backend and retry.",
+        error instanceof DesktopTransportError ? error.message : "Không kết nối được API quản trị. Hãy kiểm tra máy chủ rồi thử lại.",
       );
     }
     if (revision !== this.revision)
-      throw new ApiError(0, "The administrator session changed.");
+      throw new ApiError(0, "Phiên quản trị đã thay đổi.");
     if (!response.ok) {
       if (response.status === 401 && !options.anonymous) this.clear(true);
       if (path.startsWith("/admin/sources/") && ["POST", "PATCH"].includes(options.method ?? "")) {
@@ -196,22 +196,22 @@ export class ApiClient {
         response.status,
         (
           {
-            400: "Invalid fields. Check the form and try again.",
+            400: "Có trường không hợp lệ. Hãy kiểm tra biểu mẫu rồi thử lại.",
             401: options.anonymous
-              ? "Invalid login or password."
-              : "Your session expired or was revoked. Sign in again.",
-            403: "Access denied. Administrator authorization or HTTPS is required.",
-            404: "This record is no longer available.",
-            409: "This change conflicts with an existing record or its current state.",
-            429: "Too many attempts. Wait before trying again.",
+              ? "Sai tên đăng nhập hoặc mật khẩu."
+              : "Phiên đăng nhập đã hết hạn hoặc bị thu hồi. Hãy đăng nhập lại.",
+            403: "Truy cập bị từ chối. Yêu cầu quyền quản trị hoặc kết nối HTTPS.",
+            404: "Bản ghi này không còn khả dụng.",
+            409: "Thay đổi này xung đột với bản ghi hiện có hoặc trạng thái hiện tại.",
+            429: "Đã thử quá nhiều lần. Hãy đợi trước khi thử lại.",
           } as Record<number, string>
         )[response.status] ||
-          "The Admin API could not complete this request. Retry shortly.",
+          "API quản trị chưa thể hoàn tất yêu cầu. Hãy thử lại sau ít phút.",
       );
     }
     const data = await response.json();
     if (revision !== this.revision)
-      throw new ApiError(0, "The administrator session changed.");
+      throw new ApiError(0, "Phiên quản trị đã thay đổi.");
     return data;
   }
 }

@@ -11,9 +11,9 @@ import { ActionDrawer, CustomerLink, CustomerPicker, EffectiveAccess, lifecycleL
 import { customerPath, keyLink, subscriptionLink, useCommercePage, useCommerceRefresh,
   type Customer, type KeyRecord, type Subscription } from "./data";
 
-const keyName = (key: KeyRecord) => key.label || (key.package_key ? "Restricted package key" :
-  key.policy_type === "UNIVERSAL" ? "Universal key" : "Additional restricted key");
-const keyKind = (key: KeyRecord) => key.package_key ? "Package key" : "Additional key";
+const keyName = (key: KeyRecord) => key.label || (key.package_key ? "Khóa giới hạn theo gói" :
+  key.policy_type === "UNIVERSAL" ? "Khóa đa gói" : "Khóa giới hạn bổ sung");
+const keyKind = (key: KeyRecord) => key.package_key ? "Khóa theo gói" : "Khóa bổ sung";
 const states = recordOptions(["ACTIVE", "EXPIRED", "REVOKED", "DISABLED"]);
 interface IssuedKey { apiKey: string; id: string }
 const localGateway = import.meta.env.DEV && !import.meta.env.VITE_ADMIN_API_ORIGIN ? "http://127.0.0.1:3000/v1" : undefined;
@@ -21,7 +21,7 @@ const gatewayBaseUrl = import.meta.env.VITE_CUSTOMER_GATEWAY_BASE_URL || localGa
 
 export function ApiKeys() {
   return <>
-    <PageTitle title="API Keys" description="Review restricted package keys and manage additional customer keys." />
+    <PageTitle title="Khóa API" description="Xem khóa giới hạn theo gói và quản lý khóa bổ sung của khách hàng." />
     <KeysPanel />
   </>;
 }
@@ -36,27 +36,27 @@ export function KeysPanel({ customer }: { customer?: Customer }) {
   const query = useCommercePage<KeyRecord>(customer ? `${customerPath(customer.id)}/api-keys` : "/admin/api-keys", page,
     { customerId: owner, status }, true, 30_000);
   return <>
-    <CatalogTable query={query} page={page} setPage={setPage} width={customer ? 650 : 780} empty="No API keys match this view."
+    <CatalogTable query={query} page={page} setPage={setPage} width={customer ? 650 : 780} empty="Không có khóa API phù hợp."
       toolbar={<>
         {!customer && <CustomerPicker value={owner} change={value => { setOwner(value); setPage(1); }} />}
-        <Select aria-label="Filter by key status" className="catalog-status" placeholder="All statuses" allowClear value={status}
+        <Select aria-label="Lọc theo trạng thái khóa" className="catalog-status" placeholder="Tất cả trạng thái" allowClear value={status}
           options={states} onChange={value => { setStatus(value); setPage(1); }} />
-        {customer?.active && <Button onClick={() => { setAmbiguous(false); setIssuing(true); }}>Issue additional Universal key</Button>}
-        {customer && !customer.active && <span>Enable the customer before issuing another key.</span>}
+        {customer?.active && <Button onClick={() => { setAmbiguous(false); setIssuing(true); }}>Cấp thêm khóa đa gói</Button>}
+        {customer && !customer.active && <span>Hãy bật tài khoản khách hàng trước khi cấp thêm khóa.</span>}
       </>} columns={[
-        { title: "Key", render: (_, row) => <>
+        { title: "Khóa", render: (_, row) => <>
           <Link to={keyLink(row.client_id, row.id)}>{keyName(row)}</Link>
           <div className="metadata">{keyKind(row)}</div>
         </> },
-        ...(!customer ? [{ title: "Customer", render: (_: unknown, row: KeyRecord) => <CustomerLink id={row.client_id} name={row.customer_name} /> }] : []),
-        { title: "Scope", dataIndex: "policy_type", render: value => value === "RESTRICTED" ? "Restricted" : "Universal" },
-        { title: "Status", render: (_, row) => <State value={lifecycleLabel(row.lifecycle_condition)} /> },
-        { title: "Expires", render: (_, row) => row.expires_at ? when(row.expires_at) : "No expiry set" },
-        { title: "Preferred subscription", render: (_, row) => row.preferred_entitlement_id
-          ? <Link to={subscriptionLink(row.client_id, row.preferred_entitlement_id)}>View subscription</Link> : "—" },
+        ...(!customer ? [{ title: "Khách hàng", render: (_: unknown, row: KeyRecord) => <CustomerLink id={row.client_id} name={row.customer_name} /> }] : []),
+        { title: "Phạm vi", dataIndex: "policy_type", render: value => value === "RESTRICTED" ? "Giới hạn theo gói" : "Đa gói" },
+        { title: "Trạng thái", render: (_, row) => <State value={lifecycleLabel(row.lifecycle_condition)} /> },
+        { title: "Hết hạn lúc", render: (_, row) => row.expires_at ? when(row.expires_at) : "Chưa đặt hạn" },
+        { title: "Gói đăng ký ưu tiên", render: (_, row) => row.preferred_entitlement_id
+          ? <Link to={subscriptionLink(row.client_id, row.preferred_entitlement_id)}>Xem gói đăng ký</Link> : "—" },
       ]} />
     {ambiguous && <Alert className="commerce-section" type="warning" showIcon
-      title="Key issuance could not be confirmed. Refresh and check the existing keys before issuing another." />}
+      title="Chưa xác nhận được việc cấp khóa. Hãy làm mới và kiểm tra khóa hiện có trước khi cấp khóa khác." />}
     {issuing && customer && <IssueKey customer={customer} close={() => setIssuing(false)} receive={setResult} ambiguous={() => setAmbiguous(true)} />}
     {result && <IssuedKeyDialog result={result} close={() => setResult(undefined)} />}
   </>;
@@ -68,16 +68,16 @@ function IssueKey({ customer, close, receive, ambiguous }: {
   customer: Customer; close: () => void; receive: (key: IssuedKey) => void; ambiguous: () => void;
 }) {
   const refresh = useCommerceRefresh();
-  return <ActionDrawer<IssueInput> title="Issue additional Universal key" action="Issue key" close={close}
+  return <ActionDrawer<IssueInput> title="Cấp thêm khóa đa gói" action="Cấp khóa" close={close}
     submit={async ({ label, expiry }) => {
       const date = expiry ? parseOperatorTime(expiry) : null;
-      if (date && (!Number.isFinite(date.getTime()) || date.getTime() <= Date.now())) throw new Error("Choose an expiry in the future.");
+      if (date && (!Number.isFinite(date.getTime()) || date.getTime() <= Date.now())) throw new Error("Chọn thời điểm hết hạn trong tương lai.");
       try {
         // The plaintext result stays in this open view. A query or mutation cache never receives it.
         const issued = await api.request<IssuedKey>(`${customerPath(customer.id)}/api-keys`, {
           method: "POST", body: { label: label?.trim() || undefined, expiresAt: date?.toISOString() },
         });
-        if (typeof issued?.apiKey !== "string" || !issued.apiKey || typeof issued.id !== "string") throw new Error("Issue result unavailable");
+        if (typeof issued?.apiKey !== "string" || !issued.apiKey || typeof issued.id !== "string") throw new Error("Không xem được kết quả cấp khóa");
         receive(issued);
       } catch (error) {
         if (error instanceof ApiError && error.statusCode >= 400 && error.statusCode < 500) throw error;
@@ -86,12 +86,12 @@ function IssueKey({ customer, close, receive, ambiguous }: {
         void refresh();
       }
     }}>
-    <p>Universally scoped keys are for advanced use. For a purchased package, use its restricted key.</p>
-    <Form.Item label="Label" name="label" rules={[{ max: 200 }]}>
+    <p>Khóa đa gói dành cho nhu cầu nâng cao. Với gói đã mua, hãy dùng khóa giới hạn đi kèm.</p>
+    <Form.Item label="Nhãn" name="label" rules={[{ max: 200 }]}>
       <Input maxLength={200} />
     </Form.Item>
-    <Form.Item label="Expiry (optional)" name="expiry"
-      rules={[{ validator: (_, value) => !value || parseOperatorTime(value).getTime() > Date.now() ? Promise.resolve() : Promise.reject(new Error("Choose a valid future date and time.")) }]}>
+    <Form.Item label="Hết hạn (không bắt buộc)" name="expiry"
+      rules={[{ validator: (_, value) => !value || parseOperatorTime(value).getTime() > Date.now() ? Promise.resolve() : Promise.reject(new Error("Chọn ngày giờ hợp lệ trong tương lai.")) }]}>
       <Input type="datetime-local" />
     </Form.Item>
   </ActionDrawer>;
@@ -102,24 +102,24 @@ function CopyValue({ value, name }: { value: string; name: string }) {
   const copy = async () => {
     try {
       await copyText(value);
-      message.success(`${name} copied.`);
+      message.success(`${name} đã được sao chép.`);
     } catch {
-      message.error("Clipboard access failed. Select and copy the value manually.");
+      message.error("Không truy cập được bộ nhớ tạm. Hãy chọn và sao chép giá trị thủ công.");
     }
   };
-  return <Space wrap><code>{value}</code><Button onClick={() => void copy()}>Copy {name}</Button></Space>;
+  return <Space wrap><code>{value}</code><Button onClick={() => void copy()}>Sao chép {name}</Button></Space>;
 }
 
 function GatewayBaseUrl() {
-  return gatewayBaseUrl ? <CopyValue name="Base URL" value={gatewayBaseUrl} /> : "Use the configured customer Gateway endpoint";
+  return gatewayBaseUrl ? <CopyValue name="Base URL" value={gatewayBaseUrl} /> : "Dùng điểm cuối Gateway đã cấu hình cho khách hàng";
 }
 
 function IssuedKeyDialog({ result, close }: { result: IssuedKey; close: () => void }) {
-  return <Modal title="Copy the new API key" open onCancel={close} mask={{ closable: false }} footer={<Button type="primary" onClick={close}>Done</Button>}>
-    <Alert type="warning" showIcon title="The API key cannot be revealed again after you close this window." />
+  return <Modal title="Sao chép khóa API mới" open onCancel={close} mask={{ closable: false }} footer={<Button type="primary" onClick={close}>Hoàn tất</Button>}>
+    <Alert type="warning" showIcon title="Khóa API chỉ hiển thị đến khi bạn đóng cửa sổ này." />
     <RecordDetails fields={[
-      ["TNS API key", <CopyValue name="API key" value={result.apiKey} />],
-      ["Gateway Base URL", <GatewayBaseUrl />],
+      ["Khóa API TNS", <CopyValue name="API key" value={result.apiKey} />],
+      ["URL cơ sở Gateway", <GatewayBaseUrl />],
     ]} />
   </Modal>;
 }
@@ -129,13 +129,13 @@ export function KeyDetail() {
   const query = useCommercePage<KeyRecord>(`${customerPath(customerId)}/api-keys`, 1, { keyId }, true, 30_000);
   if (query.isError) return <ErrorState error={query.error} retry={() => void query.refetch()} />;
   return <QueryContent query={query}>{page => page.data[0] ? <KeyRecordView key={keyId} record={page.data[0]} />
-    : <p>This API key is unavailable for this customer.</p>}</QueryContent>;
+    : <p>Khóa API này không khả dụng cho khách hàng.</p>}</QueryContent>;
 }
 
 const enforcement = (record: KeyRecord) => !record.live_gateway_policy_enforced
-  ? "Gateway execution is off. The policy is saved."
-  : record.gateway_mode === "internal" ? "Internal mode only authorizes restricted keys for eligible internal allocations."
-    : "Gateway applies this policy when evaluating eligible commercial subscriptions.";
+  ? "Chức năng thực thi Gateway đang tắt. Chính sách đã được lưu."
+  : record.gateway_mode === "internal" ? "Chế độ nội bộ chỉ cho phép khóa giới hạn của các phân bổ nội bộ đủ điều kiện."
+    : "Gateway áp dụng chính sách này khi xét gói đăng ký thương mại đủ điều kiện.";
 
 function KeyRecordView({ record }: { record: KeyRecord }) {
   const [editing, setEditing] = useState(false);
@@ -144,44 +144,44 @@ function KeyRecordView({ record }: { record: KeyRecord }) {
   const path = `${customerPath(record.client_id)}/api-keys/${record.id}`;
   return <>
     <PageTitle title={keyName(record)} description={keyKind(record)}
-      action={<Link to={`/customers/${record.client_id}?tab=keys`}>Customer API keys</Link>} />
+      action={<Link to={`/customers/${record.client_id}?tab=keys`}>Khóa API của khách hàng</Link>} />
     <section className="surface source-panel">
-      {!record.customer_active && <Alert type="warning" showIcon title="Customer disabled. This key cannot authenticate." />}
+      {!record.customer_active && <Alert type="warning" showIcon title="Tài khoản khách hàng đã bị tắt. Khóa này không thể xác thực." />}
       <RecordDetails fields={[
-        identifierField("Key ID", record.id),
-        ["Customer", <CustomerLink id={record.client_id} name={record.customer_name} />],
-        identifierField("Customer ID", record.client_id),
-        ["Status", <State value={lifecycleLabel(record.lifecycle_condition)} />],
-        ["Effective access", <EffectiveAccess customerId={record.client_id} keyId={record.id} />],
-        ["Scope", record.policy_type === "RESTRICTED" ? "Restricted to a single subscription" : "Universal"],
-        ["Preferred subscription", record.preferred_entitlement_id
-          ? <Link to={subscriptionLink(record.client_id, record.preferred_entitlement_id)}>View subscription</Link> : "None"],
-        identifierField("Preferred Entitlement ID", record.preferred_entitlement_id),
-        ["Automatic switching", record.auto_switch ? "Enabled" : "Disabled"],
-        ["Gateway policy", enforcement(record)],
-        ["Gateway Base URL", <GatewayBaseUrl />],
-        ["Created", when(record.created_at)],
-        ["Expires", record.expires_at ? when(record.expires_at) : "No expiry set"],
-        ["Revoked", when(record.revoked_at)],
+        identifierField("ID khóa", record.id),
+        ["Khách hàng", <CustomerLink id={record.client_id} name={record.customer_name} />],
+        identifierField("ID khách hàng", record.client_id),
+        ["Trạng thái", <State value={lifecycleLabel(record.lifecycle_condition)} />],
+        ["Quyền truy cập hiện tại", <EffectiveAccess customerId={record.client_id} keyId={record.id} />],
+        ["Phạm vi", record.policy_type === "RESTRICTED" ? "Giới hạn trong một gói đăng ký" : "Đa gói"],
+        ["Gói đăng ký ưu tiên", record.preferred_entitlement_id
+          ? <Link to={subscriptionLink(record.client_id, record.preferred_entitlement_id)}>Xem gói đăng ký</Link> : "Không có"],
+        identifierField("ID quyền sử dụng ưu tiên", record.preferred_entitlement_id),
+        ["Tự động chuyển gói", record.auto_switch ? "Đã bật" : "Đã tắt"],
+        ["Chính sách Gateway", enforcement(record)],
+        ["URL cơ sở Gateway", <GatewayBaseUrl />],
+        ["Ngày tạo", when(record.created_at)],
+        ["Hết hạn lúc", record.expires_at ? when(record.expires_at) : "Chưa đặt hạn"],
+        ["Đã thu hồi", when(record.revoked_at)],
       ]} />
       <Space wrap>
         {!record.package_key && record.lifecycle_condition === "ACTIVE" &&
-          <Button onClick={() => setEditing(true)}>Edit routing policy</Button>}
+          <Button onClick={() => setEditing(true)}>Sửa chính sách định tuyến</Button>}
         {record.lifecycle_condition !== "REVOKED" && <Button danger onClick={() => modal.confirm({
-          title: "Revoke API key?",
-          content: "This key will stop authenticating permanently. The customer's subscriptions and other keys keep their own access status.",
-          okText: "Revoke key", okButtonProps: { danger: true },
+          title: "Thu hồi khóa API?",
+          content: "Khóa sẽ ngừng xác thực vĩnh viễn. Các gói đăng ký và khóa khác của khách hàng giữ nguyên quyền truy cập.",
+          okText: "Thu hồi khóa", okButtonProps: { danger: true },
           onOk: async () => {
             try {
               await api.request(`${path}/revoke`, { method: "POST", body: {} });
               await refresh();
-              message.success("API key revoked.");
+              message.success("Đã thu hồi khóa API.");
             } catch (error) {
               message.error(errorText(error));
               throw error;
             }
           },
-        })}>Revoke API key</Button>}
+        })}>Thu hồi khóa API</Button>}
       </Space>
     </section>
     {editing && <PolicyEditor record={record} path={path} close={() => setEditing(false)} />}
@@ -193,7 +193,7 @@ interface PolicyInput { policyType: KeyRecord["policy_type"]; autoSwitch: boolea
 function PolicyEditor({ record, path, close }: { record: KeyRecord; path: string; close: () => void }) {
   const refresh = useCommerceRefresh();
   const { message } = App.useApp();
-  return <ActionDrawer<PolicyInput> title="Edit routing policy" action="Save policy" close={close}
+  return <ActionDrawer<PolicyInput> title="Sửa chính sách định tuyến" action="Lưu chính sách" close={close}
     initial={{ policyType: record.policy_type, autoSwitch: record.auto_switch, preferredEntitlementId: record.preferred_entitlement_id ?? undefined }}
     submit={async values => {
       await api.request(`${path}/policy`, { method: "PATCH", body: {
@@ -201,7 +201,7 @@ function PolicyEditor({ record, path, close }: { record: KeyRecord; path: string
         preferredEntitlementId: values.preferredEntitlementId ?? null,
       } });
       void refresh();
-      message.success("Routing policy saved.");
+      message.success("Đã lưu chính sách định tuyến.");
     }}>
     <p>{enforcement(record)}</p>
     <PolicyFields customerId={record.client_id} />
@@ -220,14 +220,14 @@ function PolicyFields({ customerId }: { customerId: string }) {
     value: row.id, label: `${row.plan_name} · v${row.version} · ${lifecycleLabel(row.lifecycle_condition)} · ${row.id.slice(0, 8)}`,
   })) ?? [];
   if (preferred && !options.some(option => option.value === preferred)) {
-    options.unshift(selected?.value === preferred ? selected : { value: preferred, label: "Current preferred subscription" });
+    options.unshift(selected?.value === preferred ? selected : { value: preferred, label: "Gói đăng ký đang được ưu tiên" });
   }
   return <>
-    <Form.Item label="Scope" name="policyType" rules={[{ required: true }]}>
-      <Select options={[{ value: "RESTRICTED", label: "Restricted" }, { value: "UNIVERSAL", label: "Universal" }]} />
+    <Form.Item label="Phạm vi" name="policyType" rules={[{ required: true }]}>
+      <Select options={[{ value: "RESTRICTED", label: "Giới hạn theo gói" }, { value: "UNIVERSAL", label: "Đa gói" }]} />
     </Form.Item>
-    {type === "UNIVERSAL" && <Form.Item label="Automatic switching" name="autoSwitch" valuePropName="checked"><Switch /></Form.Item>}
-    <Form.Item label="Preferred subscription" name="preferredEntitlementId" rules={[{ required: type === "RESTRICTED" || !auto }]}>
+    {type === "UNIVERSAL" && <Form.Item label="Tự động chuyển gói" name="autoSwitch" valuePropName="checked"><Switch /></Form.Item>}
+    <Form.Item label="Gói đăng ký ưu tiên" name="preferredEntitlementId" rules={[{ required: type === "RESTRICTED" || !auto }]}>
       <Select allowClear options={options} loading={query.isFetching} onChange={(_, option) => {
         if (!Array.isArray(option)) setSelected(option);
       }} />

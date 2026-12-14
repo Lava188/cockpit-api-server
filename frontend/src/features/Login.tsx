@@ -16,14 +16,13 @@ export function Login() {
   return (
     <main className="login-page">
       <div className="login-brand">
-        TN<span>{text.brand} / Admin</span>
+        TN<span>{text.brand} / Quản trị</span>
       </div>
       <section className="login-panel">
-        <div className="eyebrow">ADMINISTRATOR ACCESS</div>
-        <h1>Welcome back</h1>
-        <p>Sign in to manage your Shop TNS workspace.</p>
+        <h1>Đăng nhập quản trị</h1>
+        <p>Đăng nhập để quản lý hệ thống Shop TNS.</p>
         {desktop && <ConnectionSettings onReady={setReady} disabled={isPending} />}
-        {expired && <Alert role="status" type="warning" showIcon title="Your administrator session expired or was revoked. Sign in again." />}
+        {expired && <Alert role="status" type="warning" showIcon title="Phiên quản trị đã hết hạn hoặc bị thu hồi. Hãy đăng nhập lại." />}
         {error && <Alert role="alert" type="error" showIcon title={error} />}
         <Form
           layout="vertical"
@@ -39,7 +38,7 @@ export function Login() {
             try {
               const result = await authProvider.login({ login, password });
               if (result.success) navigate(result.redirectTo ?? "/", { replace: true });
-              else setError(result.error?.message || "Sign in failed.");
+              else setError(result.error?.message || "Đăng nhập thất bại.");
             } finally {
               setPending(false);
             }
@@ -49,10 +48,10 @@ export function Login() {
             name="login"
             label={text.login}
             rules={[
-              { required: true, message: "Enter your administrator login." },
+              { required: true, message: "Nhập tên đăng nhập quản trị." },
               {
                 pattern: /^[a-zA-Z0-9][a-zA-Z0-9@._+-]{2,199}$/,
-                message: "Use 3–200 supported login characters.",
+                message: "Tên đăng nhập phải có từ 3 đến 200 ký tự hợp lệ.",
               },
             ]}
             normalize={(v) => v.trim()}
@@ -63,16 +62,16 @@ export function Login() {
             name="password"
             label={text.password}
             rules={[
-              { required: true, message: "Enter your password." },
+              { required: true, message: "Nhập mật khẩu." },
               {
                 min: 12,
-                message: "Password must contain at least 12 characters.",
+                message: "Mật khẩu phải có ít nhất 12 ký tự.",
               },
               {
                 validator: (_, v) =>
                   !v || new TextEncoder().encode(v).length <= 1024
                     ? Promise.resolve()
-                    : Promise.reject(new Error("Password exceeds 1024 bytes.")),
+                    : Promise.reject(new Error("Mật khẩu vượt quá 1024 byte.")),
               },
             ]}
           >
@@ -83,11 +82,9 @@ export function Login() {
           </Button>
         </Form>
         <div className="login-note">
-          Authorized administrators only. Sessions stay in memory; reloading
-          requires signing in again.
+          Dành cho quản trị viên được cấp quyền. Khi tải lại trang, bạn cần đăng nhập lại.
         </div>
       </section>
-      <footer>Shop TNS · Administration workspace</footer>
     </main>
   );
 }

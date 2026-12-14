@@ -104,33 +104,33 @@ it("protects routes when no in-memory session exists", async () => {
   api.clear();
   mount();
   expect(
-    await screen.findByRole("heading", { name: "Welcome back" }),
+    await screen.findByRole("heading", { name: "Đăng nhập quản trị" }),
   ).toBeTruthy();
   expect(calls.some((c) => c.path.startsWith("/admin/categories"))).toBe(false);
 });
 it("lists categories with the server total and requests the next server page", async () => {
   mount();
   expect(await screen.findByText(category.name)).toBeTruthy();
-  expect(screen.getByText(/21 matching records/)).toBeTruthy();
-  fireEvent.click(screen.getByText("Next"));
+  expect(screen.getByText(/21 bản ghi phù hợp/)).toBeTruthy();
+  fireEvent.click(screen.getByText("Trang sau"));
   await waitFor(() =>
     expect(
       calls.some((c) => c.path === "/admin/categories?limit=20&offset=20&includeTotal=true"),
     ).toBe(true),
   );
   expect(await screen.findByText("Fixture 20")).toBeTruthy();
-  expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "Trang sau" }) as HTMLButtonElement).disabled).toBe(true);
 });
 it("creates a category through the form using actual fields", async () => {
   mount();
   await screen.findByText(category.name);
-  fireEvent.click(screen.getByText("Create category"));
+  fireEvent.click(screen.getByText("Tạo danh mục"));
   const drawer = screen.getByRole("dialog");
-  fireEvent.change(within(drawer).getByLabelText("Name"), {
+  fireEvent.change(within(drawer).getByLabelText("Tên"), {
     target: { value: "New fixture" },
   });
   fireEvent.click(
-    within(drawer).getByText("Create category", { selector: "button span" }),
+    within(drawer).getByText("Tạo danh mục", { selector: "button span" }),
   );
   await waitFor(() =>
     expect(
@@ -146,16 +146,16 @@ it("creates a category through the form using actual fields", async () => {
 it("edits name without requiring a code and warns about availability", async () => {
   mount();
   await screen.findByText(category.name);
-  fireEvent.click(screen.getAllByText("Edit")[0]);
+  fireEvent.click(screen.getAllByText("Sửa")[0]);
   const drawer = screen.getByRole("dialog");
-  expect(within(drawer).queryByLabelText("Code")).toBeNull();
+  expect(within(drawer).queryByLabelText("Mã")).toBeNull();
   expect(
-    within(drawer).getByText("Status changes affect catalog availability."),
+    within(drawer).getByText("Thay đổi trạng thái ảnh hưởng đến khả năng mở bán."),
   ).toBeTruthy();
-  fireEvent.change(within(drawer).getByLabelText("Name"), {
+  fireEvent.change(within(drawer).getByLabelText("Tên"), {
     target: { value: "Updated fixture" },
   });
-  fireEvent.click(within(drawer).getByText("Save changes"));
+  fireEvent.click(within(drawer).getByText("Lưu thay đổi"));
   await waitFor(() =>
     expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({
       name: "Updated fixture",
@@ -166,14 +166,14 @@ it("edits name without requiring a code and warns about availability", async () 
 });
 it("renders truthful Overview metrics and supports sidebar collapse", async () => {
   mount("/");
-  expect(await screen.findByRole("heading", { name: "Overview" })).toBeTruthy();
-  expect(await screen.findByText("No verified payments")).toBeTruthy();
-  const rate = screen.getByText("Success rate").closest("section")!;
-  expect(within(rate).getByText("Unavailable")).toBeTruthy();
-  expect(within(rate).getByText("0 completed out of 0 terminal attempts")).toBeTruthy();
-  fireEvent.click(screen.getByLabelText("Collapse sidebar"));
+  expect(await screen.findByRole("heading", { name: "Tổng quan" })).toBeTruthy();
+  expect(await screen.findByText("Chưa có thanh toán đã xác minh")).toBeTruthy();
+  const rate = screen.getByText("Tỷ lệ thành công").closest("section")!;
+  expect(within(rate).getByText("Không khả dụng")).toBeTruthy();
+  expect(within(rate).getByText("0 lượt hoàn tất trên 0 lượt đã kết thúc")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("Thu gọn thanh điều hướng"));
   expect(
-    screen.getByLabelText("Expand sidebar").getAttribute("aria-expanded"),
+    screen.getByLabelText("Mở rộng thanh điều hướng").getAttribute("aria-expanded"),
   ).toBe("false");
 });
 it("keeps audit identifiers in detail and copies the stored event ID", async () => {
@@ -193,12 +193,12 @@ it("keeps audit identifiers in detail and copies the stored event ID", async () 
   const writeText = vi.fn(async (_value: string) => {});
   vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText } } }));
   mount("/audit");
-  const timestamp = await screen.findByRole("link", { name: "2026-12-04 07:00:00" });
+  const timestamp = await screen.findByRole("link", { name: "04/12/2026 07:00:00" });
   expect(screen.queryByText(id)).toBeNull();
   fireEvent.click(timestamp);
-  fireEvent.click(await screen.findByRole("button", { name: "Copy Event ID" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sao chép ID sự kiện" }));
   expect(writeText).toHaveBeenCalledWith(id);
-  expect(screen.getByRole("link", { name: "Category" }).getAttribute("href")).toBe(`/catalog/categories/${id}`);
+  expect(screen.getByRole("link", { name: "Danh mục" }).getAttribute("href")).toBe(`/catalog/categories/${id}`);
 });
 it("shows Settings loading and retries an Admin API failure", async () => {
   const fetcher = globalThis.fetch;
@@ -217,22 +217,22 @@ it("shows Settings loading and retries an Admin API failure", async () => {
     })));
   }));
   mount("/settings");
-  await screen.findByText(/Loading/);
+  await screen.findByText(/Đang tải/);
   await waitFor(() => expect(finish).toBeTypeOf("function"));
   finish!(new Response("{}", { status: 503 }));
-  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("2,048 bytes per request")).toBeTruthy();
-  expect(screen.getByText("Admitted and pending Responses HTTP requests")).toBeTruthy();
-  expect(screen.getByText("16 per process in an execution mode")).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "Thử lại" }));
+  expect(await screen.findByText("2.048 byte mỗi yêu cầu")).toBeTruthy();
+  expect(screen.getByText("Yêu cầu HTTP Responses đã tiếp nhận và đang chờ")).toBeTruthy();
+  expect(screen.getByText("16 mỗi tiến trình ở chế độ thực thi")).toBeTruthy();
   expect(attempts).toBe(2);
 });
 it("shows category detail and loads related products by category", async () => {
   mount(`/catalog/categories/${category.id}`);
-  expect(await screen.findByText("Category details")).toBeTruthy();
-  expect((await screen.findByText("View filtered products")).getAttribute("href"))
+  expect(await screen.findByText("Chi tiết danh mục")).toBeTruthy();
+  expect((await screen.findByText("Xem sản phẩm thuộc danh mục")).getAttribute("href"))
     .toBe(`/catalog/products?categoryId=${category.id}`);
   expect(
-    await screen.findByText("No related products."),
+    await screen.findByText("Chưa có sản phẩm liên quan."),
   ).toBeTruthy();
   expect(calls.some(c => c.path.startsWith("/admin/products?") && c.path.includes(`categoryId=${category.id}`))).toBe(true);
 });
@@ -248,7 +248,7 @@ it("returns to Login when a category request reports a revoked session", async (
   );
   mount();
   expect(
-    await screen.findByRole("heading", { name: "Welcome back" }),
+    await screen.findByRole("heading", { name: "Đăng nhập quản trị" }),
   ).toBeTruthy();
   expect(api.hasSession()).toBe(false);
 });
@@ -263,9 +263,9 @@ it("shows authorization failure without discarding the session", async () => {
     ),
   );
   mount();
-  expect(await screen.findByText(/Access denied/)).toBeTruthy();
+  expect(await screen.findByText(/Truy cập bị từ chối/)).toBeTruthy();
   expect(api.hasSession()).toBe(true);
-  expect(screen.queryByText("Welcome back")).toBeNull();
+  expect(screen.queryByText("Đăng nhập quản trị")).toBeNull();
 });
 it("retains a failed category form and does not claim success", async () => {
   const original = globalThis.fetch;
@@ -279,31 +279,31 @@ it("retains a failed category form and does not claim success", async () => {
   );
   mount();
   await screen.findByText(category.name);
-  fireEvent.click(screen.getByText("Create category"));
+  fireEvent.click(screen.getByText("Tạo danh mục"));
   const drawer = screen.getByRole("dialog");
-  fireEvent.change(within(drawer).getByLabelText("Name"), {
+  fireEvent.change(within(drawer).getByLabelText("Tên"), {
     target: { value: "Retained name" },
   });
   fireEvent.click(
-    within(drawer).getByText("Create category", { selector: "button span" }),
+    within(drawer).getByText("Tạo danh mục", { selector: "button span" }),
   );
   expect(
-    await within(drawer).findByText(/conflicts with an existing record/),
+    await within(drawer).findByText(/xung đột với bản ghi hiện có/),
   ).toBeTruthy();
   expect(
-    (within(drawer).getByLabelText("Name") as HTMLInputElement).value,
+    (within(drawer).getByLabelText("Tên") as HTMLInputElement).value,
   ).toBe("Retained name");
-  expect(screen.queryByText("Category created.")).toBeNull();
+  expect(screen.queryByText("Đã tạo danh mục.")).toBeNull();
 });
 it("searches the server collection and uses the filtered total", async () => {
   mount();
   await screen.findByText(category.name);
-  fireEvent.change(screen.getByLabelText("Search categories"), {
+  fireEvent.change(screen.getByLabelText("Tìm danh mục"), {
     target: { value: "no-such-fixture" },
   });
   expect(
-    await screen.findByText(/No categories match these filters/),
+    await screen.findByText(/Không có danh mục phù hợp với bộ lọc/),
   ).toBeTruthy();
   expect(calls.some(c => c.path.startsWith("/admin/categories?") && c.path.includes("search=no-such-fixture"))).toBe(true);
-  expect(screen.getByText(/0 matching records/)).toBeTruthy();
+  expect(screen.getByText(/0 bản ghi phù hợp/)).toBeTruthy();
 });

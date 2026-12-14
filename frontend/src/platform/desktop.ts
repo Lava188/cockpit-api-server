@@ -8,21 +8,21 @@ interface Profile { origin: string; revision: number }
 export type Health = "reachable" | "readiness_unavailable";
 
 const failures: Record<string, string> = {
-  invalid_origin: "Enter an HTTPS server origin or an explicit loopback HTTP origin, without a path, credentials, query or fragment.",
-  unreachable: "Cannot reach the backend. Check the server address and whether the backend is running, then retry.",
-  tls: "The server’s TLS certificate or handshake could not be verified. Check the hostname and certificate chain.",
-  invalid_response: "The server returned an unsupported response. Check that the address points to the Shop TNS backend.",
-  backend_unavailable: "The server responded with an error. Check backend startup and PostgreSQL, then retry.",
-  redirect: "The server redirected the request. Enter the final backend origin directly.",
-  profile_changed: "The server connection changed. Reopen the app and sign in again.",
-  unsupported_request: "This request is outside the desktop Admin API scope.",
-  local: "The desktop connection settings could not be read or saved.",
+  invalid_origin: "Nhập địa chỉ máy chủ HTTPS hoặc HTTP loopback, chỉ gồm giao thức, tên máy chủ và cổng nếu có.",
+  unreachable: "Không kết nối được máy chủ. Hãy kiểm tra địa chỉ và tình trạng máy chủ rồi thử lại.",
+  tls: "Không xác minh được chứng chỉ hoặc quá trình bắt tay TLS. Hãy kiểm tra tên máy chủ và chuỗi chứng chỉ.",
+  invalid_response: "Máy chủ trả về phản hồi không được hỗ trợ. Hãy kiểm tra địa chỉ máy chủ Shop TNS.",
+  backend_unavailable: "Máy chủ trả về lỗi. Hãy kiểm tra quá trình khởi động máy chủ và PostgreSQL rồi thử lại.",
+  redirect: "Máy chủ đã chuyển hướng yêu cầu. Hãy nhập trực tiếp địa chỉ đích.",
+  profile_changed: "Kết nối máy chủ đã thay đổi. Hãy mở lại ứng dụng và đăng nhập lại.",
+  unsupported_request: "Yêu cầu nằm ngoài phạm vi API quản trị của ứng dụng máy tính.",
+  local: "Không thể đọc hoặc lưu cấu hình kết nối.",
 };
 
 export function connectionError(error: unknown) {
   return typeof error === "string" && Object.hasOwn(failures, error)
     ? failures[error]
-    : "The desktop connection could not complete this request. Try again.";
+    : "Không thể hoàn tất yêu cầu qua kết nối của ứng dụng máy tính. Hãy thử lại.";
 }
 
 let profile: Promise<Profile> | undefined;

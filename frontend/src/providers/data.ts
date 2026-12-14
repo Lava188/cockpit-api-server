@@ -25,7 +25,7 @@ export function catalogPath(resource: string, parent?: string, id?: string | num
     case "inventory":
       if (scope) return `/admin/plans/${scope}/inventory`;
   }
-  throw new Error("Catalog resource requires a valid scope.");
+  throw new Error("Tài nguyên danh mục cần phạm vi hợp lệ.");
 }
 export function catalogList<T>(resource: string, options: {
   limit: number;
@@ -50,7 +50,7 @@ export const dataProvider: DataProvider = {
     const selected: Filters = {};
     for (const filter of filters ?? []) {
       if (!("field" in filter) || !["eq", "contains"].includes(filter.operator))
-        throw new Error("Unsupported Catalog filter.");
+        throw new Error("Bộ lọc danh mục không được hỗ trợ.");
       selected[filter.field] = filter.value;
     }
     const page = await catalogList<any>(resource, {
@@ -77,6 +77,6 @@ export const dataProvider: DataProvider = {
     ),
   }),
   deleteOne: async () => {
-    throw new Error("Deletion is not supported by the Admin API");
+    throw new Error("API quản trị không hỗ trợ xóa mục này.");
   },
 };

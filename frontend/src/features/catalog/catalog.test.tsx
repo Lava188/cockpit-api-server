@@ -176,7 +176,7 @@ it("links a duplicate credential conflict to the existing Source", async () => {
     <Route path="/" element={<SourceActionError error={new ApiError(409,"Conflict","source_already_imported",existing)} close={close} />} />
     <Route path="/sources/:sourceId" element={<h1>Existing Source record</h1>} />
   </Routes></MemoryRouter>);
-  fireEvent.click(screen.getByRole("link",{name:"View existing Source"}));
+  fireEvent.click(screen.getByRole("link",{name:"Xem nguồn đã có"}));
   expect(await screen.findByRole("heading",{name:"Existing Source record"})).toBeTruthy();
   expect(close).toHaveBeenCalledOnce();
 });
@@ -185,14 +185,14 @@ it("shows lifecycle blockers and saves descriptive edits to a protected Source",
   lifecycleBlocker="BUSINESS_HISTORY";
   lifecycleStatus="DISABLED";
   mount("/sources/"+id(12));
-  const edit=await screen.findByRole("button",{name:"Edit Source"});
-  expect(screen.getByText(/Delete unavailable.*reservation/)).toBeTruthy();
-  expect(screen.queryByRole("button",{name:"Revalidate & Enable"})).toBeNull();
+  const edit=await screen.findByRole("button",{name:"Sửa nguồn"});
+  expect(screen.getByText(/Không thể xóa nguồn.*giữ chỗ/)).toBeTruthy();
+  expect(screen.queryByRole("button",{name:"Kiểm tra lại và bật"})).toBeNull();
   fireEvent.click(edit);
-  await screen.findByLabelText("Source name",{exact:true});
-  expect(screen.queryByLabelText("Replacement API key")).toBeNull();
-  change("Source name","Corrected display name");
-  fireEvent.click(screen.getByRole("button",{name:"Save Changes"}));
+  await screen.findByLabelText("Tên nguồn",{exact:true});
+  expect(screen.queryByLabelText("Khóa API thay thế")).toBeNull();
+  change("Tên nguồn","Corrected display name");
+  fireEvent.click(screen.getByRole("button",{name:"Lưu thay đổi"}));
   await waitFor(()=>expect(calls.find(call=>call.pathname===sourcePath && call.method==="PATCH")?.body)
     .toEqual({version:"831:"+id(12),name:"Corrected display name"}));
 });
@@ -200,12 +200,12 @@ it("shows lifecycle blockers and saves descriptive edits to a protected Source",
 it("confirms irreversible disposal before deleting an eligible disabled Source",async()=>{
   lifecycleStatus="DISABLED";
   mount("/sources/"+id(12));
-  fireEvent.click(await screen.findByRole("button",{name:"Delete Source"}));
+  fireEvent.click(await screen.findByRole("button",{name:"Xóa nguồn"}));
   const dialog=within(await screen.findByRole("dialog"));
-  expect(dialog.getByText(/cannot be undone/)).toBeTruthy();
+  expect(dialog.getByText(/không thể hoàn tác/)).toBeTruthy();
   expect(calls.some(call=>call.method==="DELETE")).toBe(false);
-  fireEvent.click(dialog.getByRole("button",{name:"Delete Source"}));
-  expect(await screen.findByRole("heading",{name:"Source Inventory"})).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button",{name:"Xóa nguồn"}));
+  expect(await screen.findByRole("heading",{name:"Kho nguồn"})).toBeTruthy();
   expect(calls.find(call=>call.pathname===sourcePath && call.method==="DELETE")?.body).toEqual({version:"831:"+id(12)});
 });
 
@@ -213,17 +213,17 @@ it("revalidates an eligible disabled Source using its saved connection", async (
   lifecycleStatus = "DISABLED";
   failEnable = true;
   mount("/sources/" + id(12));
-  fireEvent.click(await screen.findByRole("button", { name: "Revalidate & Enable" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Kiểm tra lại và bật" }));
   const dialog = within(await screen.findByRole("dialog"));
-  expect(dialog.getByText(/using its saved Base URL and key/)).toBeTruthy();
-  expect(dialog.getByText(/Customer Gateway approval and commercial eligibility/)).toBeTruthy();
-  expect(dialog.queryByLabelText("Replacement API key")).toBeNull();
-  fireEvent.click(dialog.getByRole("button", { name: "Revalidate & Enable" }));
-  expect(await dialog.findByText(/did not complete a text response/)).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Disable Source" })).toBeNull();
+  expect(dialog.getByText(/bằng URL cơ sở và khóa đã lưu/)).toBeTruthy();
+  expect(dialog.getByText(/Phê duyệt Gateway cho khách hàng và điều kiện kinh doanh/)).toBeTruthy();
+  expect(dialog.queryByLabelText("Khóa API thay thế")).toBeNull();
+  fireEvent.click(dialog.getByRole("button", { name: "Kiểm tra lại và bật" }));
+  expect(await dialog.findByText(/chưa hoàn tất phản hồi văn bản/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Tắt nguồn" })).toBeNull();
   failEnable = false;
-  fireEvent.click(dialog.getByRole("button", { name: "Revalidate & Enable" }));
-  expect(await screen.findByRole("button", { name: "Disable Source" })).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "Kiểm tra lại và bật" }));
+  expect(await screen.findByRole("button", { name: "Tắt nguồn" })).toBeTruthy();
   expect(calls.filter(call => call.pathname === sourcePath + "/enable").map(call => call.body))
     .toEqual([{ version: "831:" + id(12) }, { version: "831:" + id(12) }]);
   expect(calls.some(call => call.pathname.endsWith("/approved-endpoints"))).toBe(false);
@@ -233,37 +233,37 @@ it("explains how to correct an unsafe saved Source endpoint", async () => {
   lifecycleStatus = "DISABLED";
   lifecycleBlocker = "ENDPOINT_UNSAFE";
   mount("/sources/" + id(12));
-  expect(await screen.findByText(/Enable unavailable.*Edit the saved Base URL/)).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Revalidate & Enable" })).toBeNull();
+  expect(await screen.findByText(/Không thể bật nguồn.*Đổi URL cơ sở đã lưu/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Kiểm tra lại và bật" })).toBeNull();
 });
 
 it("validates a free-text Source URL and asks which reported model to test before saving", async () => {
   mount("/sources");
   expect(await screen.findByRole("link", { name: sourceName })).toBeTruthy();
-  expect(screen.getByText("Identity unresolved")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Import Source" }));
-  await screen.findByLabelText("Category", { exact: true });
-  change("Source name", "Inventory fixture");
-  await choose("Origin", "Externally purchased");
-  fireEvent.change(await screen.findByLabelText("Supplier reference", { exact: true }), { target: { value: "Invoice fixture" } });
-  fireEvent.mouseDown(screen.getByLabelText("Category", { exact: true }));
-  change("Category", category.name);
+  expect(screen.getByText("Chưa xác định định danh")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Nhập nguồn" }));
+  await screen.findByLabelText("Danh mục", { exact: true });
+  change("Tên nguồn", "Inventory fixture");
+  await choose("Loại nguồn", "Mua từ nhà cung cấp");
+  fireEvent.change(await screen.findByLabelText("Tham chiếu nhà cung cấp", { exact: true }), { target: { value: "Invoice fixture" } });
+  fireEvent.mouseDown(screen.getByLabelText("Danh mục", { exact: true }));
+  change("Danh mục", category.name);
   fireEvent.click(await screen.findByText(category.name, { selector: ".ant-select-item-option-content" }));
   await waitFor(() => expect(calls.some(call => call.pathname === "/admin/products" && call.query.get("categoryId") === category.id)).toBe(true));
-  await choose("Product", product.name);
+  await choose("Sản phẩm", product.name);
   await waitFor(() => expect(calls.some(call => call.pathname === productApi + "/service-tiers")).toBe(true));
-  await choose("Service tier", tier.name);
-  change("Base URL", baseUrl);
-  const key = screen.getByLabelText("Upstream API key", { exact: true });
+  await choose("Cấp dịch vụ", tier.name);
+  change("URL cơ sở", baseUrl);
+  const key = screen.getByLabelText("Khóa API nhà cung cấp", { exact: true });
   expect(key.getAttribute("type")).toBe("password");
-  change("Upstream API key", "synthetic-fixture-key");
-  const submit = screen.getByRole("button", { name: "Validate & Save Source" });
+  change("Khóa API nhà cung cấp", "synthetic-fixture-key");
+  const submit = screen.getByRole("button", { name: "Kiểm tra và lưu nguồn" });
   fireEvent.click(submit);
-  await screen.findByLabelText("Model for the response test", { exact: true });
-  await choose("Model for the response test", "Vendor/Native-v1");
+  await screen.findByLabelText("Mô hình dùng để thử phản hồi", { exact: true });
+  await choose("Mô hình dùng để thử phản hồi", "Vendor/Native-v1");
   await waitFor(() => expect(submit.classList.contains("ant-btn-loading")).toBe(false));
   fireEvent.click(submit);
-  expect(await screen.findByRole("button", { name: "Fetch Models" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Dò mô hình" })).toBeTruthy();
   const submissions=calls.filter(call => call.pathname === "/admin/sources/validate-and-save" && call.method === "POST");
   expect(submissions).toHaveLength(2);
   expect(submissions[0].body).toEqual({
@@ -274,24 +274,24 @@ it("validates a free-text Source URL and asks which reported model to test befor
   expect(await screen.findByText("Vendor/Native-v1")).toBeTruthy();
   expect(calls.some(call => call.pathname.endsWith("/approved-endpoints"))).toBe(false);
   expect(calls.some(call => call.pathname.endsWith("/discovery"))).toBe(false);
-  expect(screen.queryByLabelText("Upstream API key")).toBeNull();
+  expect(screen.queryByLabelText("Khóa API nhà cung cấp")).toBeNull();
 }, 60000);
 
 it("shows read-only models and keeps the last successful observation after a failed refresh", async () => {
   mount("/sources/" + id(12) + "?tab=models");
-  const fetch = await screen.findByRole("button", { name: "Fetch Models" });
+  const fetch = await screen.findByRole("button", { name: "Dò mô hình" });
   fireEvent.click(fetch);
   expect(await screen.findByText("Vendor/Native-v1")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: /create model|edit model/i })).toBeNull();
+  expect(screen.queryByRole("button", { name: /tạo mô hình|sửa mô hình/i })).toBeNull();
   await waitFor(() => expect(fetch.classList.contains("ant-btn-loading")).toBe(false));
   failRefresh = true;
   fireEvent.click(fetch);
-  expect(await screen.findByText("Previous successful observation")).toBeTruthy();
-  expect(await screen.findByText(/exceeds the 2 MiB decoded size limit/)).toBeTruthy();
+  expect(await screen.findByText("Ghi nhận thành công trước đó")).toBeTruthy();
+  expect(await screen.findByText(/vượt giới hạn 2 MiB sau giải mã/)).toBeTruthy();
   expect(screen.getByText("Vendor/Native-v1")).toBeTruthy();
-  fireEvent.click(screen.getByRole("tab", { name: "Eligibility & history" }));
-  expect(await screen.findByText("Canonical identity unresolved")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Declare identity" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: "Điều kiện & lịch sử" }));
+  expect(await screen.findByText("Chưa xác định định danh chuẩn")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Khai báo định danh" })).toBeTruthy();
 }, 60000);
 
 async function choose(label: string, optionName: string) {
@@ -302,25 +302,25 @@ async function choose(label: string, optionName: string) {
 it("loads later category options, preserves hierarchy and sends a scoped product create", async () => {
   mount("/catalog/products");
   await screen.findByText(product.name, { selector: "a" });
-  fireEvent.click(screen.getByText("Create product"));
-  const categoryField = await screen.findByLabelText("Category", { exact: true });
+  fireEvent.click(screen.getByText("Tạo sản phẩm"));
+  const categoryField = await screen.findByLabelText("Danh mục", { exact: true });
   const dialog = within(categoryField.closest<HTMLElement>('[role="dialog"]')!);
-  change("Name", "New product", dialog);
-  const picker = dialog.getByLabelText("Category", { exact: true });
+  change("Tên", "New product", dialog);
+  const picker = dialog.getByLabelText("Danh mục", { exact: true });
   fireEvent.mouseDown(picker);
   fireEvent.change(picker, { target: { value: category.name } });
   fireEvent.click(await screen.findByText(category.name, { selector: ".ant-select-item-option-content" }));
-  fireEvent.click(dialog.getByRole("button", { name: "Create product" }));
+  fireEvent.click(dialog.getByRole("button", { name: "Tạo sản phẩm" }));
   await waitFor(() => expect(calls.find(call => call.method === "POST")?.body).toEqual({
     name: "New product", categoryId: category.id, description: null, status: "ACTIVE",
   }));
   expect(calls.some(call => call.pathname === "/admin/categories" && call.query.get("offset") === "100")).toBe(true);
   fireEvent.click(screen.getByText(product.name, { selector: "a" }));
-  expect(await screen.findByRole("tab", { name: "General" })).toBeTruthy();
-  expect(screen.queryByRole("tab", { name: "Models" })).toBeNull();
-  fireEvent.click(screen.getByText("Service Tiers", { selector: '[role="tab"]' }));
+  expect(await screen.findByRole("tab", { name: "Thông tin chung" })).toBeTruthy();
+  expect(screen.queryByRole("tab", { name: "Mô hình" })).toBeNull();
+  fireEvent.click(screen.getByText("Cấp dịch vụ", { selector: '[role="tab"]' }));
   fireEvent.click(await screen.findByText(tier.name));
-  const filtered = await screen.findByText("View plans for this tier", { selector: "a" });
+  const filtered = await screen.findByText("Xem gói thuộc cấp này", { selector: "a" });
   fireEvent.click(filtered);
   expect(await screen.findByText(plan.name, { selector: "a" })).toBeTruthy();
   expect(calls.some(call => call.pathname === productApi + "/plans" && call.query.get("serviceTierId") === tier.id)).toBe(true);
@@ -328,11 +328,11 @@ it("loads later category options, preserves hierarchy and sends a scoped product
 
 async function createDrawer() {
   mount(`/catalog/plans?productId=${product.id}&serviceTierId=${tier.id}`);
-  fireEvent.click(await screen.findByRole("button", { name: "Create plan" }));
-  const duration = await screen.findByLabelText("Duration", { exact: true });
+  fireEvent.click(await screen.findByRole("button", { name: "Tạo gói dịch vụ" }));
+  const duration = await screen.findByLabelText("Thời hạn", { exact: true });
   const dialog = within(duration.closest<HTMLElement>('[role="dialog"]')!);
-  await choose("Duration unit", "Seconds");
-  change("Duration", "86401", dialog);
+  await choose("Đơn vị thời hạn", "giây");
+  change("Thời hạn", "86401", dialog);
   return dialog;
 }
 
@@ -341,14 +341,14 @@ const initialPosts = () => calls.filter(call => call.method === "POST" && call.p
 
 it("suggests a name, preserves an edit, and publishes the exact initial XTR price", async () => {
   const dialog = await createDrawer();
-  expect(dialog.queryByLabelText("Code")).toBeNull();
-  expect(dialog.getByLabelText("Name")).toHaveProperty("value", "Standard tier - 1 day 1 second");
-  change("Name", "Owner HTTPS acceptance", dialog);
-  change("Duration", "86402", dialog);
-  expect(dialog.getByLabelText("Name")).toHaveProperty("value", "Owner HTTPS acceptance");
-  change("Initial price (XTR)", version.price_amount, dialog);
-  fireEvent.click(dialog.getByRole("button", { name: "Create and publish plan" }));
-  const detail = within(await screen.findByRole("dialog", { name: "Plan version details" }));
+  expect(dialog.queryByLabelText("Mã")).toBeNull();
+  expect(dialog.getByLabelText("Tên")).toHaveProperty("value", "Standard tier - 1 ngày 1 giây");
+  change("Tên", "Owner HTTPS acceptance", dialog);
+  change("Thời hạn", "86402", dialog);
+  expect(dialog.getByLabelText("Tên")).toHaveProperty("value", "Owner HTTPS acceptance");
+  change("Giá ban đầu (XTR)", version.price_amount, dialog);
+  fireEvent.click(dialog.getByRole("button", { name: "Tạo và phát hành gói" }));
+  const detail = within(await screen.findByRole("dialog", { name: "Chi tiết phiên bản gói" }));
   expect(await detail.findByText(`${version.price_amount} XTR`)).toBeTruthy();
   expect(planPosts().map(call => call.body)).toEqual([{
     code: expect.stringMatching(/^PLAN_[0-9A-F]{32}$/), name: "Owner HTTPS acceptance", serviceTierId: tier.id, durationSeconds: 86402,
@@ -360,10 +360,10 @@ it("suggests a name, preserves an edit, and publishes the exact initial XTR pric
 
 it("creates a Plan without a Version when initial publication is switched off", async () => {
   const dialog = await createDrawer();
-  fireEvent.click(dialog.getByRole("switch", { name: "Publish initial version" }));
-  await waitFor(() => expect(dialog.queryByLabelText("Initial price (XTR)")).toBeNull());
-  fireEvent.click(dialog.getByRole("button", { name: "Create plan" }));
-  expect(await screen.findByRole("heading", { name: "Standard tier - 1 day 1 second" })).toBeTruthy();
+  fireEvent.click(dialog.getByRole("switch", { name: "Phát hành phiên bản đầu tiên" }));
+  await waitFor(() => expect(dialog.queryByLabelText("Giá ban đầu (XTR)")).toBeNull());
+  fireEvent.click(dialog.getByRole("button", { name: "Tạo gói dịch vụ" }));
+  expect(await screen.findByRole("heading", { name: "Standard tier - 1 ngày 1 giây" })).toBeTruthy();
   expect(planPosts()).toHaveLength(1);
   expect(initialPosts()).toHaveLength(0);
 });
@@ -371,13 +371,13 @@ it("creates a Plan without a Version when initial publication is switched off", 
 it("keeps the saved Plan and retries only initial publication after a rejected write", async () => {
   initialStatus = "rejected";
   const dialog = await createDrawer();
-  change("Initial price (XTR)", "0", dialog);
-  fireEvent.click(dialog.getByRole("button", { name: "Create and publish plan" }));
-  expect(await dialog.findByText("Plan created. Initial publication is pending.")).toBeTruthy();
-  expect(dialog.getByRole("link", { name: "Open saved Plan" }).getAttribute("href")).toBe("/catalog/plans/" + newPlanId);
+  change("Giá ban đầu (XTR)", "0", dialog);
+  fireEvent.click(dialog.getByRole("button", { name: "Tạo và phát hành gói" }));
+  expect(await dialog.findByText("Đã tạo gói và đang chờ phát hành phiên bản đầu tiên.")).toBeTruthy();
+  expect(dialog.getByRole("link", { name: "Mở gói đã lưu" }).getAttribute("href")).toBe("/catalog/plans/" + newPlanId);
   initialStatus = "success";
-  fireEvent.click(dialog.getByRole("button", { name: "Publish initial version" }));
-  expect(await screen.findByRole("dialog", { name: "Plan version details" })).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "Phát hành phiên bản đầu tiên" }));
+  expect(await screen.findByRole("dialog", { name: "Chi tiết phiên bản gói" })).toBeTruthy();
   expect(planPosts()).toHaveLength(1);
   expect(initialPosts()).toHaveLength(2);
 });
@@ -385,10 +385,10 @@ it("keeps the saved Plan and retries only initial publication after a rejected w
 it("recovers a committed creation by Code without retrying either write", async () => {
   createStatus = "committed-but-lost";
   const dialog = await createDrawer();
-  change("Initial price (XTR)", "0", dialog);
-  fireEvent.click(dialog.getByRole("button", { name: "Create and publish plan" }));
-  fireEvent.click(await dialog.findByRole("button", { name: "Check for created Plan" }));
-  expect(await dialog.findByText("The Plan was found. Check its version history before publishing.")).toBeTruthy();
+  change("Giá ban đầu (XTR)", "0", dialog);
+  fireEvent.click(dialog.getByRole("button", { name: "Tạo và phát hành gói" }));
+  fireEvent.click(await dialog.findByRole("button", { name: "Kiểm tra gói đã tạo" }));
+  expect(await dialog.findByText("Đã tìm thấy gói. Hãy kiểm tra lịch sử phiên bản trước khi phát hành.")).toBeTruthy();
   expect(planPosts()).toHaveLength(1);
   expect(initialPosts()).toHaveLength(0);
   const body = planPosts()[0].body as { code: string };
@@ -398,14 +398,14 @@ it("recovers a committed creation by Code without retrying either write", async 
 it("retries an unconfirmed creation only on request and with the original Code and terms", async () => {
   createStatus = "lost";
   const dialog = await createDrawer();
-  change("Initial price (XTR)", "0", dialog);
-  fireEvent.click(dialog.getByRole("button", { name: "Create and publish plan" }));
-  fireEvent.click(await dialog.findByRole("button", { name: "Check for created Plan" }));
-  const retry = await dialog.findByRole("button", { name: "Retry same creation" });
+  change("Giá ban đầu (XTR)", "0", dialog);
+  fireEvent.click(dialog.getByRole("button", { name: "Tạo và phát hành gói" }));
+  fireEvent.click(await dialog.findByRole("button", { name: "Kiểm tra gói đã tạo" }));
+  const retry = await dialog.findByRole("button", { name: "Thử lại yêu cầu tạo" });
   expect(planPosts()).toHaveLength(1);
   createStatus = "success";
   fireEvent.click(retry);
-  await dialog.findByText("Plan created. Initial publication is pending.");
+  await dialog.findByText("Đã tạo gói và đang chờ phát hành phiên bản đầu tiên.");
   expect(planPosts()).toHaveLength(2);
   expect(planPosts()[0].body).toEqual(planPosts()[1].body);
   expect(initialPosts()).toHaveLength(0);
@@ -414,22 +414,22 @@ it("retries an unconfirmed creation only on request and with the original Code a
 it("finds an initial Version after an ambiguous response without publishing twice", async () => {
   initialStatus = "committed-but-lost";
   const dialog = await createDrawer();
-  change("Initial price (XTR)", "0", dialog);
-  fireEvent.click(dialog.getByRole("button", { name: "Create and publish plan" }));
-  expect(await dialog.findByText("Plan created. Publication could not be confirmed.")).toBeTruthy();
-  expect(dialog.queryByRole("button", { name: "Publish initial version" })).toBeNull();
-  fireEvent.click(dialog.getByRole("button", { name: "Check version history" }));
-  expect(await screen.findByRole("dialog", { name: "Plan version details" })).toBeTruthy();
+  change("Giá ban đầu (XTR)", "0", dialog);
+  fireEvent.click(dialog.getByRole("button", { name: "Tạo và phát hành gói" }));
+  expect(await dialog.findByText("Đã tạo gói. Chưa xác nhận được việc phát hành.")).toBeTruthy();
+  expect(dialog.queryByRole("button", { name: "Phát hành phiên bản đầu tiên" })).toBeNull();
+  fireEvent.click(dialog.getByRole("button", { name: "Kiểm tra lịch sử phiên bản" }));
+  expect(await screen.findByRole("dialog", { name: "Chi tiết phiên bản gói" })).toBeTruthy();
   expect(planPosts()).toHaveLength(1);
   expect(initialPosts()).toHaveLength(1);
 });
 
 it.each([
-  ["/catalog/categories/" + category.id, [["Category ID", category.id]]],
-  ["/catalog/products/" + product.id, [["Product ID", product.id], ["Category ID", category.id]]],
-  [`/catalog/tiers?productId=${product.id}&tierId=${tier.id}`, [["Service Tier ID", tier.id], ["Product ID", product.id]]],
-  [planRoute, [["Plan ID", plan.id], ["Product ID", product.id], ["Service Tier ID", tier.id], ["Published Plan Version ID", version.id]]],
-  ["/sources/" + id(12), [["Source ID", id(12)], ["Current Credential Revision ID", id(13)]]],
+  ["/catalog/categories/" + category.id, [["ID danh mục", category.id]]],
+  ["/catalog/products/" + product.id, [["ID sản phẩm", product.id], ["ID danh mục", category.id]]],
+  [`/catalog/tiers?productId=${product.id}&tierId=${tier.id}`, [["ID cấp dịch vụ", tier.id], ["ID sản phẩm", product.id]]],
+  [planRoute, [["ID gói dịch vụ", plan.id], ["ID sản phẩm", product.id], ["ID cấp dịch vụ", tier.id], ["ID phiên bản đã phát hành", version.id]]],
+  ["/sources/" + id(12), [["ID nguồn", id(12)], ["ID phiên bản thông tin truy cập hiện tại", id(13)]]],
 ])("copies authoritative identifiers for %s", async (path, identifiers) => {
   const copy = vi.fn(async (_value: string) => {});
   const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
@@ -437,14 +437,14 @@ it.each([
   try {
     mount(path);
     for (const [name, value] of identifiers) {
-      const button = await screen.findByRole("button", { name: `Copy ${name}` });
+      const button = await screen.findByRole("button", { name: `Sao chép ${name}` });
       const row = (await screen.findByText(name, { selector: ".ant-descriptions-item-label, .ant-descriptions-item-label > span" })).closest("tr")!;
       expect(within(row).getByText(value, { selector: "code" })).toBeTruthy();
       expect(row.contains(button)).toBe(true);
       fireEvent.click(button);
       await waitFor(() => expect(copy).toHaveBeenLastCalledWith(value));
     }
-    expect(screen.queryByText("Technical details", { selector: "summary" })).toBeNull();
+    expect(screen.queryByText("Chi tiết kỹ thuật", { selector: "summary" })).toBeNull();
     if (path.startsWith("/sources/")) expect(calls.filter(call => call.pathname.endsWith("/profiles"))).toHaveLength(1);
   } finally {
     if (previous) Object.defineProperty(navigator, "clipboard", previous);
@@ -454,38 +454,38 @@ it.each([
 
 it("loads Source credential revision only when entering Overview from Models", async () => {
   mount(`/sources/${id(12)}?tab=models`);
-  expect(await screen.findByRole("button", { name: "Fetch Models" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Dò mô hình" })).toBeTruthy();
   expect(calls.some(call => call.pathname.endsWith("/profiles"))).toBe(false);
-  fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
-  expect(await screen.findByRole("button", { name: "Copy Current Credential Revision ID" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: "Tổng quan" }));
+  expect(await screen.findByRole("button", { name: "Sao chép ID phiên bản thông tin truy cập hiện tại" })).toBeTruthy();
   expect(calls.filter(call => call.pathname.endsWith("/profiles"))).toHaveLength(1);
 });
 
 it("distinguishes the exact historical Plan Version ID from its parent and published version", async () => {
   published = true;
   mount(planRoute + "?versionId=" + version.id);
-  const detail = within(await screen.findByRole("dialog", { name: "Plan version details" }));
-  expect(await detail.findByRole("button", { name: "Copy Plan Version ID" })).toBeTruthy();
+  const detail = within(await screen.findByRole("dialog", { name: "Chi tiết phiên bản gói" }));
+  expect(await detail.findByRole("button", { name: "Sao chép ID phiên bản gói" })).toBeTruthy();
   expect(detail.getAllByText(version.id, { selector: "code" })).toHaveLength(1);
   expect(detail.getAllByText(plan.id, { selector: "code" })).toHaveLength(1);
   expect(detail.queryByText(inheritedVersion.id, { selector: "code" })).toBeNull();
-  const first = detail.getByText("Plan Version ID", { selector: ".ant-descriptions-item-label > span" });
+  const first = detail.getByText("ID phiên bản gói", { selector: ".ant-descriptions-item-label > span" });
   expect(Array.from(first.closest("table")!.querySelectorAll(".ant-descriptions-item-label"), node => node.textContent).slice(0, 6))
-    .toEqual(["Plan Version ID", "Parent Plan ID", "Version", "Status", "Price", "Duration"]);
+    .toEqual(["ID phiên bản gói", "ID gói dịch vụ", "Phiên bản", "Trạng thái", "Giá", "Thời hạn"]);
 });
 
 it("shows historical model rights in a read-only version detail", async () => {
   mount(planRoute + "?versionId=" + version.id);
-  const detail = within(await screen.findByRole("dialog", { name: "Plan version details" }));
-  expect(await detail.findByText("Historical explicit rights")).toBeTruthy();
+  const detail = within(await screen.findByRole("dialog", { name: "Chi tiết phiên bản gói" }));
+  expect(await detail.findByText("Quyền mô hình được chỉ định trước đây")).toBeTruthy();
   expect(detail.getByText(model.public_model_id)).toBeTruthy();
   expect(detail.queryByRole("textbox")).toBeNull();
 });
 
 it("opens the General tab from a former Models deep link without Catalog model requests", async () => {
   mount(`/catalog/products/${product.id}?tab=models`);
-  expect(await screen.findByRole("tab", { name: "General", selected: true })).toBeTruthy();
-  expect(screen.queryByRole("tab", { name: "Models" })).toBeNull();
+  expect(await screen.findByRole("tab", { name: "Thông tin chung", selected: true })).toBeTruthy();
+  expect(screen.queryByRole("tab", { name: "Mô hình" })).toBeNull();
   expect(calls.some(call => call.pathname.includes("/models"))).toBe(false);
 });
 
@@ -503,11 +503,11 @@ it("loads fresh Catalog data after a new administrator session replaces the curr
 
 it("edits tier requirements alongside the supported mutable fields", async () => {
   mount(`/catalog/tiers?productId=${product.id}&tierId=${tier.id}`);
-  fireEvent.click(await screen.findByText("Edit service tier", { selector: "button span" }));
-  const policyInput = await screen.findByLabelText("Reset policy reference", { exact: true });
+  fireEvent.click(await screen.findByText("Sửa cấp dịch vụ", { selector: "button span" }));
+  const policyInput = await screen.findByLabelText("Mã tham chiếu chính sách đặt lại", { exact: true });
   const dialog = within(policyInput.closest<HTMLElement>('[role="dialog"]')!);
-  change("Reset policy reference", "  fixture-reset-policy  ", dialog);
-  fireEvent.click(dialog.getByRole("button", { name: "Save changes" }));
+  change("Mã tham chiếu chính sách đặt lại", "  fixture-reset-policy  ", dialog);
+  fireEvent.click(dialog.getByRole("button", { name: "Lưu thay đổi" }));
   await waitFor(() => expect(calls.find(call => call.method === "PATCH")).toMatchObject({
     pathname: productApi + "/service-tiers/" + tier.id,
     body: {
@@ -521,55 +521,55 @@ it("edits tier requirements alongside the supported mutable fields", async () =>
 it("reviews inherited access and exact XTR, retains a conflict and refreshes published history", async () => {
   publicationStatus = 409;
   mount(planRoute);
-  fireEvent.click(await screen.findByRole("button", { name: "Publish new version" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Phát hành phiên bản mới" }));
   const dialog = within(await screen.findByRole("dialog"));
-  change("Price amount (XTR)", version.price_amount, dialog);
-  await waitFor(() => expect(dialog.getByRole("button", { name: "Review publication" })).not.toHaveProperty("disabled", true));
+  change("Giá (XTR)", version.price_amount, dialog);
+  await waitFor(() => expect(dialog.getByRole("button", { name: "Xem lại trước khi phát hành" })).not.toHaveProperty("disabled", true));
   expect(dialog.queryByRole("combobox")).toBeNull();
-  fireEvent.click(dialog.getByRole("button", { name: "Review publication" }));
-  expect(await dialog.findByRole("heading", { name: "Review publication" })).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "Xem lại trước khi phát hành" }));
+  expect(await dialog.findByRole("heading", { name: "Xem lại trước khi phát hành" })).toBeTruthy();
   expect(dialog.getByText("9007199254740993 XTR")).toBeTruthy();
-  expect(dialog.getByText("1 day 1 second")).toBeTruthy();
+  expect(dialog.getByText("1 ngày 1 giây")).toBeTruthy();
   expect(dialog.getByText(product.name)).toBeTruthy();
   expect(dialog.getByText(tier.name)).toBeTruthy();
-  expect(dialog.getByText("Eligible models are inherited from the assigned Source.")).toBeTruthy();
+  expect(dialog.getByText("Các mô hình đủ điều kiện được kế thừa từ nguồn được gán.")).toBeTruthy();
   expect(calls.some(call => call.method === "POST")).toBe(false);
-  fireEvent.click(dialog.getByRole("button", { name: "Publish version" }));
-  expect(await dialog.findByText(/conflicts with an existing record/)).toBeTruthy();
-  fireEvent.click(dialog.getByRole("button", { name: "Back to edit" }));
-  expect(dialog.getByLabelText("Price amount (XTR)")).toHaveProperty("value", version.price_amount);
+  fireEvent.click(dialog.getByRole("button", { name: "Phát hành phiên bản" }));
+  expect(await dialog.findByText(/xung đột với bản ghi hiện có/)).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "Quay lại chỉnh sửa" }));
+  expect(dialog.getByLabelText("Giá (XTR)")).toHaveProperty("value", version.price_amount);
   publicationStatus = 201;
-  fireEvent.click(dialog.getByRole("button", { name: "Review publication" }));
-  fireEvent.click(await dialog.findByRole("button", { name: "Publish version" }));
+  fireEvent.click(dialog.getByRole("button", { name: "Xem lại trước khi phát hành" }));
+  fireEvent.click(await dialog.findByRole("button", { name: "Phát hành phiên bản" }));
   await waitFor(() => expect(calls.filter(call => call.pathname === planApi + "/versions" && call.method === "POST").map(call => call.body))
     .toEqual(Array.from({ length: 2 }, () => ({
       priceAmount: version.price_amount, currency: "XTR", durationSeconds: 86401, serviceTierId: tier.id,
     }))));
-  const versionDrawer = within(await screen.findByRole("dialog", { name: "Plan version details" }));
+  const versionDrawer = within(await screen.findByRole("dialog", { name: "Chi tiết phiên bản gói" }));
   expect(await versionDrawer.findByText(tier.name, { exact: false })).toBeTruthy();
-  expect(versionDrawer.getByText("Eligible models are inherited from the assigned Source.")).toBeTruthy();
+  expect(versionDrawer.getByText("Các mô hình đủ điều kiện được kế thừa từ nguồn được gán.")).toBeTruthy();
   expect(calls.some(call => call.pathname.includes("/models"))).toBe(false);
   expect(versionDrawer.queryByRole("textbox")).toBeNull();
 });
 
 it.each([
-  [0, "0 eligible allowance units"],
-  [3, "3 eligible allowance units"],
-  ["failed", "Inventory unavailable."],
-  ["not-applicable", "Inventory is not applicable for new sales until the catalog is eligible."],
+  [0, "0 đơn vị hạn mức đủ điều kiện"],
+  [3, "3 đơn vị hạn mức đủ điều kiện"],
+  ["failed", "Không xem được tồn kho."],
+  ["not-applicable", "Tồn kho chỉ áp dụng cho giao dịch mới khi danh mục đủ điều kiện mở bán."],
 ] as const)("displays the server inventory state for %s", async (state, label) => {
   inventory = state;
   mount(planRoute);
   expect(await screen.findByText(label, { exact: false })).toBeTruthy();
   expect(calls.every(call => call.method === "GET")).toBe(true);
-  if (state === "failed") expect(screen.queryByText(/eligible allowance units/)).toBeNull();
+  if (state === "failed") expect(screen.queryByText(/đơn vị hạn mức đủ điều kiện/)).toBeNull();
 });
 
 it("does not request public stock or offer publication on historical Credit plans", async () => {
   legacy = true;
   mount(planRoute);
-  expect(await screen.findByText(/Inventory is not applicable to historical Credit plans/)).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Publish new version" })).toBeNull();
+  expect(await screen.findByText(/Tồn kho không áp dụng cho các gói Credit cũ/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Phát hành phiên bản mới" })).toBeNull();
   expect(calls.some(call => call.pathname.endsWith("/inventory"))).toBe(false);
 });
 
@@ -577,7 +577,7 @@ it("checks duration bounds and exact XTR without floating point conversion", () 
   expect(durationSeconds("3650", "days")).toBe(315360000);
   expect(durationSeconds("3651", "days")).toBeNull();
   expect(durationSeconds("0.5", "hours")).toBeNull();
-  expect(durationLabel(90061)).toBe("1 day 1 hour 1 minute 1 second");
+  expect(durationLabel(90061)).toBe("1 ngày 1 giờ 1 phút 1 giây");
   expect(validPrice("9223372036854775807")).toBe(true);
   expect(validPrice("9223372036854775808")).toBe(false);
 });

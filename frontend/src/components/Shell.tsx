@@ -16,29 +16,35 @@ import {
   BarChartOutlined,
   FileSearchOutlined,
   SettingOutlined,
+  KeyOutlined,
+  SolutionOutlined,
+  ShopOutlined,
+  UserOutlined,
 } from "@ant-design/icons";
 import { useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
 import type { Identity } from "../api/contracts";
 import { api, errorText } from "../api/client";
 import { desktop } from "../platform/desktop";
-const operationLabels: Record<string, string> = { usage: "Usage & Executions", audit: "Audit Logs", settings: "Settings" };
+import { codeLabel, text } from "../text";
+const operationLabels: Record<string, string> = { usage: "Sử dụng & lượt chạy", audit: "Nhật ký quản trị", settings: "Cài đặt" };
 const commerceLabels: Record<string, string> = {
-  orders: "Orders & Payments", customers: "Customers", subscriptions: "Subscriptions", keys: "API Keys",
+  orders: "Đơn hàng & thanh toán", customers: "Khách hàng", subscriptions: "Gói đăng ký", keys: "Khóa API",
 };
 export function Shell() {
   const [collapsed, setCollapsed] = useState(false);
+  const [narrow, setNarrow] = useState(false);
   const location = useLocation(),
     navigate = useNavigate(),
     identity = useGetIdentity<Identity>({ queryOptions: { queryKey: ["admin-identity", api.sessionRevision()] } }),
     logout = useLogout(),
     { message } = App.useApp();
   const catalogLabels: Record<string, string> = {
-    categories: "Categories", products: "Products", tiers: "Service Tiers", plans: "Plans & Pricing",
+    categories: "Danh mục", products: "Sản phẩm", tiers: "Cấp dịch vụ", plans: "Gói dịch vụ & giá",
   };
   const [, section, module, record] = location.pathname.split("/");
   const catalog = section === "catalog" && catalogLabels[module];
-  const supply = section === "sources" ? "Source Inventory" : section === "suppliers" ? "Suppliers" : undefined;
+  const supply = section === "sources" ? "Kho nguồn" : section === "suppliers" ? "Nhà cung cấp" : undefined;
   const commerce = commerceLabels[section];
   const operations = operationLabels[section];
   return (
@@ -47,122 +53,126 @@ export function Shell() {
         event.preventDefault();
         document.getElementById("main")?.focus();
       } : undefined}>
-        Skip to main content
+        Chuyển đến nội dung chính
       </a>
       <Layout.Sider
         theme="light"
-        width={228}
-        collapsedWidth={60}
+        width={246}
+        collapsedWidth={64}
         collapsed={collapsed}
         breakpoint="md"
-        onBreakpoint={setCollapsed}
+        onBreakpoint={(broken) => {
+          setNarrow(broken);
+          setCollapsed(broken);
+        }}
         trigger={null}
         className="sidebar"
+        id="admin-sidebar"
       >
         <div className="brand">
           <b>TN</b>
           {!collapsed && (
             <div>
-              Shop TNS<small>Administration</small>
+              {text.brand}<small>{text.admin}</small>
             </div>
           )}
         </div>
-        <Menu
-          mode="inline"
-          triggerSubMenuAction="click"
-          inlineCollapsed={collapsed}
-          selectedKeys={[catalog ? module : supply || commerce || operations ? section : "overview"]}
-          defaultOpenKeys={["catalog"]}
-          onClick={({ key }) =>
-            navigate(key === "overview" ? "/" : (["sources", "suppliers"].includes(key) || Object.hasOwn(commerceLabels, key) ||
-              Object.hasOwn(operationLabels, key)) ? `/${key}` : `/catalog/${key}`)
-          }
-          items={[
-            {
-              type: "group",
-              label: "Workspace",
-              children: [
-                {
-                  key: "overview",
-                  icon: <DashboardOutlined aria-hidden="true" />,
-                  label: "Overview",
-                },
-              ],
-            },
-            {
-              type: "group",
-              label: "Commerce",
-              children: [
-                {
-                  key: "catalog",
-                  icon: <FolderOutlined aria-hidden="true" />,
-                  label: "Catalog",
-                  children: [
-                    {
-                      key: "categories",
-                      icon: <AppstoreOutlined aria-hidden="true" />,
-                      label: "Categories",
-                    },
-                    { key: "products", label: catalogLabels.products, icon: <InboxOutlined aria-hidden="true" /> },
-                    { key: "tiers", label: catalogLabels.tiers, icon: <ApartmentOutlined aria-hidden="true" /> },
-                    { key: "plans", label: catalogLabels.plans, icon: <TagsOutlined aria-hidden="true" /> },
-                  ],
-                },
-                {
-                  key: "orders", label: "Orders & Payments",
-                  icon: <ShoppingOutlined aria-hidden="true" />,
-                },
-              ],
-            },
-            {
-              type: "group",
-              label: "Customers",
-              children: [
-                {
-                  key: "customers", label: "Customers",
-                  icon: <TeamOutlined aria-hidden="true" />,
-                },
-                { key: "subscriptions", label: "Subscriptions" },
-                { key: "keys", label: "API Keys" },
-              ],
-            },
-            {
-              type: "group",
-              label: "Supply",
-              children: [
-                {
-                  key: "sources", label: "Source Inventory",
-                  icon: <CloudServerOutlined aria-hidden="true" />,
-                },
-                { key: "suppliers", label: "Suppliers" },
-              ],
-            },
-            {
-              type: "group",
-              label: "Operations",
-              children: [
-                {
-                  key: "usage", label: operationLabels.usage,
-                  icon: <BarChartOutlined aria-hidden="true" />,
-                },
-                { key: "audit", label: operationLabels.audit, icon: <FileSearchOutlined aria-hidden="true" /> },
-                { key: "settings", label: operationLabels.settings, icon: <SettingOutlined aria-hidden="true" /> },
-              ],
-            },
-          ]}
-        />
+        <nav aria-label="Điều hướng quản trị">
+          <Menu
+            mode="inline"
+            triggerSubMenuAction="click"
+            selectedKeys={[catalog ? module : supply || commerce || operations ? section : "overview"]}
+            defaultOpenKeys={["catalog"]}
+            onClick={({ key }) => {
+              navigate(key === "overview" ? "/" : (["sources", "suppliers"].includes(key) || Object.hasOwn(commerceLabels, key) ||
+                Object.hasOwn(operationLabels, key)) ? `/${key}` : `/catalog/${key}`);
+              if (narrow) setCollapsed(true);
+            }}
+            items={[
+              {
+                type: "group",
+                label: "Không gian quản trị",
+                children: [
+                  {
+                    key: "overview",
+                    icon: <DashboardOutlined aria-hidden="true" />,
+                    label: "Tổng quan",
+                  },
+                ],
+              },
+              {
+                type: "group",
+                label: "Kinh doanh",
+                children: [
+                  {
+                    key: "catalog",
+                    popupClassName: "admin-menu-popup",
+                    icon: <FolderOutlined aria-hidden="true" />,
+                    label: "Danh mục kinh doanh",
+                    children: [
+                      {
+                        key: "categories",
+                        icon: <AppstoreOutlined aria-hidden="true" />,
+                        label: "Danh mục",
+                      },
+                      { key: "products", label: catalogLabels.products, icon: <InboxOutlined aria-hidden="true" /> },
+                      { key: "tiers", label: catalogLabels.tiers, icon: <ApartmentOutlined aria-hidden="true" /> },
+                      { key: "plans", label: catalogLabels.plans, icon: <TagsOutlined aria-hidden="true" /> },
+                    ],
+                  },
+                  {
+                    key: "orders", label: "Đơn hàng & thanh toán",
+                    icon: <ShoppingOutlined aria-hidden="true" />,
+                  },
+                ],
+              },
+              {
+                type: "group",
+                label: "Khách hàng",
+                children: [
+                  {
+                    key: "customers", label: "Khách hàng",
+                    icon: <TeamOutlined aria-hidden="true" />,
+                  },
+                  { key: "subscriptions", icon: <SolutionOutlined aria-hidden="true" />, label: "Gói đăng ký" },
+                  { key: "keys", icon: <KeyOutlined aria-hidden="true" />, label: "Khóa API" },
+                ],
+              },
+              {
+                type: "group",
+                label: "Nguồn cung",
+                children: [
+                  {
+                    key: "sources", label: "Kho nguồn",
+                    icon: <CloudServerOutlined aria-hidden="true" />,
+                  },
+                  { key: "suppliers", icon: <ShopOutlined aria-hidden="true" />, label: "Nhà cung cấp" },
+                ],
+              },
+              {
+                type: "group",
+                label: "Vận hành",
+                children: [
+                  {
+                    key: "usage", label: operationLabels.usage,
+                    icon: <BarChartOutlined aria-hidden="true" />,
+                  },
+                  { key: "audit", label: operationLabels.audit, icon: <FileSearchOutlined aria-hidden="true" /> },
+                  { key: "settings", label: operationLabels.settings, icon: <SettingOutlined aria-hidden="true" /> },
+                ],
+              },
+            ]}
+          />
+        </nav>
         <div className="sidebar-footer">
-          <Tooltip title={identity.data?.display_name || "Administrator"}>
-            <span>
-              {collapsed
-                ? "Admin"
-                : identity.data?.display_name ||
-                  identity.data?.login ||
-                  "Administrator"}
-            </span>
+          <Tooltip title={identity.data?.display_name || identity.data?.login || "Quản trị viên"}>
+            <span className="sidebar-avatar"><UserOutlined aria-hidden="true" /></span>
           </Tooltip>
           {!collapsed && (
-            <small>{identity.data?.role || "Identity loading"}</small>
+            <div className="sidebar-user">
+              <strong>{identity.data?.display_name || identity.data?.login || "Quản trị viên"}</strong>
+              <small>{identity.data ? codeLabel(identity.data.role) : "Đang tải tài khoản…"}</small>
+            </div>
           )}
         </div>
       </Layout.Sider>
@@ -170,8 +180,9 @@ export function Shell() {
         <Layout.Header className="app-header">
           <div>
             <Button
-              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+              aria-label={collapsed ? "Mở rộng thanh điều hướng" : "Thu gọn thanh điều hướng"}
               aria-expanded={!collapsed}
+              aria-controls="admin-sidebar"
               type="text"
               icon={
                 collapsed ? (
@@ -180,44 +191,45 @@ export function Shell() {
                   <MenuFoldOutlined aria-hidden="true" />
                 )
               }
-              onClick={() => setCollapsed((v) => !v)}
+              onClick={() => setCollapsed(value => !value)}
             />
             <Breadcrumb
               items={
                 catalog
                   ? [
-                      { title: "Catalog" },
+                      { title: "Danh mục kinh doanh" },
                       { title: catalog },
                       {
                         title:
                           record
-                            ? "Detail"
+                            ? "Chi tiết"
                             : undefined,
                       },
                     ].filter((i) => i.title)
-                  : supply ? [{ title: "Supply" }, { title: supply }, ...(module ? [{ title: "Detail" }] : [])]
+                  : supply ? [{ title: "Nguồn cung" }, { title: supply }, ...(module ? [{ title: "Chi tiết" }] : [])]
                     : commerce ? [
-                      ...(section === "customers" ? [] : [{ title: section === "orders" ? "Commerce" : "Customers" }]),
-                      { title: commerce }, ...(module ? [{ title: "Detail" }] : []),
-                    ] : operations ? [{ title: "Operations" }, { title: operations }, ...(module ? [{ title: "Detail" }] : [])]
-                      : [{ title: "Workspace" }, { title: "Overview" }]
+                      ...(section === "customers" ? [] : [{ title: section === "orders" ? "Kinh doanh" : "Khách hàng" }]),
+                      { title: commerce }, ...(module ? [{ title: "Chi tiết" }] : []),
+                    ] : operations ? [{ title: "Vận hành" }, { title: operations }, ...(module ? [{ title: "Chi tiết" }] : [])]
+                      : [{ title: "Không gian quản trị" }, { title: "Tổng quan" }]
               }
             />
           </div>
           <Button
             icon={<LogoutOutlined aria-hidden="true" />}
+            aria-label="Đăng xuất"
             loading={logout.isPending}
             onClick={() =>
               logout.mutate(undefined, {
                 onSuccess: (r) => {
                   if (!r.success)
-                    message.error(r.error?.message || "Logout failed. Retry.");
+                    message.error(r.error?.message || "Đăng xuất thất bại. Hãy thử lại.");
                 },
                 onError: (e) => message.error(errorText(e)),
               })
             }
           >
-            Log out
+            <span className="logout-label">Đăng xuất</span>
           </Button>
         </Layout.Header>
         <main id="main" tabIndex={-1} className="workspace">

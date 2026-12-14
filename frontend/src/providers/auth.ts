@@ -16,7 +16,7 @@ export const authProvider: AuthProvider = {
       api.clear();
       return {
         success: false,
-        error: { name: "Sign in failed", message: errorText(error) },
+        error: { name: "Đăng nhập thất bại", message: errorText(error) },
       };
     }
   },
@@ -29,7 +29,7 @@ export const authProvider: AuthProvider = {
     } catch (error) {
       return {
         success: false,
-        error: { name: "Logout failed", message: errorText(error) },
+        error: { name: "Đăng xuất thất bại", message: errorText(error) },
       };
     }
   },

@@ -195,6 +195,10 @@ test('SePay HTTP uses signed raw bytes and protects customer and admin routes', 
   await operate('refund-confirm', { ...refundIdentity, providerReference: 'refund-fixture-7042', refundedVnd: '129,000' }, 400);
   await operate('refund-confirm', { ...refundIdentity, providerReference: 'refund-fixture-7042', refundedVnd: String(amount), expectedRevision: -1 }, 400);
   await operate('refund-confirm', { ...refundIdentity, providerReference: 'refund-fixture-7042', refundedVnd: String(amount), expectedRevision: '1' }, 400);
+  await operate('refund-confirm', { ...refundIdentity, providerReference: 'refund-fixture-7042', refundedVnd: String(amount), expectedRevision: 2147483648 }, 400);
+  await request('/admin/sepay/payouts?account=' + bankAccount, 400, { token: session.token });
+  assert.deepEqual(await request('/admin/sepay/payouts?account=' + bankAccount + '&reference=refund-none', 200, { token: session.token }),
+    { status: 'not_found' });
   await operate('conflict-ack', refundIdentity, 400);
   const refunded = await operate('refund-confirm', { ...refundIdentity, providerReference: 'refund-fixture-7042', refundedVnd: String(amount) });
   assert.equal(refunded.status, 'refunded');

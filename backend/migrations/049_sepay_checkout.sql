@@ -860,7 +860,7 @@ DECLARE
 BEGIN
   IF jsonb_typeof(request) IS DISTINCT FROM 'object' OR page_limit NOT BETWEEN 1 AND 100
     THEN RAISE EXCEPTION 'Invalid SePay request' USING ERRCODE='22023'; END IF;
-  IF action IN ('review','assign','retry','refund_claim','refund_handover','refund_confirm','refund_correct','conflict_ack') THEN
+  IF action IN ('review','payout_lookup','assign','retry','refund_claim','refund_handover','refund_confirm','refund_correct','conflict_ack') THEN
     actor:=(request->>'actorId')::uuid;
     IF NOT EXISTS (SELECT 1 FROM public.admin_users WHERE id=actor AND active AND role='ADMIN' FOR SHARE) THEN
       RAISE EXCEPTION 'SePay operator unavailable' USING ERRCODE='42501';
@@ -876,7 +876,7 @@ BEGIN
     SELECT * INTO shop FROM public.sepay_orders WHERE reference=reference_key AND channel='telegram';
     IF FOUND THEN PERFORM pg_advisory_xact_lock(hashtextextended('shop-tns:telegram-user:'||shop.owner,0)); END IF;
   END IF;
-  IF action NOT IN ('catalog','history','notices') THEN
+  IF action NOT IN ('catalog','history','notices','payout_lookup') THEN
     PERFORM public.commerce_lock();
     checked:=clock_timestamp();
     PERFORM public.sepay_expire(checked);
@@ -1088,6 +1088,18 @@ BEGIN
     RETURN public.sepay_order_result(shop);
   END IF;
 
+  -- One reference's current owner, so the dashboard can take over a voided reference by naming that void.
+  IF action='payout_lookup' THEN
+    refunded_reference:=request->>'bankReference';
+    IF (length(refunded_reference) BETWEEN 1 AND 128 AND refunded_reference !~ '[[:cntrl:]]') IS DISTINCT FROM true
+      THEN RAISE EXCEPTION 'Invalid payout lookup' USING ERRCODE='22023'; END IF;
+    SELECT * INTO latest FROM public.sepay_refund_payouts WHERE (account,bank_reference)=(account_key,refunded_reference)
+      ORDER BY revision DESC LIMIT 1;
+    IF NOT FOUND THEN RETURN '{"status":"not_found"}'; END IF;
+    RETURN jsonb_build_object('status','ok','reference',latest.bank_reference,'revision',latest.revision,
+      'transactionId',latest.transaction_id,'amountVnd',latest.amount_vnd::text,'voided',latest.amount_vnd=0);
+  END IF;
+
   IF action='review' THEN
     SELECT coalesce(jsonb_agg(q.result),'[]') INTO orders FROM (
       SELECT public.sepay_order_result(s) AS result FROM public.sepay_orders s JOIN public.commerce_orders o ON o.id=s.order_id
@@ -1161,12 +1173,7 @@ BEGIN
           OR EXISTS (SELECT 1 FROM public.sepay_refund_payouts p WHERE (p.account,p.transaction_id)=(t.account,t.transaction_id)
             AND p.bank_reference ILIKE search_pattern))),
         'openOrders',(SELECT count(*) FROM public.sepay_orders WHERE status IN ('pending','expired','paid','review','refund_pending')),
-        'pageSize',page_limit,
-        -- References currently voided (latest revision 0), which may be recorded on the right transfer.
-        'voidedPayouts',(SELECT coalesce(jsonb_agg(jsonb_build_object('account',vp.account,'reference',vp.bank_reference,
-            'revision',vp.revision,'transactionId',vp.transaction_id) ORDER BY vp.bank_reference),'[]')
-          FROM (SELECT DISTINCT ON (p.account,p.bank_reference) p.account,p.bank_reference,p.revision,p.amount_vnd,p.transaction_id
-            FROM public.sepay_refund_payouts p ORDER BY p.account,p.bank_reference,p.revision DESC) vp WHERE vp.amount_vnd=0))
+        'pageSize',page_limit)
       INTO orders_summary
       FROM public.sepay_transfer_dispositions d JOIN public.sepay_transfers t USING(account,transaction_id)
       LEFT JOIN public.sepay_orders s ON s.reference=d.reference;
@@ -1265,15 +1272,15 @@ BEGIN
           -- A reference voided (amount 0) on another transfer may be recorded on the right one, but only
           -- by naming that void's revision: an old or retried confirmation cannot reclaim it later.
           IF latest.amount_vnd>0 OR latest.transaction_id=transfer_key
-            OR (request->>'expectedRevision')::integer IS DISTINCT FROM latest.revision THEN
+            OR (request->>'expectedRevision')::bigint IS DISTINCT FROM latest.revision THEN
             RETURN '{"status":"conflict","reason":"REFUND_REFERENCE_USED"}'; END IF;
         END IF;
         IF action='refund_correct' THEN
           IF latest.transaction_id IS DISTINCT FROM transfer_key THEN RETURN '{"status":"conflict","reason":"PAYOUT_NOT_FOUND"}'; END IF;
           -- A correction names the revision it replaces; a retried request that already applied is harmless.
-          IF latest.revision=(request->>'expectedRevision')::integer+1 AND latest.amount_vnd=amount AND latest.confirmed_by=actor
+          IF latest.revision=(request->>'expectedRevision')::bigint+1 AND latest.amount_vnd=amount AND latest.confirmed_by=actor
             THEN RETURN public.sepay_transfer_result(transfer,disposition); END IF;
-          IF latest.revision IS DISTINCT FROM (request->>'expectedRevision')::integer
+          IF latest.revision IS DISTINCT FROM (request->>'expectedRevision')::bigint
             THEN RETURN '{"status":"conflict","reason":"PAYOUT_CHANGED"}'; END IF;
         END IF;
         IF disposition.status<>'refund_pending' AND NOT (action='refund_correct' AND disposition.status='refunded')

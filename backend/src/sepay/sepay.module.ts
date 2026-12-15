@@ -60,6 +60,10 @@ class SePayWebhookController {
 class SePayAdminController {
   constructor(private readonly checkout: SePayCheckoutService) {}
 
+  @Get('payouts') payout(@Req() r: AdminRequest, @Query() query: Record<string, unknown>) {
+    return this.checkout.payoutLookup(r.admin.id, query);
+  }
+
   @Get('review') review(@Req() r: AdminRequest, @Query() query: Record<string, unknown>) { return this.checkout.review(r.admin.id, query); }
 
   @Post('orders/:reference/:action') @HttpCode(200)

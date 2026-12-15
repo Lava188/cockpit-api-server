@@ -194,9 +194,10 @@ test('SePay shares Commerce reservations and grants through committed transfers'
   const rest = { account, transactionId: 'tg-rest', actorId };
   assert.equal((await call('refund_claim', rest)).claimed, true);
   // Taking over a voided reference must name the void's revision: an old or retried confirmation cannot reclaim it.
-  assert.deepEqual((await call('review', { actorId })).summary.voidedPayouts,
-    [{ account, reference: 'tg-r2', revision: 1, transactionId: 'tg-short' }]);
-  for (const stale of [{}, { expectedRevision: 0 }, { expectedRevision: 2 }]) {
+  assert.deepEqual(await call('payout_lookup', { actorId, account, bankReference: 'tg-r2' }),
+    { status: 'ok', reference: 'tg-r2', revision: 1, transactionId: 'tg-short', amountVnd: '0', voided: true });
+  assert.equal((await call('payout_lookup', { actorId, account, bankReference: 'tg-none' })).status, 'not_found');
+  for (const stale of [{}, { expectedRevision: 0 }, { expectedRevision: 2 }, { expectedRevision: 2147483647 }]) {
     assert.equal((await call('refund_confirm', { ...rest, ...stale, bankReference: 'tg-r2', refundedVnd: '29000' })).reason,
       'REFUND_REFERENCE_USED');
   }
@@ -207,7 +208,10 @@ test('SePay shares Commerce reservations and grants through committed transfers'
     'refunded');
   assert.equal((await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r2', refundedVnd: '2000',
     expectedRevision: 1 })).reason, 'REFUND_REFERENCE_USED');
-  assert.deepEqual((await call('review', { actorId })).summary.voidedPayouts, []);
+  assert.equal((await call('payout_lookup', { actorId, account, bankReference: 'tg-r2' })).voided, false);
+  // The largest revision token is compared without overflowing.
+  assert.equal((await call('refund_correct', { ...rest, bankReference: 'tg-r2', expectedRevision: 2147483647,
+    refundedVnd: '29000' })).reason, 'PAYOUT_CHANGED');
   const tgRefunded = await call('lookup', { ...tgBuyer, reference: tg.reference });
   assert.deepEqual([tgRefunded.status, tgRefunded.refundedVnd, tgRefunded.receivedVnd], ['refunded', '129000', '129000']);
   assert.deepEqual(tgRefunded.refundReferences, ['tg-r1', 'tg-r1b', 'tg-r1c', 'tg-r2']);
@@ -397,7 +401,7 @@ test('SePay shares Commerce reservations and grants through committed transfers'
   const openOrders = (await db.pool.query(
     "SELECT count(*)::integer AS count FROM sepay_orders WHERE status IN ('pending','expired','paid','review','refund_pending')")).rows[0].count;
   assert.deepEqual(audit.summary, { attention: audit.transfers.length, openOrders, refundedMatches: 8, pageSize: 30,
-    refundPending: 0, refundPendingVnd: '0', refunded: 8, refundedVnd: '903001', voidedPayouts: [] });
+    refundPending: 0, refundPendingVnd: '0', refunded: 8, refundedVnd: '903001' });
   // Each lane pages on its own and the refund history is searchable by any payout reference.
   const second = await call('review', { actorId, limit: 1, refundedOffset: 1 });
   assert.equal(second.refunds.length, 1);

@@ -375,7 +375,7 @@ function noticeFor(state, mismatch, amount) {
     ].filter(fact => fact && fact[1]),
     steps: refunded ? [["Kiểm tra lịch sử giao dịch ngân hàng của bạn."], ["Để mua gói, bấm ", "Chọn gói mới", "."]] : !mismatch ? [
       ["", "Không chuyển thêm", " cho mã đơn này."],
-      ["Shop TNS sẽ báo khi đã hoàn đủ."],
+      ["Trang đơn hàng này tự cập nhật khi đã hoàn đủ. Nếu đóng trang, mở lại bằng mã khôi phục."],
       ["Giữ mã đơn hàng nếu cần liên hệ hỗ trợ."],
     ] : [
       ["", "Không chuyển thêm", " cho mã đơn này."],

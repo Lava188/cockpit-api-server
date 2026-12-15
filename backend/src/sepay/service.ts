@@ -330,6 +330,16 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
     return this.call('review', page);
   }
 
+  /** The current owner of one payout reference; a voided one may be recorded on the right transfer by naming its revision. */
+  async payoutLookup(actorId: string, query: Record<string, unknown>) {
+    this.requireEnabled();
+    const { account, reference } = query;
+    if (typeof account !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account) || typeof reference !== 'string'
+      || !reference.trim() || reference.trim().length > 128 || /[\p{Cc}\p{Cf}]/u.test(reference)) throw new BadRequestException();
+    const result = await this.call<{ status: string }>('payout_lookup', { actorId, account, bankReference: reference.trim() });
+    return result.status === 'ok' ? result : { status: 'not_found' };
+  }
+
   private async adminResult(action: string, data: Record<string, unknown>) {
     const result = await this.call<{ status: string; claimed?: boolean }>(action, data);
     if (result.status === 'not_found') throw new NotFoundException();
@@ -394,7 +404,9 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
     // A correction (and reusing a voided reference) names the payout revision it replaces,
     // so a stale drawer cannot overwrite or reclaim a newer one.
     const expectedRevision = details.expectedRevision;
-    const validRevision = Number.isSafeInteger(expectedRevision) && (expectedRevision as number) >= 0;
+    // Revisions are PostgreSQL integers.
+    const validRevision = Number.isSafeInteger(expectedRevision) && (expectedRevision as number) >= 0
+      && (expectedRevision as number) <= 2147483647;
     if (expectedRevision !== undefined && !validRevision) throw new BadRequestException();
     if (operation === 'refund-confirm' && validReference && /^[1-9]\d{0,15}$/.test(refundedVnd)) {
       return this.adminResult('refund_confirm', {

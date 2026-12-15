@@ -52,7 +52,6 @@ type ReviewTransfer = {
 type Summary = {
   attention?: number; openOrders?: number; refundedMatches?: number; pageSize?: number;
   refundPending: number; refundPendingVnd: string; refunded: number; refundedVnd: string;
-  voidedPayouts?: { account: string; reference: string; revision: number; transactionId: string }[];
 };
 type Review = { orders: ReviewOrder[]; transfers: ReviewTransfer[]; refunds?: ReviewTransfer[]; summary?: Summary };
 type ReviewAction = { kind: "retry"; order: ReviewOrder } |
@@ -424,7 +423,10 @@ function SourcePicker() {
 
 type ActionFields = {
   sourceId?: string; reference?: string; providerReference?: string; refundedVnd?: string; payoutRevision?: number;
+  voidRevision?: number;
 };
+type PayoutLookup = { status: string; revision?: number; transactionId?: string; voided?: boolean };
+type RefundResult = { status?: string; amountVnd?: string | number | null; refundPaidVnd?: string | null };
 type Payout = NonNullable<ReviewTransfer["refundPayouts"]>[number];
 
 /** Picks the payout to correct and pins the revision seen at that moment, so a later refetch cannot change what is replaced. */
@@ -441,13 +443,11 @@ function PayoutPicker({ payouts, value, onChange }: { payouts: Payout[]; value?:
 function ReconciliationAction({ action, review, close }: { action: ReviewAction; review: Review; close: () => void }) {
   const refresh = useCommerceRefresh();
   const { message } = App.useApp();
-  // Voided references as they were when the drawer opened; taking one over names that exact void.
-  const [voided] = useState(() => review.summary?.voidedPayouts ?? []);
 
-  async function submit(path: string, body: object, success: string) {
+  async function submit(path: string, body: object, success: string | ((result: RefundResult) => string)) {
     try {
-      await api.request(path, { method: "POST", body });
-      void message.success(success);
+      const result = await api.request<RefundResult>(path, { method: "POST", body });
+      void message.success(typeof success === "string" ? success : success(result ?? {}));
     } finally {
       await refresh();
     }
@@ -481,21 +481,19 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
     : handover ? "Nhận bàn giao hoàn tiền" : acknowledging ? "Đánh dấu đã kiểm tra"
     : correcting ? "Sửa số tiền một lần hoàn" : "Bắt đầu hoàn tiền thủ công";
   const left = remaining(current ?? transfer);
-  const takeover = (reference?: string) => voided.find(entry => entry.account === transfer.account
-    && entry.reference === reference?.trim() && entry.transactionId !== transfer.transactionId);
 
   return <ActionDrawer<ActionFields> title={title} action={title} close={close} danger={!assigning}
     ready={Boolean(eligible)}
-    submit={({ reference, providerReference, refundedVnd, payoutRevision }) => assigning
+    submit={({ reference, providerReference, refundedVnd, payoutRevision, voidRevision }) => assigning
       ? submit(orderPath(reference!.trim()) + "/assign", identity, "Đã ghi nhận yêu cầu đối soát giao dịch.")
       : submit(`${root}/transfers/${kind}`, confirming || correcting
         ? { ...identity, providerReference: providerReference!.trim(), refundedVnd: String(parseVnd(refundedVnd, correcting)),
           ...(correcting ? { expectedRevision: payoutRevision }
-            : takeover(providerReference) ? { expectedRevision: takeover(providerReference)!.revision } : {}) }
+            : voidRevision !== undefined ? { expectedRevision: voidRevision } : {}) }
         : handover ? { ...identity, expectedClaimedAt: transfer.refundClaimedAt }
         : acknowledging ? { ...identity, conflictDigest: transfer.conflictDigest } : identity,
-        confirming ? (parseVnd(refundedVnd) === left ? "Đã hoàn đủ. Khách sẽ được báo."
-          : `Đã ghi nhận. Còn ${amount(String(left - parseVnd(refundedVnd)!))} cần hoàn.`)
+        // The toast follows what the server recorded, so a replayed request never claims a refund it did not complete.
+        confirming ? confirmedText
           : correcting ? "Đã sửa số tiền của lần hoàn. Bản ghi trước vẫn được lưu lại."
           : handover ? "Bạn đã nhận bàn giao khoản hoàn này." : acknowledging ? "Đã đánh dấu đã kiểm tra."
           : "Bạn đã nhận xử lý khoản hoàn này. Chỉ bạn được xác nhận hoàn tiền.")}>
@@ -527,7 +525,8 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
         rules={[{ required: true, whitespace: true, message: "Nhập mã tham chiếu giao dịch hoàn tiền." }]}>
         <Input maxLength={128} autoComplete="off" />
       </Form.Item>
-      <VoidedNotice find={takeover} />
+      <VoidedLookup account={transfer.account} transactionId={transfer.transactionId} />
+      <Form.Item name="voidRevision" hidden><Input /></Form.Item>
     </> : correcting ? <>
       <p>Chọn lần hoàn bị ghi sai và nhập lại đúng số tiền ngân hàng đã chuyển. Nhập 0 nếu mã đó không phải là một lần hoàn hoặc bị ghi nhầm sang giao dịch khác; sau đó có thể ghi mã đó cho đúng giao dịch. Bản ghi cũ vẫn được giữ để đối chiếu.</p>
       {awaitingRefund(transfer) || <p><strong>Khoản này đang ở trạng thái đã hoàn.</strong> Nếu số tiền đúng nhỏ hơn số đã nhận, khoản sẽ mở lại thành "Đang hoàn tiền" và khách được báo lại khi hoàn đủ.</p>}
@@ -559,9 +558,24 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
   </ActionDrawer>;
 }
 
-/** Tells the operator a typed reference was voided on another transfer and will be recorded here instead. */
-function VoidedNotice({ find }: { find: (reference?: string) => { transactionId: string } | undefined }) {
-  const entry = find(Form.useWatch<string | undefined>("providerReference"));
+function confirmedText(result: RefundResult) {
+  if (result.status?.toLowerCase() === "refunded") return "Đã hoàn đủ. Khách sẽ được báo.";
+  const due = /^\d+$/.test(String(result.amountVnd ?? "")) && /^\d+$/.test(String(result.refundPaidVnd ?? "0"))
+    ? BigInt(String(result.amountVnd)) - BigInt(String(result.refundPaidVnd ?? "0")) : undefined;
+  return due !== undefined && due > 0n ? `Đã ghi nhận. Còn ${amount(String(due))} cần hoàn.` : "Đã ghi nhận lần hoàn.";
+}
+
+/**
+ * Looks up the typed reference. If it was voided on another transfer, pins that void's revision so the
+ * reference is recorded here only while it is still that same void.
+ */
+function VoidedLookup({ account, transactionId }: { account: string; transactionId: string }) {
+  const form = Form.useFormInstance<ActionFields>();
+  const typed = useDebouncedSearch(Form.useWatch<string | undefined>("providerReference", form) ?? "").trim();
+  const lookup = useCommerceRead<PayoutLookup>(`${root}/payouts?${new URLSearchParams({ account, reference: typed })}`,
+    typed.length > 0 && typed.length <= 128);
+  const entry = typed && lookup.data?.voided && lookup.data.transactionId !== transactionId ? lookup.data : undefined;
+  useEffect(() => { form.setFieldValue("voidRevision", entry?.revision); }, [form, entry?.revision]);
   return entry ? <p className="sepay-muted">Mã này trước đây bị ghi nhầm cho giao dịch {entry.transactionId} và đã được huỷ ở đó. Lần này sẽ ghi mã cho giao dịch hiện tại.</p> : null;
 }
 

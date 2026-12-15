@@ -166,7 +166,7 @@ $OutputEncoding = [Text.UTF8Encoding]::new($false)
 if ($LASTEXITCODE -ne 0) { throw 'Pilot Admin setup failed' }
 ```
 
-The resulting checkpoint must be `047_telegram_settlement_safety.sql`. Keep migration authority in the administration session. Provision private pilot application secrets separately from staging and retain them across restarts. The runtime roles have no direct pilot ledger writes and Gateway runtime lacks settlement authority.
+The resulting checkpoint must be `047_telegram_settlement_safety.sql`, or `048_procurement_core.sql` once Task 3.7 procurement is applied ([procurement](task-3.7-procurement.md)). Both are accepted; 048 does not change the pilot rules. Keep migration authority in the administration session. Provision private pilot application secrets separately from staging and retain them across restarts. The runtime roles have no direct pilot ledger writes and Gateway runtime lacks settlement authority.
 
 ### 3. Backend and Admin startup with intake Off
 
@@ -267,7 +267,7 @@ Set-Location backend
 $inspection = node dist/cli.js inspect-local shop_tns_telegram_pilot
 if ($LASTEXITCODE -ne 0) { throw 'Pilot database inspection failed' }
 $pilot = $inspection | ConvertFrom-Json
-if ($pilot.database -ne 'shop_tns_telegram_pilot' -or $pilot.checkpoint -ne '047_telegram_settlement_safety.sql') {
+if ($pilot.database -ne 'shop_tns_telegram_pilot' -or $pilot.checkpoint -notin @('047_telegram_settlement_safety.sql','048_procurement_core.sql')) {
   throw 'Unexpected pilot checkpoint'
 }
 $inspection

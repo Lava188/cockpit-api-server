@@ -187,6 +187,12 @@ type Registry = {
     provider: string; realm: string; adapter: string; adapterVersion: number; baseUrl: string; models?: string[];
     mappedModelIds?: string[]; mappedUpstreamIds?: string[]; capabilities?: string[]; usageAllowanceRef?: string | null;
     resetPolicyRef?: string | null }[];
+  // B03 (R5), optional: a new immutable re-verification settings revision, and MANUAL Sources to re-verify through
+  // this registry's supplier connector (FIXTURE/SANDBOX only; LIVE is refused).
+  recheck?: { enabled: boolean; leadSeconds: number; leadPercent: number; minIntervalSeconds: number; retrySeconds: number;
+    // R7 (R6-01): shortest pause after any recheck outcome; positive, default 60 s. 0, negative or null is refused.
+    minPauseSeconds?: number | null };
+  recheckSources?: { sourceId: string; reference: string }[];
 };
 async function registerProcurement(pool: Pool, input: Registry) {
   if (!input?.supplier || !Array.isArray(input.wallets) || !Array.isArray(input.accounts) || !Array.isArray(input.offers)) {
@@ -222,7 +228,18 @@ async function registerProcurement(pool: Pool, input: Registry) {
         o.adapterVersion, o.baseUrl, o.models ?? [], o.mappedModelIds ?? [], o.mappedUpstreamIds ?? [], o.capabilities ?? [],
         o.usageAllowanceRef ?? null, o.resetPolicyRef ?? null])).rows[0].id;
     }
+    let recheckRevision: number | null = null;
+    if (input.recheck !== undefined) {
+      const r = input.recheck;
+      recheckRevision = (await c.query('SELECT public.source_recheck_configure($1,$2,$3,$4,$5,$6) AS revision',
+        [r.enabled === true, r.leadSeconds, r.leadPercent, r.minIntervalSeconds, r.retrySeconds,
+          r.minPauseSeconds === undefined ? 60 : r.minPauseSeconds])).rows[0].revision;
+    }
+    const rechecks: string[] = [];
+    for (const target of input.recheckSources ?? []) {
+      rechecks.push((await c.query('SELECT public.source_recheck_enroll($1,$2,$3) AS id', [target.sourceId, s.code, target.reference])).rows[0].id);
+    }
     await c.query('COMMIT');
-    return { supplierId: supplier.id, wallets, accounts, offers };
+    return { supplierId: supplier.id, wallets, accounts, offers, recheckRevision, rechecks };
   } catch (error) { await c.query('ROLLBACK'); throw error; } finally { c.release(); }
 }

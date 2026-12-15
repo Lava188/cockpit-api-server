@@ -1,6 +1,6 @@
-# Task 3.7 — Automated procurement (R1)
+# Task 3.7 — Automated procurement
 
-Status: R2 (R1 plus the fixes for the Codex review and QA findings). Only the fixture connector exists. **No real supplier connector is implemented**; `UnconfiguredConnector` fails closed for any supplier whose `PROCUREMENT_CONNECTORS` entry is missing. Gateway execution stays `off` by default and is unchanged.
+Status: R7 (R1–R4 plus the B03 Source re-verification job chosen by the Owner, option A, with the R5 and R6 review fixes). Worker version `3.7-r7`. Only the fixture connector exists. **No real supplier connector is implemented**; `UnconfiguredConnector` fails closed for any supplier whose `PROCUREMENT_CONNECTORS` entry is missing. Gateway execution stays `off` by default and is unchanged.
 
 ## 1. Components
 
@@ -8,7 +8,7 @@ Status: R2 (R1 plus the fixes for the Codex review and QA findings). Only the fi
 |---|---|---|
 | Schema, state machine, budget, import | `backend/migrations/048_procurement_core.sql` | PostgreSQL (SECURITY DEFINER functions) |
 | Connector interface + fixture HTTP connector | `backend/src/procurement/connector.ts` | worker, Admin quote |
-| Worker loop (lease, fencing, backoff, heartbeat, SIGTERM) | `backend/src/procurement/worker.ts` | worker process |
+| Worker loop (lease, fencing, backoff, heartbeat, SIGTERM) and Source re-verification (B03) | `backend/src/procurement/worker.ts` | worker process |
 | Worker entry | `backend/src/procurement-worker.ts` → `dist/procurement-worker.js` | **separate process** |
 | Admin API `admin/procurement/*` | `backend/src/procurement/admin.ts` | Backend |
 | Dashboard panel | `frontend/src/features/sources/Procurement.tsx` on `/suppliers` | Dashboard |
@@ -16,7 +16,7 @@ Status: R2 (R1 plus the fixes for the Codex review and QA findings). Only the fi
 | Worker grants | `backend/deploy/procurement-worker-privileges.sql` | Owner, once |
 | Service examples (no secrets) | `backend/deploy/procurement-worker.service.example`, `backend/deploy/com.shoptns.procurement-worker.plist.example` | host |
 
-The Backend never purchases. It only (a) asks the connector for a **quote** when an Admin requests one, and (b) consumes the `procurement_outbox` (SOURCE_READY / PREPARATION_FAILED / TERMS_CHANGED) in the existing Telegram 5 s tick to send the deferred invoice. Only the worker calls `create`. There is no procurement runner inside the Backend, so starting the worker never duplicates work there.
+The Backend never purchases and never re-verifies. It only (a) asks the connector for a **quote** when an Admin requests one, and (b) consumes the `procurement_outbox` (SOURCE_READY / PREPARATION_FAILED / TERMS_CHANGED) in the existing Telegram 5 s tick to send the deferred invoice. Only the worker calls `create` and `verify`. There is no procurement runner inside the Backend, so starting the worker never duplicates work there.
 
 ## 2. Source order and the two branches
 
@@ -24,6 +24,7 @@ Allocation order for a Buyer: **MANUAL** Sources → **EXTERNAL_PURCHASED** Sour
 
 * **Buyer branch**: `confirm` reserves. If there is no stock and the plan version maps to an approved offer with `buyerDemandEnabled`, `procurement_buyer_demand` opens a BUYER_DEMAND intent and holds `least(maxPerPurchase, maxBuyerExposure)`. The Buyer sees "preparing". When the worker imports the Source, it calls `telegram_reserve` in the same transaction and writes SOURCE_READY. The Backend re-checks terms and sends the invoice once. **No Customer is created before payment.** Intents expire after 1 h (PREPARATION_FAILED).
 * **Admin batch**: Admin quotes (`POST quotes`), then confirms a finite batch with `maxTotalMinor` and `expiresAt` (`POST batches`). The batch reuses the quote; replays with the same quote are idempotent.
+  The dashboard keeps the confirmation session (selection, quote, maximum total, batch expiry and an uncertain confirmation outcome) in memory only, outside the page tree, so the same quote can be re-confirmed after the page remounts; it is dropped when the administrator session changes and never written to browser storage. A session check that fails with anything but 401 (backend down) keeps the dashboard on screen with a warning banner; a 401 still logs out (R7, QA5-01). The stock panel does not count long packages that sell only through renewal coverage (QA5-02, §12).
 * B02: "out of stock" (no Source, no preparation path) is reported separately from scope/plan errors and from "preparing".
 
 ## 3. Job states
@@ -55,7 +56,7 @@ Environment (all read from the process environment; nothing is hardcoded):
 | Variable | Meaning |
 |---|---|
 | `PROCUREMENT_DATABASE_URL` | URL for the `procurement_worker` role, any host/port/database |
-| `PROCUREMENT_CONNECTORS` | JSON map supplier connector → config, e.g. `{"fixture":{"kind":"fixture-http","baseUrl":"http://127.0.0.1:3171","idempotentCreate":false}}`. Optional `idempotencyWindowSeconds`. **Set the same value on the Backend** (QA-01): the Admin quote is read by the Backend; without the entry `POST /admin/procurement/quotes` returns 503 `procurement_connector_not_configured`. |
+| `PROCUREMENT_CONNECTORS` | Required on **both** the Backend and the worker. JSON map supplier connector → config, e.g. `{"fixture":{"kind":"fixture-http","baseUrl":"http://127.0.0.1:3171","idempotentCreate":false}}`. Optional `idempotencyWindowSeconds`. **Set the same value on the Backend** (QA-01): the Admin quote is read by the Backend; without the entry `POST /admin/procurement/quotes` returns 503 `procurement_connector_not_configured`. |
 | `SOURCE_ENCRYPTION_KEYS`, `SOURCE_ENCRYPTION_VERSION`, `SOURCE_FINGERPRINT_KEY` | same values as the Backend, to encrypt delivered credentials |
 | `SOURCE_PUBLIC_BASE_URLS`, `SOURCE_INTERNAL_ENDPOINTS` | approved endpoints, same as the Backend |
 | `PROCUREMENT_WORKER_ID` | default `host:pid` |
@@ -68,7 +69,7 @@ npm run procurement:start      # builds, then node dist/procurement-worker.js (f
 npm run procurement:stop       # SIGTERM to the PID in PROCUREMENT_PID_FILE, waits PROCUREMENT_STOP_TIMEOUT_MS
 ```
 
-On start the worker validates its own privileges and refuses to run with an elevated role. SIGTERM: stop claiming, let the current call finish within `PROCUREMENT_GRACE_MS`, write heartbeat `STOPPED`, remove the PID file, exit 0. SIGKILL at any point is recovered by lease expiry + lookup.
+Each loop round the worker claims at most one purchase job and then at most one due Source re-verification (§12). On start the worker validates its own privileges and refuses to run with an elevated role. SIGTERM: stop claiming, let the current call finish within `PROCUREMENT_GRACE_MS`, write heartbeat `STOPPED`, remove the PID file, exit 0. SIGKILL at any point is recovered by lease expiry + lookup.
 
 Heartbeat: every `PROCUREMENT_HEARTBEAT_MS` (5 s). The overview reports `heartbeatStaleSeconds: 30`; the dashboard marks a worker stale after 30 s without a heartbeat.
 
@@ -109,7 +110,7 @@ All under the Admin transport + session guards; writes are audited as `procureme
 
 | Method | Path | Body |
 |---|---|---|
-| GET | `/admin/procurement/overview?limit=` | — (controls, workers, accounts/policies/usage/balances, offers with canonical stock, jobs, `heartbeatStaleSeconds`, `connectors`) |
+| GET | `/admin/procurement/overview?limit=` | — (controls, workers, accounts/policies/usage/balances, offers with canonical stock, jobs, `rechecks` (§12), `heartbeatStaleSeconds`, `connectors`) |
 | GET | `/admin/procurement/jobs/:jobId` | — (items, observations without secrets, holds) |
 | POST | `/admin/procurement/jobs/:jobId/cancel` | — (only before dispatch) |
 | POST | `/admin/procurement/quotes` | `{offerId, accountId, quantity}` |
@@ -165,6 +166,7 @@ curl -s -XPOST http://127.0.0.1:3171/__reset
 | Quote expiry | `{"quoteTtlMs":1000}` then confirm the batch after 1 s |
 | Defects / expired / duplicates / shared quota / extra items | `{"defects":1}`, `{"expired":1}`, `{"duplicates":1}`, `{"sharedQuota":true}`, `{"extraItems":1}` |
 | Short validity | `{"validitySeconds":60}` |
+| Re-verification (B03) | `{"verifyRefs":["manual-1"]}` (MANUAL references), `{"verifyValiditySeconds":3600}`, `{"verifyResult":"INVALID","verifyReason":"REVOKED"}`, `{"verifyStatus":503}`, `{"hang":{"verify":true}}` |
 | Definitive rejection | `{"reject":true}` |
 | Balance or quote hang | `{"hang":{"balance":true}}`, `{"hang":{"quote":true}}` |
 
@@ -176,14 +178,16 @@ Worker connector for QA: `PROCUREMENT_CONNECTORS='{"fixture":{"kind":"fixture-ht
 
 ```sh
 cd backend
-npm run test:procurement   # procurement.test.cjs, procurement-process.test.cjs (real SIGKILL/SIGTERM), procurement-rollout.test.cjs, procurement-r2.test.cjs (one regression per R1 review finding), procurement-r3.test.cjs (one regression per R2 review finding)
+npm run test:procurement   # procurement.test.cjs, procurement-process.test.cjs (real SIGKILL/SIGTERM), procurement-rollout.test.cjs, procurement-r2.test.cjs (one regression per R1 review finding), procurement-r3.test.cjs (one regression per R2 review finding), procurement-r4.test.cjs, procurement-r5.test.cjs (B03 re-verification), procurement-r5-execution.test.cjs (execution equivalence without renewals), procurement-r6.test.cjs (FAILED/UNKNOWN exclusion, renewal-covered checkouts, recheck schedule and window), procurement-r6-execution.test.cjs (036 + R4 wrapper vs R6 after enrollment with zero renewals), procurement-r7.test.cjs (R6-01: no immediate re-claim after a short confirmation, minimum pause validation)
 ```
 
 All use disposable embedded PostgreSQL; none touch staging or a real supplier.
 
 ## 11. Known limits and open decisions
 
-* **B03 evidence horizon (R2, fail closed):** for procurement continuations, Buyer preparation stock checks, imports and rollout checkouts, a Source is eligible only when every mandatory evidence kind remains valid beyond `paymentDeadline + term + margin` (wrapper over the accepted evaluator, which is kept unchanged as `commerce_compatibility_base`). Evidence can never outlive the realm's maximum evidence age, so **a package whose hold + term + margin exceeds that age cannot be sold on these paths**. No periodic re-verification job exists; the Owner has not decided on one. The Task 3.6 pilot and test-realm checkout keep their accepted rule.
+* **B03 evidence horizon.** For procurement continuations, Buyer preparation stock checks, imports and rollout checkouts, a Source is eligible only when every mandatory evidence kind remains valid beyond `paymentDeadline + term + margin` (wrapper over the accepted evaluator, which is kept unchanged as `commerce_compatibility_base`). Since R5 a renewal-managed Source whose rechecks succeed needs less (§12); since R6 a Source whose latest recheck is `FAILED` or `UNKNOWN` is excluded from these paths altogether. With re-verification disabled (the default), the strict rule applies: evidence never outlives the realm's maximum evidence age, so **a package whose hold + term + margin exceeds that age cannot be sold on these paths**. The Task 3.6 pilot and test-realm checkout keep their accepted rule.
+* **B03 limits (Owner decision pending).** A failed or unknown recheck never refunds a Buyer and never revokes or shortens a Customer's service: existing customers keep the service their current evidence (reviewed or renewed) already covers, and are cut, as before R5, only when that evidence ends (a checkout sold under renewal coverage is served on its effective evidence; every other checkout keeps the R4 rule). What to do with customers whose Source can no longer be re-verified (refund, migration to another Source, manual review) is not decided. A Buyer who paid for a horizon checkout whose Source became unhealthy between reserve and payment is not fulfilled automatically, because fulfillment re-applies the horizon; this is the same fail-closed behaviour as in R4 when evidence stops covering the horizon.
+* **B03 in prod.** LIVE suppliers and nonsynthetic realms are never renewed (no reviewed real connector exists, consistent with R2 never auto-reviewing LIVE). **Until a reviewed real connector exists, long packages (hold + term + margin above the maximum evidence age) stay blocked in prod.** This is a limitation for the Owner to decide on.
 * **Prod realm Buyer preparation is closed in R2.** LIVE resources are never auto-reviewed (no reviewed real connector), so a LIVE purchase could not become stock; `procurement_buyer_preparable` is false for `prod`. LIVE deliveries are quarantined as `LIVE_REVIEW_REQUIRED`.
 * **R3 send rules.** Before every create the gate rechecks, for the kind of send (`create` = first send, `replay` = repeat after a not-found lookup): stop flags, deadline, the marker quote's expiry, open intent, the policy recorded on the marker still current and valid, Buyer conditions and caps; a replay also needs its recorded idempotency window and stays within `PROCUREMENT_LOOKUP_LIMIT`. A blocked first send records `NOT_SENT` (back to `BUDGET_HELD`); a blocked replay keeps its marker and only looks up. In practice a replay is possible only while the marker quote is still valid.
 * **Quarantined imports (R2-01).** A resource quarantined after canonical import (for example `NOT_ELIGIBLE_FOR_OFFER_PLANS` because evidence does not cover the horizon) keeps its receipt, provenance and Source row, but the Source is disabled through `source_disable`; only an Owner review can enable it. A receipt conflict that arrives after an item was already imported only flags the job (`RECEIPT_CONFLICT`); it does not undo the import.
@@ -191,4 +195,82 @@ All use disposable embedded PostgreSQL; none touch staging or a real supplier.
 * `RECONCILE_REVIEW` (unproven outcomes at the bound, `CHARGE_ABOVE_APPROVED` overruns) has no Admin resume action yet; resolution is an Owner/database operation.
 * Auto-review of imported evidence uses the Admin who approved the active policy as the reviewing actor.
 * A crash during an unacknowledged `create` with a non-idempotent connector ends in `UNKNOWN` + manual review; the hold stays HELD until resolved.
-* Real connectors: only the interface exists. Endpoints, auth and idempotency semantics for any real supplier are not invented here.
+* Real connectors: only the interface exists (`create`, `lookup`, `deliveries`, `quote`, `balance`, `verify`). Endpoints, auth, idempotency and re-verification semantics for any real supplier are not invented here; `UnconfiguredConnector` fails closed for every call, so a recheck through it is recorded `UNKNOWN`.
+
+## 12. Source re-verification (B03, R5–R7)
+
+The Owner chose option A: long packages stay sellable, without raising the maximum evidence age, as long as the Source is re-verified regularly. The job runs only in the procurement worker.
+
+**What is re-verified.** Sources enrolled in `source_recheck_targets`:
+
+* EXTERNAL_PURCHASED Sources imported while re-verification is enabled, automatically, with the supplier item ID as the reference;
+* MANUAL Sources only through the Owner registry CLI (`recheckSources`, below). There is no Admin UI or Gateway path to enroll.
+
+A target is claimed when it is in stock (`ACTIVE`) or serving a customer (open assignment), has a current approved profile, its supplier is FIXTURE/SANDBOX, its realm is synthetic, its recheck window is valid (below), `next_check_at` has passed, and its **effective evidence** (per kind, the later of the reviewed evidence and its current renewals; the earliest kind counts) ends within `hold + threshold + retrySeconds`, where `threshold = max(leadSeconds, leadPercent% × maximum evidence age)` and `hold` is the current checkout hold.
+
+**One check.**
+
+1. `procurement_recheck_claim` takes a lease with fencing, exactly like a purchase job, and records an attempt.
+2. Before every connector call (and every read retry), `procurement_recheck_gate` checks the lease, `emergencyConnectionStop` and the settings. With emergency stop on, nothing is claimed and no connector call is made. A gate closing after the claim gives the lease back without a result; the Source is then due again no sooner than `minPauseSeconds` (R7).
+3. The connector `verify(target, reference)` answers `VALID` (supplier states the resource is active and until when), `INVALID` (revoked, expired, unknown reference), or throws. Any throw is recorded as `UNKNOWN`.
+4. `procurement_recheck_record` stores exactly one result per attempt (a repeated call returns the stored result) and rejects a fenced worker (`LEASE_LOST`). Outcomes:
+   * `VALID` appends one renewal row per reviewed evidence kind to `source_evidence_renewals`, for the same approved profile and method, with `valid_until = least(reported validity, observed + maximum evidence age)`.
+   * `INVALID` and `UNKNOWN` write no evidence and extend nothing.
+   * **Coverage insufficient (R7).** If, with this renewal, the effective evidence still ends at or before `now + hold + threshold` (the supplier's confirmation is too short to reach the reduced sale horizon), the result is `RENEWED` with reason `COVERAGE_INSUFFICIENT`. The renewal rows are written (the supplier did confirm that validity, and existing customers keep what it covers), but it does not reach the reduced horizon that long plans need: a sale of a plan whose horizon depends on that threshold fails closed with `EVIDENCE_HORIZON_INSUFFICIENT`. A short plan is unaffected by the reason: its sale is judged against the lower of its own horizon and `hold + threshold`, so it can still sell on the renewed evidence when that evidence covers the plan's horizon (R8). The sale conditions themselves are unchanged.
+5. **Schedule (R6, R7).** The record sets `next_check_at` from the effective evidence end `E` after the check:
+   * after `RENEWED` with sufficient coverage: `least(now + minIntervalSeconds, greatest(E − hold − threshold − retrySeconds, now + pause))`;
+   * after `RENEWED` with `COVERAGE_INSUFFICIENT`, `FAILED` or `UNKNOWN`: `now + pause`;
+   * `pause = least(retrySeconds, (E − now) / 2)` (just `retrySeconds` once `E` has passed);
+   * **in every case (R7)** the result is at least `now + minPauseSeconds`, which is always positive.
+
+   `minIntervalSeconds` therefore only caps how long a long-lived evidence waits; it never pushes the next check past the point where renewal coverage of new sales would lapse, and a short supplier confirmation is re-checked before it ends whenever `minPauseSeconds` leaves room for it. `minPauseSeconds` guarantees that the worker never claims the same Source again at the moment it recorded a result, whatever the other values are (R6-01: with `retrySeconds` 0 and a 900 s confirmation, R6 re-claimed the Source at once and called Verify continuously).
+
+The reviewed evidence rows are never changed or deleted; renewals and results are immutable. A worker killed mid-check leaves an attempt without a result. The Source is claimed again after the lease expires, with a new fencing.
+
+**How renewals are used.** The rules apply in this order:
+
+* **Horizon sale paths.** These are continuations, the Buyer stock check, imports, and rollout reserve, pre-checkout and fulfillment.
+  * **Failed or unknown Source (R6).** If the Source's latest recheck result is `FAILED` or `UNKNOWN`, it is excluded from every horizon sale (`SOURCE_RECHECK_FAILED`), including a short package that its reviewed evidence still covers, and also while re-verification is disabled. A later `RENEWED` result lifts the exclusion. Existing customers are not touched.
+  * **Healthy Source.** A Source is healthy when it is enrolled, renewable, re-verification is enabled, its window is valid, and its latest result (if any) is `RENEWED`. Only for a healthy Source do current renewals count like the evidence they renew. When the strict horizon is not met, a healthy Source may still be sold if its evidence covers `min(full horizon, deadline + threshold)`.
+  * **Renewal-covered checkouts (R6).** A checkout sold that way records it at reservation: `telegram_checkouts.renewal_covered`, plus `renewal_attempt_id`, the latest successful recheck at that moment. Its pre-checkout and fulfillment may use the reduced horizon only while the Source is still healthy. Every other horizon checkout keeps the strict rule, whatever its Source's enrollment.
+* **Execution.** `subscription_execution_candidate_scoped` is redefined in 048 with two changes only:
+  * renewals are visible to its compatibility evaluation (the context value is the allocation's order ID);
+  * `evidence_until` takes the per-kind effective evidence.
+
+  Only that order's own renewal-covered checkout is served on its effective evidence instead of the sale horizon. Any other allocation, including one on an enrolled Source with settings off or on and zero renewals, gets exactly the R4 result. Without renewal rows and renewal-covered checkouts the result is the R4 result.
+* **Paths without renewals.** The Task 3.6 pilot, the test-realm 5-argument reserve and every non-horizon evaluation do not see renewals or recheck results.
+
+**Settings** (immutable revisions in `source_recheck_settings`, newest applies). The seeded revision 1 is **disabled**, which keeps exactly the R4 behaviour. Its values (`leadSeconds` 86400, `leadPercent` 50, `minIntervalSeconds` 3600, `retrySeconds` 900) are placeholders and could not be enabled for a 3600 s evidence age. The Owner sets real values with the registry CLI. This example matches the fixture/test realms (maximum evidence age 3600 s, checkout hold 600 s):
+
+```json
+{ "supplier": {...}, "wallets": [...], "accounts": [...], "offers": [...],
+  "recheck": {"enabled": true, "leadSeconds": 600, "leadPercent": 10, "minIntervalSeconds": 1800, "retrySeconds": 300,
+    "minPauseSeconds": 60},
+  "recheckSources": [{"sourceId": "<MANUAL Source uuid>", "reference": "<supplier reference>"}] }
+```
+
+With these values `threshold = max(600, 10% × 3600) = 600` and `hold + threshold + retry = 600 + 600 + 300 = 1500 s < 3600 s`. A new sale needs effective evidence beyond `deadline + 600 s`. A Source becomes due 1500 s before its evidence ends. A supplier confirmation must last longer than 1500 s, or the Source is due again at once and checked after `pause` (never sooner than `minPauseSeconds`); one that lasts 1200 s or less is recorded as `COVERAGE_INSUFFICIENT`.
+
+**Choosing the values (validated fail-closed):**
+
+* `hold + threshold + retrySeconds < maximum evidence age`. This implies `leadSeconds < maximum evidence age`, and the same for `leadPercent% × age`. `source_recheck_configure` refuses an enabled revision that breaks this for any enrolled Source (`Recheck window exceeds the evidence age`), and the previous revision stays in force. `source_recheck_enroll` refuses a Source whose realm breaks it while re-verification is enabled.
+* If the realm's evidence age or the checkout hold later changes so that the rule no longer holds, the Source is neither renewal-covered nor claimed. The Admin overview shows `windowValid: false`.
+* Leave room for the read retries of one check (`PROCUREMENT_READ_RETRIES` with backoff) inside `retrySeconds`. The supplier's confirmed validity must exceed `hold + threshold + retrySeconds`, otherwise renewal coverage of long sales cannot hold between checks.
+* `minIntervalSeconds` limits supplier calls for long-lived evidence only.
+* `minPauseSeconds` (R7, optional in the registry, default 60) is the shortest pause after any result or returned lease. It must be between 1 and 86400 s: `0`, a negative value or `null` is refused (`Recheck pause must be positive`) and the previous revision stays in force. Keep it below `retrySeconds` and well below the supplier's usual confirmation, so a check still happens before coverage lapses.
+
+While a Source is due but not yet renewed, its renewal coverage is still in effect only as long as its evidence covers `deadline + threshold`. A stopped worker therefore stops long sales instead of overselling.
+
+**Admin.** The procurement panel on `/suppliers` shows a read-only table per enrolled Source: the effective evidence end, the last check (time, outcome, reason code) and the next check. Since R7 the next check is the earliest time the worker can actually claim the Source (`nextClaimAt` = the later of `next_check_at` and `E − hold − threshold − retrySeconds`), not only the stored `next_check_at` (QA5-03). The horizon-sale status shows one of:
+
+* "Kiểm lại đang tắt" (settings off);
+* "Chưa kiểm" (no result yet);
+* "Theo gia hạn" (latest result `RENEWED`);
+* "Bằng chứng xác nhận quá ngắn cho gói dài; gói ngắn vẫn bán theo bằng chứng đã gia hạn" (latest result `RENEWED` with `COVERAGE_INSUFFICIENT`, R7; R8: long plans that need the reduced horizon are not sold on it, a short plan whose horizon the renewed evidence covers still sells);
+* "Chặn bán mới (kiểm lại không đạt)", only after an actual `FAILED`/`UNKNOWN` result (shown even while the job is off, since it still blocks horizon sales);
+* "Cấu hình kiểm lại vượt tuổi bằng chứng" (invalid window);
+* "Không gia hạn tự động (LIVE)".
+
+The panel has no actions. Supplier free text never reaches Admin; reasons are mapped to `NOT_FOUND`, `REVOKED`, `EXPIRED`, `SUSPENDED` or `SUPPLIER_INVALID`.
+
+**Privileges.** Worker role `procurement_worker`: only `procurement_recheck_claim`, `_gate`, `_record` and `_release` (SECURITY DEFINER). The Owner-only functions `source_recheck_configure` and `source_recheck_enroll` are granted to nobody, nor are the helpers `source_recheck_window` and `source_recheck_blocked`. The new tables have no grants. The `telegram_checkouts` renewal columns are written only by `telegram_reserve_core` (no runtime role has table access). See the three `backend/deploy/*.sql` files and `backend/src/admin/privileges.ts`.

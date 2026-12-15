@@ -3,6 +3,7 @@
 //   GET  /__ledger            -> { ledger, orders, wallets }
 //   POST /__control           -> merge scenario controls (see defaults below), returns the effective controls
 //   POST /__reset             -> clear orders/ledger, restore wallets and controls
+//   GET  /items/:ref/verify   -> B03 re-verification of a delivered item or a verifyRefs reference
 const http = require('node:http');
 const { writeFileSync } = require('node:fs');
 
@@ -32,6 +33,12 @@ const defaults = () => ({
   itemMetadata: null,         // extra fields merged into each delivered item (connector must ignore them)
   requireQuote: true,         // create must carry a known, unexpired quoteRef bound to account/SKU/quantity/currency/total
   balanceDelayMs: 0,          // delay the balance response (quote may expire meanwhile)
+  // B03 (R5) re-verification: GET /items/:ref/verify for delivered items and for verifyRefs (MANUAL Sources).
+  verifyRefs: [],             // extra references the fixture knows (Owner-enrolled MANUAL Sources)
+  verifyResult: 'VALID',      // VALID | INVALID
+  verifyReason: 'REVOKED',    // reason on INVALID (may be arbitrary supplier text)
+  verifyValiditySeconds: null, // VALID: validUntil = now + this; null = the item's own validity (or validitySeconds)
+  verifyStatus: null,         // forces an HTTP status on verify (e.g. 503)
 });
 
 function createSupplier({ wallets = { 'wallet-1': { availableMinor: '100000', currency: 'USD' } }, ledgerFile = null } = {}) {
@@ -176,6 +183,21 @@ function createSupplier({ wallets = { 'wallet-1': { availableMinor: '100000', cu
         if (c.hang.createAfter) return hang(res);
         if (c.createFailure === 'after') return json(res, 500, { error: 'temporary' });
         return json(res, 201, view(order));
+      }
+      const verify = /^\/items\/([^/]+)\/verify$/.exec(url.pathname);
+      if (verify && req.method === 'GET') {
+        const reference = decodeURIComponent(verify[1]);
+        record('verify', { reference });
+        if (c.hang.verify) return hang(res);
+        if (c.verifyStatus) return json(res, c.verifyStatus, { error: 'forced' });
+        const delivered = Object.values(state.orders).flatMap(order => items(order)).find(item => item.itemId === reference);
+        if (!delivered && !(c.verifyRefs ?? []).includes(reference)) return json(res, 404, { found: false });
+        const now = Date.now();
+        if (c.verifyResult === 'INVALID') return json(res, 200, { status: 'INVALID', reason: c.verifyReason,
+          observedAt: new Date(now).toISOString() });
+        const validUntil = c.verifyValiditySeconds !== null ? new Date(now + c.verifyValiditySeconds * 1000).toISOString()
+          : delivered ? delivered.validUntil : new Date(now + c.validitySeconds * 1000).toISOString();
+        return json(res, 200, { status: 'VALID', observedAt: new Date(now).toISOString(), validUntil });
       }
       const match = /^\/orders\/([^/]+)(\/items)?$/.exec(url.pathname);
       if (match && req.method === 'GET') {

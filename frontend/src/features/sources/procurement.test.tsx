@@ -4,6 +4,8 @@ import { App } from "antd";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, api } from "../../api/client";
 import { Procurement } from "./Procurement";
+import { batchSession } from "./batchSession";
+import { when } from "../commerce/shared";
 
 const uuid = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const [accountId, offerId] = [uuid(1), uuid(2)];
@@ -41,7 +43,8 @@ async function choose(label: string, option: string) {
   fireEvent.click(await screen.findByTitle(option));
 }
 
-afterEach(() => vi.restoreAllMocks());
+// R7: the batch confirmation session lives in module memory; each test starts without one.
+afterEach(() => { vi.restoreAllMocks(); batchSession.clear(); });
 
 it("QA-09 shows stock split by origin and its scope", async () => {
   mount(async () => null);
@@ -192,4 +195,111 @@ it("R3-02 a superseded quote request never restores the form, even for the same 
   await act(async () => { resolveA(quoteFor(1, later)); });
   expect(screen.queryByText(/SKU-1 · 1 đơn vị/)).toBeNull();
   expect(screen.queryByText("Xác nhận lô")).toBeNull();
+});
+
+it("R4-01 the replay result keeps the confirmation and reference, never a snapshot of the job state", async () => {
+  let down = false;
+  const later = new Date(Date.now() + 600000).toISOString();
+  const { client } = mount(async quantity => quoteFor(quantity, later),
+    () => { if (down) throw new Error("Không kết nối được Backend"); return overview; },
+    async () => ({ reference: "BATCH-PROBE", replayed: true, jobState: "BUDGET_HELD" }));
+  await choose("Tài khoản", "fixture · acct-a");
+  await choose("SKU", "SKU-1");
+  fireEvent.click(screen.getByRole("button", { name: "Lấy báo giá" }));
+  expect(await screen.findByText(/SKU-1 · 1 đơn vị/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Xác nhận lô" }));
+  expect((await screen.findAllByText(/Lô BATCH-PROBE đã tồn tại/)).length).toBeGreaterThan(0);
+  down = true;
+  await act(async () => { await client.refetchQueries({ queryKey: ["admin-sources", "procurement"] }); });
+  expect(await screen.findByText(/được ẩn cho đến khi tải lại thành công/)).toBeTruthy();
+  // The persistent result is still shown with its reference, but carries no job state.
+  expect(screen.getAllByText(/Lô BATCH-PROBE đã tồn tại/).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/Đã giữ ngân sách/)).toBeNull();
+});
+
+it("B03 shows the re-verification status per Source, read-only, and hides it under a refresh error", async () => {
+  let down = false;
+  const rechecks = {
+    settings: { revision: 2, enabled: true, leadSeconds: 600, leadPercent: 10, minIntervalSeconds: 3600, retrySeconds: 900 },
+    sources: [
+      { sourceId: uuid(20), name: "Nguồn A", sourceType: "MANUAL", status: "ACTIVE", supplier: "fixture", environment: "FIXTURE",
+        reference: "manual-1", origin: "OWNER_REGISTRY", renewable: true, healthy: true, evidenceUntil: "2026-12-14T11:00:00Z",
+        nextCheckAt: null, checking: false,
+        last: { startedAt: "2026-12-14T10:00:00Z", outcome: "RENEWED", reason: null, recordedAt: "2026-12-14T10:00:01Z" },
+        lastResult: { outcome: "RENEWED", reason: null, recordedAt: "2026-12-14T10:00:01Z", renewedUntil: "2026-12-14T11:00:00Z" } },
+      { sourceId: uuid(21), name: "Nguồn B", sourceType: "EXTERNAL_PURCHASED", status: "ACTIVE", supplier: "fixture", environment: "FIXTURE",
+        reference: "o1-1", origin: "PROCUREMENT_IMPORT", renewable: true, healthy: false, evidenceUntil: null,
+        nextCheckAt: "2026-12-14T10:15:00Z", checking: false,
+        last: { startedAt: "2026-12-14T10:00:00Z", outcome: "FAILED", reason: "REVOKED", recordedAt: "2026-12-14T10:00:01Z" },
+        lastResult: { outcome: "FAILED", reason: "REVOKED", recordedAt: "2026-12-14T10:00:01Z", renewedUntil: null } },
+    ],
+  };
+  const { client } = mount(async () => null, () => { if (down) throw new Error("Không kết nối được Backend"); return { ...overview, rechecks }; });
+  expect(await screen.findByText("Kiểm lại bằng chứng nguồn")).toBeTruthy();
+  expect(screen.getByText("Theo gia hạn")).toBeTruthy();
+  expect(screen.getByText("Chặn bán mới (kiểm lại không đạt)")).toBeTruthy();
+  expect(screen.getByText("REVOKED")).toBeTruthy();
+  expect(screen.getByText("Hết hiệu lực")).toBeTruthy();
+  // No spending or enrollment action in this section.
+  const section = screen.getByText("Kiểm lại bằng chứng nguồn").parentElement as HTMLElement;
+  expect(Array.from(section.querySelectorAll("button")).filter(b => /Kiểm|Gia hạn|Đăng ký/.test(b.textContent ?? ""))).toHaveLength(0);
+  down = true;
+  await act(async () => { await client.refetchQueries({ queryKey: ["admin-sources", "procurement"] }); });
+  expect(await screen.findByText(/được ẩn cho đến khi tải lại thành công/)).toBeTruthy();
+  expect(screen.queryByText("Theo gia hạn")).toBeNull();
+});
+
+it("R5-04 the sales status follows the settings and recorded results: off, not yet checked, failed", async () => {
+  const neverChecked = { sourceId: uuid(30), name: "Nguồn chưa kiểm", sourceType: "MANUAL", status: "ACTIVE", supplier: "fixture",
+    environment: "FIXTURE", reference: "manual-new", origin: "OWNER_REGISTRY", renewable: true, healthy: false, blocked: false,
+    windowValid: true, evidenceUntil: "2026-12-14T11:00:00Z", nextCheckAt: null, checking: false, last: null, lastResult: null };
+  const failed = { ...neverChecked, sourceId: uuid(31), name: "Nguồn lỗi", reference: "manual-bad", blocked: true,
+    last: { startedAt: "2026-12-14T10:00:00Z", outcome: "UNKNOWN", reason: "VERIFY_HTTP_503", recordedAt: "2026-12-14T10:00:01Z" },
+    lastResult: { outcome: "UNKNOWN", reason: "VERIFY_HTTP_503", recordedAt: "2026-12-14T10:00:01Z", renewedUntil: null } };
+  const settings = { revision: 1, enabled: false, leadSeconds: 600, leadPercent: 10, minIntervalSeconds: 1800, retrySeconds: 300 };
+  let rechecks: unknown = { settings, sources: [neverChecked] };
+  const { client } = mount(async () => null, () => ({ ...overview, rechecks }));
+  const status = async (name: string) => {
+    const row = (await screen.findByText(name)).closest("tr") as HTMLElement;
+    return row.querySelector(".ant-tag")?.textContent;
+  };
+  // Settings off (the SQL reports healthy=false for every target): "off", never "failed".
+  expect(await status("Nguồn chưa kiểm")).toBe("Kiểm lại đang tắt");
+  expect(screen.queryByText("Chặn bán mới (kiểm lại không đạt)")).toBeNull();
+  // Enabled, not checked yet: "not checked", still not "failed".
+  rechecks = { settings: { ...settings, revision: 2, enabled: true }, sources: [neverChecked] };
+  await act(async () => { await client.refetchQueries({ queryKey: ["admin-sources", "procurement"] }); });
+  await waitFor(async () => expect(await status("Nguồn chưa kiểm")).toBe("Chưa kiểm"));
+  expect(screen.queryByText("Chặn bán mới (kiểm lại không đạt)")).toBeNull();
+  // Only an actual FAILED/UNKNOWN result is shown as blocked, also while the job is off (it still blocks horizon sales).
+  rechecks = { settings, sources: [neverChecked, failed] };
+  await act(async () => { await client.refetchQueries({ queryKey: ["admin-sources", "procurement"] }); });
+  await waitFor(async () => expect(await status("Nguồn lỗi")).toBe("Chặn bán mới (kiểm lại không đạt)"));
+  expect(await status("Nguồn chưa kiểm")).toBe("Kiểm lại đang tắt");
+});
+
+it("R7 shows a too-short confirmation, the real next claim time and that renewals are not in the stock count", async () => {
+  const short = { sourceId: uuid(40), name: "Nguồn ngắn", sourceType: "MANUAL", status: "ACTIVE", supplier: "fixture",
+    environment: "FIXTURE", reference: "manual-short", origin: "OWNER_REGISTRY", renewable: true, healthy: true, blocked: false,
+    windowValid: true, evidenceUntil: "2026-12-14T10:15:00Z", nextCheckAt: "2026-12-14T10:01:00Z", nextClaimAt: "2026-12-14T10:01:00Z",
+    checking: false,
+    last: { startedAt: "2026-12-14T10:00:00Z", outcome: "RENEWED", reason: "COVERAGE_INSUFFICIENT", recordedAt: "2026-12-14T10:00:01Z" },
+    lastResult: { outcome: "RENEWED", reason: "COVERAGE_INSUFFICIENT", recordedAt: "2026-12-14T10:00:01Z", renewedUntil: "2026-12-14T10:15:00Z" } };
+  // QA5-03: after a FAILED check the stored pause has passed long before the Source is claimable again.
+  const failed = { ...short, sourceId: uuid(41), name: "Nguồn lỗi", reference: "manual-failed", healthy: false, blocked: true,
+    evidenceUntil: "2026-12-14T11:00:00Z", nextCheckAt: "2026-12-14T10:01:00Z", nextClaimAt: "2026-12-14T10:40:00Z",
+    last: { startedAt: "2026-12-14T10:00:00Z", outcome: "FAILED", reason: "REVOKED", recordedAt: "2026-12-14T10:00:01Z" },
+    lastResult: { outcome: "FAILED", reason: "REVOKED", recordedAt: "2026-12-14T10:00:01Z", renewedUntil: null } };
+  const settings = { revision: 3, enabled: true, leadSeconds: 600, leadPercent: 1, minIntervalSeconds: 3600, retrySeconds: 0, minPauseSeconds: 60 };
+  mount(async () => null, () => ({ ...overview, rechecks: { settings, sources: [short, failed] } }));
+  const row = async (name: string) => (await screen.findByText(name)).closest("tr") as HTMLElement;
+  expect((await row("Nguồn ngắn")).querySelector(".ant-tag")?.textContent).toBe("Bằng chứng xác nhận quá ngắn cho gói dài; gói ngắn vẫn bán theo bằng chứng đã gia hạn");
+  expect(screen.queryByText("Theo gia hạn")).toBeNull();
+  expect(screen.getByText(/luôn nghỉ ít nhất 60 giây sau mỗi lần kiểm/)).toBeTruthy();
+  const failedRow = await row("Nguồn lỗi");
+  const shownNext = failedRow.querySelectorAll("td")[5].textContent;
+  expect(shownNext).toBe(when("2026-12-14T10:40:00Z"));
+  expect(shownNext).not.toBe(when("2026-12-14T10:01:00Z"));
+  // QA5-02: the stock panel says that long packages sold through renewal are not counted there.
+  expect(screen.getByText(/không tính gói dài chỉ bán được nhờ gia hạn bằng chứng/)).toBeTruthy();
 });

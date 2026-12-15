@@ -104,7 +104,7 @@ Repository and bundled-asset secret scans passed. The npm manifest matches its l
 
 Pending Windows checks include full uninstall execution, installed session reset after application restart, installed operation with Vite stopped and independent checks of native window controls. macOS native packaging and acceptance and an approved remote HTTPS connection remain pending. The existing Vite bundle-size warning remains.
 
-Next is **Task 3 — Telegram Shop, Payment and Automated Fulfillment**. Follow-on work includes the macOS build, Task 4 VPS deployment and remote HTTPS verification, the Model Discovery freshness policy before commercial launch, production Gateway resource sizing, historical test-suite cleanup and Task 5 Automated Source Procurement.
+Next is **Task 3 — Telegram Shop, Payment and Automated Fulfillment**. Follow-on work includes the macOS build, Task 4 VPS deployment and remote HTTPS verification, the Model Discovery freshness policy before commercial launch, production Gateway resource sizing, historical test-suite cleanup and Automated Source Procurement (moved into Task 3.7, [procurement](task-3.7-procurement.md)).
 
 The Owner accepted the Windows Desktop closeout. Source changes cover `frontend/src-tauri/`, `frontend/src/platform/`, shared frontend integration, Vite configuration, Settings styles and focused tests. The Owner’s separate `start:staging` addition in `backend/package.json` and the corresponding startup documentation changes are outside the Task 2.7 commit. The previously observed untracked root `start-backend.ps1` was absent at closeout. The Owner’s local startup workflow uses `npm.cmd run start:staging` and the external Owner-managed loader.
 

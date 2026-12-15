@@ -395,8 +395,23 @@ const procurementFunctions = [
   ['public.procurement_release(uuid,text,bigint,integer,text)','worker',true],
   ['public.procurement_extend(uuid,text,bigint,integer)','worker',true],
   ['public.procurement_maintain_intents()','worker',true],
+  ['public.source_recheck_guard_target()',null,false],
+  ['public.source_recheck_current_settings()',null,false],
+  ['public.source_recheck_threshold(integer)',null,false],
+  ['public.source_effective_evidence(uuid,timestamptz)',null,false],
+  ['public.source_recheck_healthy(uuid)',null,false],
+  ['public.source_recheck_window(integer)',null,false],
+  ['public.source_recheck_blocked(uuid)',null,false],
+  ['public.source_recheck_configure(boolean,integer,integer,integer,integer,integer)',null,false],
+  ['public.source_recheck_enroll(uuid,text,text)',null,false],
+  ['public.procurement_recheck_leased(uuid,text,bigint)',null,false],
+  ['public.procurement_recheck_status(integer)',null,false],
+  ['public.procurement_recheck_claim(text,integer)','worker',true],
+  ['public.procurement_recheck_gate(uuid,text,bigint)','worker',true],
+  ['public.procurement_recheck_record(uuid,text,bigint,text,text,timestamptz,timestamptz)','worker',true],
+  ['public.procurement_recheck_release(uuid,text,bigint,integer)','worker',true],
 ] as const;
-const procurementTables = ['procurement_suppliers','procurement_wallets','procurement_accounts','procurement_offers','procurement_policies','procurement_controls','procurement_control_events','procurement_quotes','procurement_intents','procurement_jobs','procurement_job_items','procurement_deliveries','procurement_attempts','procurement_delivery_conflicts','procurement_observations','procurement_holds','procurement_balances','procurement_worker_heartbeats','procurement_outbox','telegram_live_rollouts'];
+const procurementTables = ['procurement_suppliers','procurement_wallets','procurement_accounts','procurement_offers','procurement_policies','procurement_controls','procurement_control_events','procurement_quotes','procurement_intents','procurement_jobs','procurement_job_items','procurement_deliveries','procurement_attempts','procurement_delivery_conflicts','procurement_observations','procurement_holds','procurement_balances','procurement_worker_heartbeats','procurement_outbox','telegram_live_rollouts','source_recheck_settings','source_recheck_targets','source_recheck_attempts','source_recheck_results','source_evidence_renewals'];
 
 export function validateAdminPrivileges(pool: Queryable, requireTelegram = false, requirePayments = false, requireSelfService = false) {
   return validatePrivileges(pool,'admin',adminPolicy,requireTelegram,requirePayments,requireSelfService);
@@ -643,7 +658,11 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
         ('public.procurement_balances','procurement_balance_immutable'),
         ('public.telegram_live_rollouts','telegram_rollout_immutable'),
         ('public.procurement_attempts','procurement_attempt_immutable'),
-        ('public.procurement_delivery_conflicts','procurement_conflict_immutable')
+        ('public.procurement_delivery_conflicts','procurement_conflict_immutable'),
+        ('public.source_recheck_settings','source_recheck_settings_immutable'),
+        ('public.source_recheck_attempts','source_recheck_attempt_immutable'),
+        ('public.source_recheck_results','source_recheck_result_immutable'),
+        ('public.source_evidence_renewals','source_evidence_renewal_immutable')
       ) expected(relation,name)
       JOIN pg_trigger t ON t.tgrelid=to_regclass(expected.relation) AND t.tgname=expected.name
       WHERE t.tgenabled IN ('O','A') AND t.tgtype=27
@@ -653,11 +672,14 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
         AND t.tgname='procurement_policy_immutable' AND t.tgenabled IN ('O','A')
         AND t.tgfoid='public.procurement_guard_policy()'::regprocedure
       UNION ALL
+      SELECT 1 FROM pg_trigger t WHERE t.tgrelid='public.source_recheck_targets'::regclass
+        AND t.tgname='source_recheck_target_guard' AND t.tgenabled IN ('O','A')
+        AND t.tgfoid='public.source_recheck_guard_target()'::regprocedure      UNION ALL
       SELECT 1 FROM pg_trigger t WHERE t.tgrelid='public.procurement_offers'::regclass
         AND t.tgname='procurement_offer_environment' AND t.tgenabled IN ('O','A')
         AND t.tgfoid='public.procurement_guard_offer()'::regprocedure
     `);
-    if (immutable.rowCount!==10) throw new Error('Procurement history, receipts and policy revisions must be immutable');
+    if (immutable.rowCount!==15) throw new Error('Procurement history, receipts and policy revisions must be immutable');
   }
   if (selfServiceApplied) {
     const missing = await pool.query(`

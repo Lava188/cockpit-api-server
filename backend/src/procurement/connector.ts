@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-// Supplier connector boundary. R1 ships only the fixture HTTP connector used by tests and QA.
+// Supplier connector boundary. Only the fixture HTTP connector exists (tests and QA).
 // Real suppliers stay behind UnconfiguredConnector until their contract is reviewed (docs/task-3.7-procurement.md).
 
 export type Environment = 'FIXTURE' | 'SANDBOX' | 'LIVE';
@@ -72,6 +72,25 @@ export interface CreateOrder {
   expectedTotalMinor: bigint;
 }
 
+// B03 (R5) re-verification of one delivered resource (or an Owner-enrolled MANUAL Source) by its supplier
+// reference. Contract required of every real connector before review (nothing here describes a real supplier):
+// VALID only when the supplier itself states, for this exact reference, that the resource is still active and
+// until when (validUntil) as observed at observedAt; INVALID when the supplier states it is not (revoked, expired,
+// unknown reference); any transport error, timeout, malformed or ambiguous answer must throw, which the worker
+// records as UNKNOWN. A connector must never report VALID by default. VALID appends renewal evidence capped by the
+// realm's maximum evidence age; INVALID/UNKNOWN write no evidence and the Source fails closed for new long sales.
+export interface RecheckTarget {
+  supplier: string;
+  connector: string;
+  environment: Environment;
+}
+export interface ResourceVerification {
+  status: 'VALID' | 'INVALID';
+  observedAt: Date;
+  validUntil: Date | null;
+  reason: string | null;
+}
+
 export interface ProcurementConnector {
   readonly name: string;
   // True only when the supplier contract guarantees that repeating create with the same reference
@@ -89,6 +108,7 @@ export interface ProcurementConnector {
   lookup(target: SupplierTarget, reference: string, signal: AbortSignal): Promise<SupplierOrder>;
   deliveries(target: SupplierTarget, reference: string, signal: AbortSignal):
     Promise<{ resources: DeliveredResource[]; complete: boolean }>;
+  verify(target: RecheckTarget, reference: string, signal: AbortSignal): Promise<ResourceVerification>;
 }
 
 // The supplier may or may not have acted. Callers must look up, never create again.
@@ -108,6 +128,9 @@ const reference = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 // Supplier free text never leaves the connector: rejection reasons map to a fixed vocabulary (R1-11).
 const rejectionReasons = new Set(['OUT_OF_STOCK', 'INSUFFICIENT_FUNDS', 'QUOTE_EXPIRED', 'QUOTE_MISMATCH', 'INVALID_REQUEST']);
 export const rejectionCode = (raw: unknown) => typeof raw === 'string' && rejectionReasons.has(raw) ? raw : 'SUPPLIER_REJECTED';
+// Supplier statements about a resource map to a fixed vocabulary as well.
+const invalidReasons = new Set(['NOT_FOUND', 'REVOKED', 'EXPIRED', 'SUSPENDED']);
+export const invalidCode = (raw: unknown) => typeof raw === 'string' && invalidReasons.has(raw) ? raw : 'SUPPLIER_INVALID';
 export const connectorRevision = (config: Record<string, unknown>) =>
   createHash('sha256').update(JSON.stringify(config, Object.keys(config).sort())).digest('hex');
 const currency = /^[A-Z][A-Z0-9]{2,7}$/;
@@ -165,7 +188,7 @@ export class FixtureHttpConnector implements ProcurementConnector {
     this.revision = connectorRevision({ kind: 'fixture-http', name, baseUrl: this.base, idempotentCreate,
       idempotencyWindowSeconds: this.idempotencyWindowSeconds });
   }
-  private guard(target: SupplierTarget) {
+  private guard(target: { environment: Environment }) {
     if (target.environment !== 'FIXTURE') throw new ReadFailure('FIXTURE_CONNECTOR_REQUIRES_FIXTURE_ENVIRONMENT', false);
   }
   private async request(method: string, path: string, body: unknown, signal: AbortSignal) {
@@ -242,6 +265,16 @@ export class FixtureHttpConnector implements ProcurementConnector {
     }));
     return { resources, complete: body.complete === true };
   }
+  async verify(target: RecheckTarget, ref: string, signal: AbortSignal): Promise<ResourceVerification> {
+    this.guard(target);
+    const { status, body } = await this.read('GET', '/items/' + encodeURIComponent(text(ref, reference, 'REFERENCE')) + '/verify',
+      undefined, signal);
+    if (status === 404) return { status: 'INVALID', observedAt: new Date(), validUntil: null, reason: 'NOT_FOUND' };
+    if (status !== 200 || !body || (body.status !== 'VALID' && body.status !== 'INVALID')) throw new ReadFailure('VERIFY_' + status, false);
+    if (body.status === 'INVALID') return { status: 'INVALID', observedAt: date(body.observedAt, 'OBSERVED'), validUntil: null,
+      reason: invalidCode(body.reason) };
+    return { status: 'VALID', observedAt: date(body.observedAt, 'OBSERVED'), validUntil: date(body.validUntil, 'VALID_UNTIL'), reason: null };
+  }
 }
 
 // Placeholder for a real supplier. Every call fails closed until a reviewed implementation exists.
@@ -257,6 +290,7 @@ export class UnconfiguredConnector implements ProcurementConnector {
   create(): Promise<SupplierOrder> { throw new DefinitiveRejection('CONNECTOR_NOT_IMPLEMENTED'); }
   lookup(): Promise<SupplierOrder> { this.fail(); }
   deliveries(): Promise<{ resources: DeliveredResource[]; complete: boolean }> { this.fail(); }
+  verify(): Promise<ResourceVerification> { this.fail(); }
 }
 
 // PROCUREMENT_CONNECTORS='{"fixture":{"kind":"fixture-http","baseUrl":"http://127.0.0.1:3171","idempotentCreate":false}}'

@@ -7,6 +7,7 @@ import { ErrorState } from "../../components/shared";
 import { QueryContent } from "../catalog/shared";
 import { RecordDetails, when } from "../commerce/shared";
 import { sourceKey } from "./data";
+import { batchSession } from "./batchSession";
 
 // Task 3.7 procurement view. Real Admin API only (/admin/procurement/*); no client-side data.
 interface Usage { exposure: number; buyerExposure: number; periodTotal: number; unsoldUnits: number }
@@ -37,6 +38,18 @@ interface Overview {
   accounts: Account[]; offers: Offer[]; jobs: Job[]; heartbeatStaleSeconds: number; connectors: string[];
   // Global import watermark across every job (R2-08), not only the jobs on this page.
   importWatermark: string;
+  // B03 (R5): Source re-verification status, read-only.
+  rechecks?: Rechecks;
+}
+interface RecheckResult { outcome: "RENEWED" | "FAILED" | "UNKNOWN"; reason: string | null; recordedAt: string; renewedUntil: string | null }
+interface Rechecks {
+  settings: { revision: number; enabled: boolean; leadSeconds: number; leadPercent: number; minIntervalSeconds: number; retrySeconds: number; minPauseSeconds?: number };
+  sources: { sourceId: string; name: string; sourceType: string; status: string; supplier: string; environment: string; reference: string;
+    origin: string; renewable: boolean; healthy: boolean; evidenceUntil: string | null; nextCheckAt: string | null; nextClaimAt?: string | null; checking: boolean;
+    // R6: latest result FAILED/UNKNOWN (horizon sales excluded) and whether the window fits the evidence age.
+    blocked?: boolean; windowValid?: boolean;
+    last: null | { startedAt: string; outcome: RecheckResult["outcome"] | null; reason: string | null; recordedAt: string | null };
+    lastResult: RecheckResult | null }[];
 }
 interface Quote { id: string; accountId: string; offerId: string; quantity: number; unitMinor: string; feeMinor: string;
   discountMinor: string; totalMinor: string; currency: string; supplierQuoteRef: string; expiresAt: string; validitySeconds?: number | null }
@@ -91,6 +104,7 @@ export function Procurement() {
       <Controls data={query.data} refresh={refresh} />
       <Workers data={query.data} />
       <Accounts data={query.data} />
+      <SourceRechecks data={query.data} />
     </>}
     {/* R3-01: the batch confirmation session (selection, quote ID, max total, batch expiry and the outcome of the
         confirmation request) outlives a failed overview refresh. The form stays mounted in the same tree slot and is
@@ -167,6 +181,8 @@ function Accounts({ data }: { data: Overview }) {
       ]} />
     <h3>Mặt hàng và tồn kho sẵn bán (theo hạn mức chuẩn)</h3>
     <p>Phạm vi “thử nghiệm” chỉ tính nguồn tổng hợp cho realm test; phạm vi “công khai” là tồn kho bán thật.</p>
+    {/* R7 (QA5-02): this count uses the ordinary sale path, which does not see renewals. */}
+    <p>Số này không tính gói dài chỉ bán được nhờ gia hạn bằng chứng (kiểm lại nguồn). Xem trạng thái “Bán theo horizon” ở mục “Kiểm lại bằng chứng nguồn”.</p>
     <Table size="small" rowKey="id" pagination={false} dataSource={data.offers}
       columns={[
         { title: "SKU", render: (_, o) => `${o.sku} · ${o.title}` },
@@ -176,6 +192,59 @@ function Accounts({ data }: { data: Overview }) {
             {v.byOrigin && ` (thủ công ${v.byOrigin.manual} · mua ngoài ${v.byOrigin.external})`}
             {v.scope && <Tag style={{ marginLeft: 8 }}>{v.scope === "PUBLIC" ? "Công khai" : "Thử nghiệm"}</Tag>}</div>) },
       ]} />
+  </>;
+}
+
+const recheckOutcomes: Record<string, string> = { RENEWED: "Đã gia hạn bằng chứng", FAILED: "Không đạt", UNKNOWN: "Không xác định" };
+type RecheckSource = Rechecks["sources"][number];
+
+// R6 (R5-04): the sales status follows the settings and the recorded results only. "Không đạt" appears only after an
+// actual FAILED/UNKNOWN result (which blocks horizon sales even while the job is off); never for a Source that was
+// simply not checked or while the job is disabled.
+function recheckSaleStatus(r: RecheckSource, enabled: boolean) {
+  if (!r.renewable) return <Tag>Không gia hạn tự động (LIVE)</Tag>;
+  const blocked = r.blocked ?? (r.lastResult !== null && r.lastResult.outcome !== "RENEWED");
+  if (blocked) return <Tag color="red">Chặn bán mới (kiểm lại không đạt)</Tag>;
+  if (!enabled) return <Tag>Kiểm lại đang tắt</Tag>;
+  if (r.windowValid === false) return <Tag color="orange">Cấu hình kiểm lại vượt tuổi bằng chứng</Tag>;
+  if (!r.lastResult) return <Tag>Chưa kiểm</Tag>;
+  // R7 (R6-01), R8 (R7-02): the supplier confirmed too short a validity to reach the reduced horizon. Long plans that
+  // need that horizon are not sold on it; a short plan whose own horizon the renewed evidence covers still sells.
+  if (r.lastResult.reason === "COVERAGE_INSUFFICIENT")
+    return <Tag color="orange">Bằng chứng xác nhận quá ngắn cho gói dài; gói ngắn vẫn bán theo bằng chứng đã gia hạn</Tag>;
+  return r.healthy ? <Tag color="green">Theo gia hạn</Tag> : <Tag>Không theo gia hạn</Tag>;
+}
+
+// B03 (R5): read-only re-verification status per enrolled Source. There is no action here: enrollment is an Owner
+// registry operation, and nothing in this view spends money, refunds or revokes.
+function SourceRechecks({ data }: { data: Overview }) {
+  const rechecks = data.rechecks;
+  if (!rechecks) return null;
+  const s = rechecks.settings;
+  return <>
+    <h3>Kiểm lại bằng chứng nguồn</h3>
+    <p>{s.enabled
+      ? `Đang bật (bản ${s.revision}): kiểm lại khi bằng chứng còn dưới thời gian giữ checkout + max(${s.leadSeconds} giây, ${s.leadPercent}% tuổi tối đa của bằng chứng) + ${s.retrySeconds} giây; sau khi gia hạn nghỉ tối đa ${s.minIntervalSeconds} giây nhưng không quá mốc đó, sau khi lỗi nghỉ ${s.retrySeconds} giây${s.minPauseSeconds ? `; luôn nghỉ ít nhất ${s.minPauseSeconds} giây sau mỗi lần kiểm` : ""}.`
+      : "Đang tắt: gói dài hơn tuổi tối đa của bằng chứng không bán được trên các đường bán có horizon."}</p>
+    <Table size="small" rowKey="sourceId" pagination={false} dataSource={rechecks.sources} scroll={{ x: 1000 }}
+      locale={{ emptyText: "Chưa có nguồn nào được đăng ký kiểm lại." }}
+      columns={[
+        { title: "Nguồn", render: (_, r) => <><a href={`/sources/${r.sourceId}`}>{r.name}</a>
+          <div>{r.sourceType === "MANUAL" ? "Thủ công" : "Mua ngoài"} · {r.status}</div></> },
+        { title: "Nhà cung cấp / tham chiếu", render: (_, r) => <>{r.supplier} · {r.environment}<div><code>{r.reference}</code></div></> },
+        { title: "Bằng chứng hiệu lực đến", render: (_, r) => r.evidenceUntil ? when(r.evidenceUntil) : "Hết hiệu lực" },
+        { title: "Lần kiểm cuối", render: (_, r) => r.last
+          ? <>{when(r.last.startedAt)} · {r.last.outcome ? recheckOutcomes[r.last.outcome] ?? r.last.outcome : "Bị gián đoạn, chưa có kết quả"}
+            {r.last.reason && <div>{r.last.reason}</div>}</>
+          : "Chưa kiểm" },
+        { title: "Bán theo horizon", render: (_, r) => recheckSaleStatus(r, s.enabled) },
+        // R7 (QA5-03): the earliest time the worker can actually claim the Source, not only the stored pause.
+        { title: "Lần kiểm tiếp", render: (_, r) => {
+          const next = r.nextClaimAt ?? r.nextCheckAt;
+          return r.checking ? "Đang kiểm" : next ? when(next) : "Khi đến hạn";
+        } },
+      ]} />
+    <p>Kết quả kiểm lại không đạt hoặc không xác định chặn mọi bán mới theo horizon của nguồn (kể cả gói ngắn) cho đến lần kiểm đạt sau; không hoàn tiền và không thu hồi khách đang dùng.</p>
   </>;
 }
 
@@ -192,8 +261,25 @@ export function BatchForm({ data, refresh, unavailable = false }: { data: Overvi
   const { message } = App.useApp();
   const [selectForm] = Form.useForm<Selection>();
   const [confirmForm] = Form.useForm<{ maxTotal: string; expiresAt: Dayjs }>();
-  const [quote, setQuote] = useState<Quote | null>(null);
-  const [created, setCreated] = useState<null | { reference: string; replayed: boolean; jobState?: string }>(null);
+  // R7 (QA5-01): the confirmation session is restored from, and mirrored to, a memory-only store outside the Shell
+  // tree, so a remount (session check failing while the backend is down) keeps the quote re-confirmable.
+  const [stored] = useState(() => batchSession.read());
+  const [quote, setQuoteState] = useState<Quote | null>(() => stored.quote as Quote | null);
+  // R8 (R7-01): a write from a request outcome passes the session revision of the request (`at`); it is dropped when
+  // that session has ended, so the store and the screen of a later session never receive it.
+  const setQuote = (value: Quote | null, at?: number) => { if (batchSession.write({ quote: value }, at)) setQuoteState(value); };
+  // R4-01: the persistent result keeps only the confirmation and the reference. The job state of a replay response is
+  // a snapshot of the moment the request was answered; the current state belongs to the Jobs table, which is hidden
+  // while the overview is unavailable.
+  const [created, setCreatedState] = useState<null | { reference: string; replayed: boolean }>(() => stored.created);
+  const setCreated = (value: null | { reference: string; replayed: boolean }, at?: number) => {
+    if (batchSession.write({ created: value }, at)) setCreatedState(value);
+  };
+  // R3-01/QA5-01: an uncertain confirmation outcome that must survive a remount (the mutation state does not).
+  const [lost, setLostState] = useState(() => stored.uncertain);
+  const setLost = (value: null | { quoteId: string; message: string }, at?: number) => {
+    if (batchSession.write({ uncertain: value }, at)) setLostState(value);
+  };
   // R3-02: each quote request gets an attempt number; only the latest attempt may update the form.
   const quoteAttempt = useRef(0);
   const [now, setNow] = useState(() => Date.now());
@@ -213,14 +299,21 @@ export function BatchForm({ data, refresh, unavailable = false }: { data: Overvi
     mutationFn: (values: Selection) => api.request<Quote>("/admin/procurement/quotes", { method: "POST", body: values }),
     // QA2-02: a new quote request replaces the previous quote; a failed or hanging request never leaves the
     // old (possibly expired) quote on screen.
-    onMutate: () => { setQuote(null); setCreated(null); creating.reset(); return { attempt: ++quoteAttempt.current }; },
+    onMutate: () => {
+      setQuote(null); setCreated(null); setLost(null); creating.reset();
+      return { attempt: ++quoteAttempt.current, revision: api.sessionRevision() };
+    },
     onSuccess: (result, values, context) => {
       // Drop a response of a superseded request, even for the same selection (R3-02), and a response for a
-      // selection the Admin has already changed.
-      if (context?.attempt !== quoteAttempt.current) return;
+      // selection the Admin has already changed. R8 (R7-01): drop a response of a request started in another session.
+      if (context?.attempt !== quoteAttempt.current || context.revision !== api.sessionRevision()) return;
       if (!sameSelection(values, selectForm.getFieldsValue())) return;
-      setQuote({ ...result, ...values });
+      setQuote({ ...result, ...values }, context.revision);
       confirmForm.setFieldValue("maxTotal", result.totalMinor);
+      // The batch expiry shown on the form is kept in the session too, so a remount shows the same expiry.
+      const expiry = (confirmForm.getFieldValue("expiresAt") as Dayjs | undefined)
+        ?? (batchSession.read().expiresAt ? dayjs(batchSession.read().expiresAt) : dayjs().add(1, "hour"));
+      batchSession.write({ maxTotal: result.totalMinor, expiresAt: expiry.toISOString() }, context.revision);
     },
   });
   const creating = useMutation({
@@ -230,12 +323,24 @@ export function BatchForm({ data, refresh, unavailable = false }: { data: Overvi
         quoteId: bound.id, quantity: bound.quantity, maxTotalMinor: String(values.maxTotal), currency: bound.currency,
         expiresAt: values.expiresAt.toISOString() } });
     },
-    onSuccess: result => {
-      setQuote(null);
-      setCreated({ reference: result.reference, replayed: !!result.replayed, jobState: result.jobState });
+    // R8 (R7-01): every outcome is bound to the session revision at the start of the confirmation. An outcome that
+    // settles after a logout, an expiry or a new login (success, refusal or uncertain) writes nothing to the batch
+    // session store, the component state or the notifications: it belongs to a session that no longer exists.
+    onMutate: () => { setLost(null); return { revision: api.sessionRevision() }; },
+    onError: (error, bound, context) => {
+      if (context?.revision !== api.sessionRevision()) return;
+      if (uncertain(error)) setLost({ quoteId: bound.id, message: errorText(error) }, context.revision);
+    },
+    onSuccess: (result, _bound, context) => {
+      if (context?.revision !== api.sessionRevision()) return;
+      const at = context.revision;
+      setQuote(null, at);
+      setLost(null, at);
+      setCreated({ reference: result.reference, replayed: !!result.replayed }, at);
       confirmForm.setFieldValue("maxTotal", undefined);
+      batchSession.write({ maxTotal: null }, at);
       refresh();
-      void message.success(result.replayed ? `Lô ${result.reference} đã tồn tại (${stateLabel(result.jobState ?? "")}).`
+      void message.success(result.replayed ? `Lô ${result.reference} đã tồn tại; xem trạng thái hiện tại trong bảng job.`
         : `Đã tạo lô ${result.reference}.`);
     },
   });
@@ -253,12 +358,15 @@ export function BatchForm({ data, refresh, unavailable = false }: { data: Overvi
   }, [controlsVersion, resetCreating, resetQuoting]);
   const scale = account?.minorScale ?? 0;
   const offer = data.offers.find(o => o.id === shown?.offerId);
+  const failure = creating.isError ? { message: errorText(creating.error), uncertain: uncertain(creating.error) }
+    : creating.isIdle && lost && shown && lost.quoteId === shown.id ? { message: lost.message, uncertain: true } : null;
   return <>
     <h3>Tạo lô mua hữu hạn</h3>
     {unavailable && <Alert type="warning" showIcon message="Tạm khóa lấy báo giá và xác nhận lô cho đến khi tải lại trạng thái thành công. Báo giá và kết quả xác nhận đang có được giữ lại." />}
     {created && <Alert type="success" showIcon message={created.replayed
-      ? `Lô ${created.reference} đã tồn tại (${stateLabel(created.jobState ?? "")}).` : `Đã tạo lô ${created.reference}.`} />}
-    <Form form={selectForm} layout="inline" initialValues={{ quantity: 1 }} disabled={unavailable}
+      ? `Lô ${created.reference} đã tồn tại; xem trạng thái hiện tại trong bảng job.` : `Đã tạo lô ${created.reference}.`} />}
+    <Form form={selectForm} layout="inline" initialValues={{ quantity: 1, ...stored.selection }} disabled={unavailable}
+      onValuesChange={(_, all) => batchSession.write({ selection: all })}
       onFinish={values => !unavailable && quoting.mutate({ accountId: values.accountId, offerId: values.offerId, quantity: values.quantity })}>
       <Form.Item name="accountId" label="Tài khoản" rules={[{ required: true }]}>
         <Select style={{ minWidth: 200 }} options={data.accounts.map(a => ({ value: a.id, label: `${a.supplier} · ${a.account}` }))} />
@@ -284,7 +392,10 @@ export function BatchForm({ data, refresh, unavailable = false }: { data: Overvi
       {expired && <Alert type="warning" showIcon message="Báo giá đã hết hạn. Hãy lấy báo giá mới trước khi xác nhận lô." />}
     </>}
     {/* QA2-01: rendered only with a quote; the `hidden` attribute loses to the inline-form CSS. */}
-    {shown && <Form form={confirmForm} layout="inline" initialValues={{ expiresAt: dayjs().add(1, "hour") }} disabled={unavailable}
+    {shown && <Form form={confirmForm} layout="inline" disabled={unavailable}
+      initialValues={{ maxTotal: batchSession.read().maxTotal ?? undefined,
+        expiresAt: batchSession.read().expiresAt ? dayjs(batchSession.read().expiresAt) : dayjs().add(1, "hour") }}
+      onValuesChange={(_, all) => batchSession.write({ maxTotal: all.maxTotal ?? null, expiresAt: all.expiresAt ? all.expiresAt.toISOString() : null })}
       onFinish={() => !expired && !unavailable && creating.mutate(shown)}>
       <Form.Item name="maxTotal" label={`Tổng tối đa (đơn vị nhỏ, ${shown?.currency ?? ""})`} rules={[{ required: true, pattern: /^[1-9][0-9]{0,17}$/ }]}>
         <Input style={{ width: 160 }} />
@@ -294,8 +405,8 @@ export function BatchForm({ data, refresh, unavailable = false }: { data: Overvi
       </Form.Item>
       <Button type="primary" htmlType="submit" disabled={expired || unavailable} loading={creating.isPending}>Xác nhận lô</Button>
     </Form>}
-    {shown && creating.isError && <Alert type="error" showIcon message={errorText(creating.error)}
-      description={uncertain(creating.error) ? `Chưa rõ Backend đã nhận xác nhận hay chưa. Xác nhận lại dùng cùng báo giá ${shown.id}; Backend không tạo lô thứ hai cho cùng báo giá.` : undefined} />}
+    {shown && failure && <Alert type="error" showIcon message={failure.message}
+      description={failure.uncertain ? `Chưa rõ Backend đã nhận xác nhận hay chưa. Xác nhận lại dùng cùng báo giá ${shown.id}; Backend không tạo lô thứ hai cho cùng báo giá.` : undefined} />}
   </>;
 }
 

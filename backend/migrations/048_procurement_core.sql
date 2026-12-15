@@ -610,11 +610,206 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
   END;
 $$;
 
+-- ---------------------------------------------------------------------------
+-- B03 (R5, Owner choice A): periodic Source re-verification. The procurement worker asks the supplier connector
+-- whether a resource is still valid shortly before its evidence ends and, on success, appends renewal evidence for
+-- the same approved profile. Renewals never replace, extend or delete the reviewed evidence rows (which stay
+-- immutable); they are separate, append-only rows, each capped by the realm's maximum evidence age. LIVE/prod
+-- Sources are never renewed (no reviewed real connector exists). Nothing here refunds or revokes a customer.
+-- ---------------------------------------------------------------------------
+-- Immutable settings revisions; the newest applies. The seeded default is disabled, so without an explicit
+-- Owner revision every rule behaves exactly as in R4.
+CREATE TABLE public.source_recheck_settings (
+  revision integer PRIMARY KEY CHECK (revision>0),
+  enabled boolean NOT NULL,
+  -- A Source is due (and stops counting as renewal-covered for new sales) when its effective evidence ends within
+  -- hold + greatest(lead_seconds, lead_percent% of the realm's maximum evidence age).
+  lead_seconds integer NOT NULL CHECK (lead_seconds BETWEEN 60 AND 31536000),
+  lead_percent smallint NOT NULL CHECK (lead_percent BETWEEN 1 AND 90),
+  -- Pause after a renewal, and after a failed or unknown check, before the Source may be checked again.
+  min_interval_seconds integer NOT NULL CHECK (min_interval_seconds BETWEEN 0 AND 604800),
+  retry_seconds integer NOT NULL CHECK (retry_seconds BETWEEN 0 AND 604800),
+  -- R7 (R6-01): the shortest pause after any recorded outcome or released lease. Always positive, so the same
+  -- Source is never due again at the instant it was checked.
+  min_pause_seconds integer NOT NULL DEFAULT 60 CHECK (min_pause_seconds BETWEEN 1 AND 86400),
+  recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+INSERT INTO public.source_recheck_settings(revision,enabled,lead_seconds,lead_percent,min_interval_seconds,retry_seconds)
+  VALUES(1,false,86400,50,3600,900);
+CREATE TRIGGER source_recheck_settings_immutable BEFORE UPDATE OR DELETE ON public.source_recheck_settings
+FOR EACH ROW EXECUTE FUNCTION public.catalog_forbid_history_change();
+
+-- Sources under re-verification. EXTERNAL_PURCHASED Sources are enrolled by the import (reference = supplier item);
+-- MANUAL Sources only by the Owner registry CLI. Only the lease columns ever change.
+CREATE TABLE public.source_recheck_targets (
+  source_id uuid PRIMARY KEY REFERENCES public.sources,
+  supplier_id uuid NOT NULL REFERENCES public.procurement_suppliers,
+  external_ref text COLLATE "C" NOT NULL CHECK (external_ref ~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$'),
+  origin text NOT NULL CHECK (origin IN ('PROCUREMENT_IMPORT','OWNER_REGISTRY')),
+  enrolled_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  next_check_at timestamptz,
+  lease_owner text CHECK (length(lease_owner) BETWEEN 1 AND 160),
+  lease_expires_at timestamptz,
+  fencing bigint NOT NULL DEFAULT 0 CHECK (fencing>=0),
+  UNIQUE (supplier_id,external_ref)
+);
+CREATE FUNCTION public.source_recheck_guard_target() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+  IF TG_OP='UPDATE' AND (to_jsonb(NEW)-ARRAY['next_check_at','lease_owner','lease_expires_at','fencing'])
+    =(to_jsonb(OLD)-ARRAY['next_check_at','lease_owner','lease_expires_at','fencing']) AND NEW.fencing>=OLD.fencing THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'Immutable recheck enrollment' USING ERRCODE='23514';
+END $$;
+CREATE TRIGGER source_recheck_target_guard BEFORE UPDATE OR DELETE ON public.source_recheck_targets
+FOR EACH ROW EXECUTE FUNCTION public.source_recheck_guard_target();
+
+-- One row per lease (claim). A worker killed mid-check leaves an attempt without a result; the next claim gets a
+-- new fencing and a new attempt.
+CREATE TABLE public.source_recheck_attempts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  source_id uuid NOT NULL REFERENCES public.source_recheck_targets,
+  profile_id uuid NOT NULL REFERENCES public.source_capability_profiles,
+  fencing bigint NOT NULL CHECK (fencing>0),
+  worker text NOT NULL CHECK (length(worker) BETWEEN 1 AND 160),
+  started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  UNIQUE (source_id,fencing)
+);
+CREATE TRIGGER source_recheck_attempt_immutable BEFORE UPDATE OR DELETE ON public.source_recheck_attempts
+FOR EACH ROW EXECUTE FUNCTION public.catalog_forbid_history_change();
+
+-- Exactly one result per attempt (idempotent record). Visible to Admin as the recheck observation.
+CREATE TABLE public.source_recheck_results (
+  attempt_id uuid PRIMARY KEY REFERENCES public.source_recheck_attempts,
+  outcome text NOT NULL CHECK (outcome IN ('RENEWED','FAILED','UNKNOWN')),
+  reason text CHECK (reason ~ '^[A-Z0-9_]{1,80}$'),
+  observed_at timestamptz,
+  renewed_until timestamptz,
+  recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  CHECK ((outcome='RENEWED')=(renewed_until IS NOT NULL))
+);
+CREATE INDEX source_recheck_latest_result ON public.source_recheck_results(recorded_at DESC);
+CREATE TRIGGER source_recheck_result_immutable BEFORE UPDATE OR DELETE ON public.source_recheck_results
+FOR EACH ROW EXECUTE FUNCTION public.catalog_forbid_history_change();
+
+-- Append-only renewal evidence for an approved profile: same kind and method as a reviewed evidence row, written
+-- only by procurement_recheck_record. The check itself is the verification time (submitted = reviewed = recorded).
+CREATE TABLE public.source_evidence_renewals (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  attempt_id uuid NOT NULL REFERENCES public.source_recheck_results,
+  profile_id uuid NOT NULL REFERENCES public.source_capability_profiles,
+  kind text NOT NULL,
+  method text NOT NULL CHECK (method='SYNTHETIC_FIXTURE'),
+  digest text NOT NULL CHECK (digest ~ '^[a-f0-9]{64}$'),
+  observed_at timestamptz NOT NULL,
+  valid_until timestamptz NOT NULL,
+  recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  CHECK (isfinite(observed_at) AND isfinite(valid_until) AND observed_at<=recorded_at AND recorded_at<valid_until),
+  UNIQUE (attempt_id,kind)
+);
+CREATE INDEX source_evidence_renewal_profile ON public.source_evidence_renewals(profile_id,kind,valid_until DESC);
+CREATE TRIGGER source_evidence_renewal_immutable BEFORE UPDATE OR DELETE ON public.source_evidence_renewals
+FOR EACH ROW EXECUTE FUNCTION public.catalog_forbid_history_change();
+
+-- R6 (R5-02): each horizon checkout records how it was sold. renewal_covered is written once, at reservation, and
+-- only when the sale passed the evidence horizon solely through renewal coverage (healthy re-verification);
+-- renewal_attempt_id names the latest successful recheck at that moment (NULL before the first one). Execution
+-- exempts only that checkout from the sale horizon; every other allocation keeps the R4 rule. No runtime role
+-- has table access; only telegram_reserve_core writes these columns.
+ALTER TABLE public.telegram_checkouts ADD COLUMN renewal_covered boolean NOT NULL DEFAULT false,
+  ADD COLUMN renewal_attempt_id uuid REFERENCES public.source_recheck_results,
+  ADD CONSTRAINT telegram_checkout_renewal_sale CHECK ((evidence_horizon OR NOT renewal_covered)
+    AND (renewal_covered OR renewal_attempt_id IS NULL));
+
+CREATE FUNCTION public.source_recheck_current_settings() RETURNS public.source_recheck_settings
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT * FROM public.source_recheck_settings ORDER BY revision DESC LIMIT 1;
+$$;
+
+-- R6 (R5-03): the re-verification window must fit inside the realm's maximum evidence age:
+--   checkout hold + threshold + retry_seconds < max_evidence_age_seconds
+-- (so lead_seconds and lead_percent% of the age are both below it). Otherwise a renewal could never cover a new
+-- sale and every Source would be due at once. An enabled revision that breaks it for an enrolled Source is refused
+-- by source_recheck_configure; at run time such a Source is neither renewal-covered for sales nor claimed.
+CREATE FUNCTION public.source_recheck_window(max_age integer) RETURNS boolean
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT coalesce(max_age IS NOT NULL AND s.lead_seconds<max_age
+    AND (SELECT c.hold_seconds FROM public.checkout_policies c ORDER BY c.revision DESC LIMIT 1)::bigint
+      +greatest(s.lead_seconds,(max_age::bigint*s.lead_percent/100)::integer)+s.retry_seconds<max_age,false)
+  FROM public.source_recheck_current_settings() s;
+$$;
+
+-- R6 (R5-01): the latest recheck of the Source failed (INVALID) or was inconclusive (UNKNOWN). Such a Source is
+-- excluded from every horizon sale path until a later recheck succeeds, whatever the settings say.
+CREATE FUNCTION public.source_recheck_blocked(source_key uuid) RETURNS boolean
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT coalesce((SELECT r.outcome IN ('FAILED','UNKNOWN') FROM public.source_recheck_results r
+    JOIN public.source_recheck_attempts a ON a.id=r.attempt_id WHERE a.source_id=source_key
+    ORDER BY r.recorded_at DESC,a.fencing DESC LIMIT 1),false);
+$$;
+
+-- Seconds before the end of the effective evidence at which a renewal-managed Source is due.
+CREATE FUNCTION public.source_recheck_threshold(max_age integer) RETURNS integer
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT greatest(s.lead_seconds,(max_age::bigint*s.lead_percent/100)::integer) FROM public.source_recheck_current_settings() s;
+$$;
+
+-- Per kind, the longest-lasting evidence that is current at `checked`: the reviewed row (as the accepted
+-- evaluator checks it) or a renewal of the same kind and method. Without renewals this is the reviewed evidence.
+CREATE FUNCTION public.source_effective_evidence(profile_key uuid, checked timestamptz)
+RETURNS TABLE(kind text, valid_until timestamptz, observed_at timestamptz, renewed boolean)
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+  WITH ctx AS (
+    SELECT cp.id,p.max_evidence_age_seconds AS max_age,
+      CASE WHEN p.synthetic THEN 'SYNTHETIC_FIXTURE' ELSE 'OWNER_REVIEW' END AS method,
+      (SELECT v.verified_at FROM public.source_profile_reviews v WHERE v.profile_id=cp.id AND v.verdict='APPROVED') AS reviewed,
+      EXISTS (SELECT 1 FROM public.source_profile_reviews v WHERE v.profile_id=cp.id AND v.verdict='REJECTED') AS rejected
+    FROM public.source_capability_profiles cp
+    JOIN public.source_identity_bindings b ON b.source_id=cp.source_id
+    JOIN public.source_provider_policies p ON (p.provider,p.realm)=(b.provider,b.realm)
+    WHERE cp.id=profile_key),
+  candidates AS (
+    SELECT e.kind,e.valid_until,e.observed_at,false AS renewed FROM public.source_profile_evidence e JOIN ctx ON e.profile_id=ctx.id
+      WHERE e.method=ctx.method
+        AND public.source_evidence_current(e.observed_at,e.submitted_at,e.valid_until,ctx.reviewed,checked,ctx.max_age)
+    UNION ALL
+    SELECT r.kind,r.valid_until,r.observed_at,true FROM public.source_evidence_renewals r JOIN ctx ON r.profile_id=ctx.id
+      WHERE r.method=ctx.method AND NOT ctx.rejected AND ctx.reviewed IS NOT NULL
+        AND EXISTS (SELECT 1 FROM public.source_profile_evidence o WHERE (o.profile_id,o.kind,o.method)=(r.profile_id,r.kind,r.method))
+        AND public.source_evidence_current(r.observed_at,r.recorded_at,r.valid_until,r.recorded_at,checked,ctx.max_age))
+  SELECT DISTINCT ON (c.kind) c.kind,c.valid_until,c.observed_at,c.renewed FROM candidates c ORDER BY c.kind,c.valid_until DESC;
+$$;
+
+-- A Source may be sold on the renewal-covered horizon only while re-verification is enabled, the Source is enrolled
+-- with a non-LIVE supplier in a synthetic realm, the recheck window fits its maximum evidence age, and its latest
+-- recheck result (if any) is a renewal. A failed or unknown result additionally excludes the Source from every
+-- horizon sale (source_recheck_blocked) until a later recheck succeeds.
+CREATE FUNCTION public.source_recheck_healthy(source_key uuid) RETURNS boolean
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT coalesce((SELECT s.enabled FROM public.source_recheck_current_settings() s),false)
+    AND EXISTS (SELECT 1 FROM public.source_recheck_targets t
+      JOIN public.procurement_suppliers sp ON sp.id=t.supplier_id AND sp.environment IN ('FIXTURE','SANDBOX')
+      JOIN public.source_identity_bindings b ON b.source_id=t.source_id
+      JOIN public.source_provider_policies p ON (p.provider,p.realm)=(b.provider,b.realm) AND p.synthetic AND p.enabled
+      WHERE t.source_id=source_key AND public.source_recheck_window(p.max_evidence_age_seconds))
+    AND NOT public.source_recheck_blocked(source_key);
+$$;
+
 -- R1-03 evidence horizon. The accepted evaluator stays byte-for-byte as commerce_compatibility_base; this
 -- wrapper adds one fail-closed rule for checkouts sold under the horizon (procurement continuation and
 -- rollout) and for any transaction that requests it: every mandatory evidence kind must remain valid
 -- beyond paymentDeadline + term + margin. It therefore covers quote, reserve, pre-checkout and fulfillment
 -- of those checkouts. The Task 3.6 pilot and test-realm paths keep their accepted rule.
+-- B03 (R6):
+--   * Sale paths under the horizon: a Source whose latest recheck is FAILED or UNKNOWN is excluded outright
+--     (SOURCE_RECHECK_FAILED), whatever its remaining evidence (R5-01). Renewal evidence counts only while the
+--     Source is healthy (source_recheck_healthy). When the strict horizon is not met, a healthy Source may still be
+--     sold if its evidence covers min(horizon, deadline + threshold); for a pre-checkout or fulfillment this
+--     applies only to a checkout that was itself sold that way (telegram_checkouts.renewal_covered).
+--   * Execution (shoptns.evidence_renewals = the allocation's order id): renewal evidence counts; the sale horizon
+--     is lifted only for that order's own renewal-covered checkout (R5-02). Any other checkout keeps the R4 rule.
+--   * With no renewal rows, no recheck result and no renewal-covered checkout, the result is the R4 result.
 ALTER FUNCTION public.commerce_compatibility_at(uuid,uuid,text[],timestamptz,integer,timestamptz,integer)
   RENAME TO commerce_compatibility_base;
 CREATE FUNCTION public.commerce_compatibility_at(source_key uuid, version_key uuid, approved_endpoints text[],
@@ -623,38 +818,134 @@ RETURNS jsonb LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 DECLARE
   result jsonb;
   required_until timestamptz;
+  covered_until timestamptz;
   profile_key uuid;
   policy public.source_provider_policies%ROWTYPE;
   reviewed timestamptz;
   kinds text[];
+  requested boolean;
+  matched boolean := false;
+  matched_covered boolean := false;
+  horizon boolean;
+  context text;
+  execution boolean;
+  execution_order uuid;
+  healthy boolean := false;
+  renewals boolean;
+  stale text[] := ARRAY['CAPABILITY_EVIDENCE_MISSING_OR_STALE','IDENTITY_EVIDENCE_MISSING_OR_STALE',
+    'COMMERCIAL_AUTHORIZATION_MISSING_OR_STALE','VALIDITY_EVIDENCE_MISSING_OR_STALE'];
+  fresh text[];
+  capability text[];
+  operation text[];
+  inventory text[];
+  protocol text;
+  candidate boolean;
+  sufficient timestamptz;
 BEGIN
   result := public.commerce_compatibility_base(source_key,version_key,approved_endpoints,checked,hold_seconds,
     original_deadline,minimum_margin);
   -- R2-04: besides an explicit request, the rule applies only to the evaluation of one specific horizon
   -- checkout: its pre-checkout (deadline = its payment deadline) or its fulfillment (deadline = its verified
   -- payment time). A Source that once carried a horizon checkout is evaluated normally afterwards.
-  IF coalesce(current_setting('shoptns.evidence_horizon',true),'')<>'on' AND (original_deadline IS NULL OR NOT EXISTS (
-      SELECT 1 FROM public.telegram_checkouts t JOIN public.commerce_orders o ON o.id=t.order_id
+  requested := coalesce(current_setting('shoptns.evidence_horizon',true),'')='on';
+  IF original_deadline IS NOT NULL THEN
+    SELECT count(*)>0,coalesce(bool_or(t.renewal_covered),false) INTO matched,matched_covered
+      FROM public.telegram_checkouts t JOIN public.commerce_orders o ON o.id=t.order_id
       WHERE t.evidence_horizon AND o.source_id=source_key AND o.plan_version_id=version_key
         AND (o.payment_deadline=original_deadline OR EXISTS (SELECT 1 FROM public.commerce_payment_facts f
-          WHERE f.order_id=o.id AND f.succeeded_at=original_deadline)))) THEN
+          WHERE f.order_id=o.id AND f.succeeded_at=original_deadline));
+  END IF;
+  horizon := requested OR matched;
+  context := coalesce(current_setting('shoptns.evidence_renewals',true),'');
+  execution := context<>'';
+  IF NOT horizon AND NOT execution THEN
     RETURN result;
   END IF;
-  required_until := (result->>'requiredValidUntil')::timestamptz;
+  IF context ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN execution_order := context::uuid; END IF;
   profile_key := (result->>'profileId')::uuid;
   SELECT p.* INTO policy FROM public.source_identity_bindings b
     JOIN public.source_provider_policies p ON (p.provider,p.realm)=(b.provider,b.realm) WHERE b.source_id=source_key;
   SELECT verified_at INTO reviewed FROM public.source_profile_reviews WHERE profile_id=profile_key AND verdict='APPROVED';
+  protocol := (SELECT CASE v.model_access_policy WHEN 'INHERIT_SOURCE' THEN 'RESPONSES_PROTOCOL' ELSE 'MODEL_MAPPINGS' END
+    FROM public.plan_versions v WHERE v.id=version_key);
+  IF NOT execution THEN healthy := public.source_recheck_healthy(source_key); END IF;
+  -- Renewal evidence counts in execution and, on sale paths, only for a healthy renewal-managed Source.
+  renewals := execution OR healthy;
+  -- B03 overlay: only reasons about stale evidence are re-evaluated, and only when renewal rows exist.
+  IF renewals AND profile_key IS NOT NULL AND reviewed IS NOT NULL
+    AND EXISTS (SELECT 1 FROM public.source_evidence_renewals r WHERE r.profile_id=profile_key)
+    AND NOT EXISTS (SELECT 1 FROM public.source_profile_reviews v WHERE v.profile_id=profile_key AND v.verdict='REJECTED')
+    AND ((result->'capabilityReasons') ?| stale OR (result->'operationalReasons') ?| stale) THEN
+    SELECT coalesce(array_agg(x.kind),'{}') INTO fresh FROM public.source_effective_evidence(profile_key,checked) x;
+    capability := ARRAY(SELECT r FROM jsonb_array_elements_text(result->'capabilityReasons') WITH ORDINALITY AS a(r,n)
+      WHERE r<>ALL(stale) ORDER BY n);
+    operation := ARRAY(SELECT r FROM jsonb_array_elements_text(result->'operationalReasons') WITH ORDINALITY AS a(r,n)
+      WHERE r<>ALL(stale) ORDER BY n);
+    IF NOT (fresh @> ARRAY['PRODUCT_TIER','AGENT_CAPABILITY','ALLOWANCE_RESET',protocol])
+      THEN capability := array_append(capability,'CAPABILITY_EVIDENCE_MISSING_OR_STALE'); END IF;
+    IF NOT (fresh @> ARRAY['IDENTITY','INDEPENDENCE']) OR reviewed IS NULL
+      THEN operation := array_append(operation,'IDENTITY_EVIDENCE_MISSING_OR_STALE'); END IF;
+    IF NOT ('COMMERCIAL_AUTHORIZATION'=ANY(fresh))
+      THEN operation := array_append(operation,'COMMERCIAL_AUTHORIZATION_MISSING_OR_STALE'); END IF;
+    IF NOT ('SOURCE_VALIDITY'=ANY(fresh))
+      THEN operation := array_append(operation,'VALIDITY_EVIDENCE_MISSING_OR_STALE'); END IF;
+    inventory := ARRAY(SELECT r FROM jsonb_array_elements_text(result->'inventoryReasons') r WHERE r<>'SYNTHETIC_ONLY');
+    candidate := cardinality(capability||operation||inventory)=0 AND coalesce((result->>'newSaleCatalogEligible')::boolean,false);
+    IF 'VALIDITY_EVIDENCE_MISSING_OR_STALE'<>ALL(operation) AND 'VALIDITY_UNKNOWN'<>ALL(operation) THEN
+      SELECT least(s.expires_at,cp.valid_until) INTO sufficient FROM public.sources s
+        JOIN public.source_capability_profiles cp ON cp.id=profile_key WHERE s.id=source_key;
+    END IF;
+    result := result||jsonb_build_object('capabilityReasons',to_jsonb(capability),'operationalReasons',to_jsonb(operation),
+      'capabilityCompatible',cardinality(capability)=0,'operationallyEligible',cardinality(operation)=0,
+      'preliminaryCandidate',candidate,
+      'preliminaryPublicInventoryEligible',candidate AND NOT coalesce((result->>'syntheticOnly')::boolean,false)
+        AND policy.synthetic IS FALSE,
+      'verifiedValidUntil',sufficient,
+      'validityOrder',CASE WHEN sufficient IS NOT NULL THEN (extract(epoch FROM sufficient)*1000000)::numeric(30,0)::text END,
+      'evidenceRenewed',true);
+  END IF;
+  IF NOT horizon THEN
+    RETURN result;
+  END IF;
+  IF execution THEN
+    -- R5-02: only the allocation's own checkout, sold under renewal coverage, is served on its effective evidence
+    -- (execution evidence_until) instead of the sale horizon. Enrollment alone changes nothing.
+    IF execution_order IS NOT NULL AND EXISTS (SELECT 1 FROM public.telegram_checkouts t
+        JOIN public.commerce_orders o ON o.id=t.order_id
+        WHERE t.order_id=execution_order AND t.evidence_horizon AND t.renewal_covered
+          AND o.source_id=source_key AND o.plan_version_id=version_key) THEN
+      RETURN result||jsonb_build_object('evidenceHorizonApplied',false,'renewalSale',true);
+    END IF;
+  ELSIF public.source_recheck_blocked(source_key) THEN
+    -- R5-01: the supplier reported the resource invalid, or the check was inconclusive: no horizon sale at all.
+    RETURN result||jsonb_build_object('preliminaryCandidate',false,'preliminaryPublicInventoryEligible',false,
+      'operationallyEligible',false,
+      'operationalReasons',coalesce(result->'operationalReasons','[]'::jsonb)||'["SOURCE_RECHECK_FAILED"]'::jsonb,
+      'evidenceHorizonApplied',true);
+  END IF;
   kinds := ARRAY['IDENTITY','INDEPENDENCE','PRODUCT_TIER','AGENT_CAPABILITY','ALLOWANCE_RESET','SOURCE_VALIDITY',
-    'COMMERCIAL_AUTHORIZATION',(SELECT CASE v.model_access_policy WHEN 'INHERIT_SOURCE' THEN 'RESPONSES_PROTOCOL' ELSE 'MODEL_MAPPINGS' END
-      FROM public.plan_versions v WHERE v.id=version_key)];
-  IF required_until IS NULL OR profile_key IS NULL OR policy.provider IS NULL OR EXISTS (
-    SELECT 1 FROM unnest(kinds) k WHERE NOT EXISTS (
-      SELECT 1 FROM public.source_profile_evidence e WHERE e.profile_id=profile_key AND e.kind=k
+    'COMMERCIAL_AUTHORIZATION',protocol];
+  -- Per mandatory kind the longest current evidence; covered_until is the earliest of them (NULL if any is missing).
+  IF renewals THEN
+    SELECT CASE WHEN count(e.valid_until)=cardinality(kinds) THEN min(e.valid_until) END INTO covered_until
+      FROM unnest(kinds) k(kind) LEFT JOIN public.source_effective_evidence(profile_key,checked) e ON e.kind=k.kind;
+  ELSE
+    SELECT CASE WHEN count(x.best)=cardinality(kinds) THEN min(x.best) END INTO covered_until FROM (
+      SELECT (SELECT max(e.valid_until) FROM public.source_profile_evidence e WHERE e.profile_id=profile_key AND e.kind=k.kind
         AND e.method=(CASE WHEN policy.synthetic THEN 'SYNTHETIC_FIXTURE' ELSE 'OWNER_REVIEW' END)
-        AND e.valid_until>required_until
-        AND public.source_evidence_current(e.observed_at,e.submitted_at,e.valid_until,reviewed,checked,policy.max_evidence_age_seconds)))
-  THEN
+        AND public.source_evidence_current(e.observed_at,e.submitted_at,e.valid_until,reviewed,checked,policy.max_evidence_age_seconds)) AS best
+      FROM unnest(kinds) k(kind)) x;
+  END IF;
+  required_until := (result->>'requiredValidUntil')::timestamptz;
+  -- Renewal coverage: a new sale, or the pre-checkout/fulfillment of a checkout sold under renewal coverage.
+  IF healthy AND (matched_covered OR NOT matched) AND required_until IS NOT NULL AND covered_until IS NOT NULL
+    AND covered_until<=required_until AND policy.provider IS NOT NULL THEN
+    required_until := least(required_until,coalesce(original_deadline,checked+make_interval(secs=>hold_seconds))
+      +make_interval(secs=>public.source_recheck_threshold(policy.max_evidence_age_seconds)));
+    IF covered_until>required_until THEN result := result||jsonb_build_object('renewalCovered',true); END IF;
+  END IF;
+  IF required_until IS NULL OR profile_key IS NULL OR policy.provider IS NULL OR covered_until IS NULL
+    OR covered_until<=required_until THEN
     result := result||jsonb_build_object('preliminaryCandidate',false,'preliminaryPublicInventoryEligible',false,
       'operationallyEligible',false,'evidenceHorizon',required_until,
       'operationalReasons',coalesce(result->'operationalReasons','[]'::jsonb)||'["EVIDENCE_HORIZON_INSUFFICIENT"]'::jsonb);
@@ -662,6 +953,157 @@ BEGIN
   RETURN result||jsonb_build_object('evidenceHorizonApplied',true);
 END $$;
 REVOKE ALL ON FUNCTION public.commerce_compatibility_at(uuid,uuid,text[],timestamptz,integer,timestamptz,integer) FROM PUBLIC;
+
+-- B03 (R5/R6): the accepted execution candidate (036) with two changes only: renewal evidence is visible to its
+-- compatibility evaluation (shoptns.evidence_renewals = this allocation's order id, restored afterwards, so the
+-- wrapper can consult that checkout's own renewal-coverage record) and evidence_until takes, per kind, the later of
+-- the reviewed evidence and its current renewals. With no renewal rows and no renewal-covered checkout the result
+-- is the R4 result.
+CREATE OR REPLACE FUNCTION public.subscription_execution_candidate_scoped(who uuid,key_identity uuid,allocation uuid,
+  requested text,approved text[],scope text)
+RETURNS TABLE(model_id uuid,mapped_model text,checked_at timestamptz,valid_until timestamptz)
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  f public.commerce_fulfillments%ROWTYPE;
+  e public.entitlements%ROWTYPE;
+  o public.commerce_orders%ROWTYPE;
+  k public.api_keys%ROWTYPE;
+  p public.commerce_payment_facts%ROWTYPE;
+  src public.sources%ROWTYPE;
+  verdict jsonb;
+  evidence_until timestamptz;
+  start_at timestamptz;
+  inherit_source boolean;
+  real_grant public.internal_real_grants%ROWTYPE;
+  previous_renewals text;
+BEGIN
+  SELECT * INTO f FROM public.commerce_fulfillments WHERE id=allocation AND customer_id=who;
+  IF NOT FOUND THEN RETURN; END IF;
+  SELECT * INTO STRICT k FROM public.api_keys WHERE id=key_identity AND client_id=who;
+  PERFORM public.commerce_lock_catalog(f.plan_version_id);
+  SELECT model_access_policy='INHERIT_SOURCE' INTO STRICT inherit_source FROM public.plan_versions WHERE id=f.plan_version_id;
+  SELECT * INTO STRICT src FROM public.sources WHERE id=f.source_id FOR SHARE;
+  PERFORM source_id FROM public.source_readiness WHERE source_id=f.source_id FOR SHARE;
+  PERFORM pp.provider FROM public.source_provider_policies pp JOIN public.source_identity_bindings b
+    ON (b.provider,b.realm)=(pp.provider,pp.realm) WHERE b.source_id=f.source_id FOR SHARE OF pp;
+  PERFORM id FROM public.source_allowance_units WHERE id=f.allowance_id FOR SHARE;
+  SELECT * INTO STRICT o FROM public.commerce_orders WHERE id=f.order_id FOR SHARE;
+  SELECT * INTO p FROM public.commerce_payment_facts WHERE id=f.payment_id;
+  SELECT * INTO STRICT e FROM public.entitlements WHERE id=f.entitlement_id FOR SHARE;
+  PERFORM id FROM public.source_assignments WHERE id=f.assignment_id AND client_id=who
+    AND source_id=f.source_id AND ended_at IS NULL FOR SHARE;
+  IF NOT FOUND THEN RETURN; END IF;
+
+  checked_at:=clock_timestamp();
+  IF (scope IN ('fixture','commercial','internal') AND o.synthetic=(scope='fixture')
+    AND o.internal_grant=(scope='internal')) IS DISTINCT FROM true THEN RETURN; END IF;
+  IF o.internal_grant THEN
+    SELECT * INTO real_grant FROM public.internal_real_grants WHERE allocation_id=f.id;
+    IF p.id IS NOT NULL OR k.policy_type<>'RESTRICTED' OR (real_grant.owner_authorization IS NULL AND NOT EXISTS (
+      SELECT 1 FROM public.source_identity_bindings b WHERE b.source_id=f.source_id AND b.realm=CASE WHEN real_grant.allocation_id IS NULL THEN 'operational_test' ELSE 'operational_real' END
+    )) THEN RETURN; END IF;
+    start_at:=f.fulfilled_at;
+  ELSIF o.reason='COMPLIMENTARY_GRANT' THEN
+    IF scope<>'commercial' OR f.payment_id IS NOT NULL THEN RETURN; END IF;
+    start_at:=f.fulfilled_at;
+  ELSE
+    IF (p.id IS NOT NULL AND p.exception IS NULL AND
+      (p.verification_method='SYNTHETIC_FIXTURE')=o.synthetic) IS DISTINCT FROM true THEN RETURN; END IF;
+    start_at:=p.succeeded_at;
+  END IF;
+  IF NOT coalesce(k.active AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>checked_at)
+    AND ((k.policy_type='UNIVERSAL' AND k.auto_switch)
+      OR (k.policy_type IN ('UNIVERSAL','RESTRICTED') AND NOT k.auto_switch AND k.preferred_entitlement_id=e.id))
+    AND o.status='FULFILLED' AND o.claim_state='ALLOCATED'
+    AND public.commerce_paid_interval_eligible(e.commercial_kind,e.status,e.activated_at,e.starts_at,e.expires_at,e.revoked_at,checked_at)
+    AND f.fulfilled_at=e.activated_at AND e.starts_at=start_at
+    AND CASE WHEN scope<>'commercial' AND real_grant.allocation_id IS NULL THEN src.base_url ~ '^http://127[.]0[.]0[.]1:[0-9]{1,5}/[A-Za-z0-9/_-]+$'
+      ELSE src.base_url LIKE 'https://%' END
+    AND EXISTS (SELECT 1 FROM public.products WHERE id=f.product_id AND status='ACTIVE')
+    AND EXISTS (SELECT 1 FROM public.source_readiness r WHERE r.source_id=f.source_id
+      AND r.credential_revision_id=f.credential_revision_id AND
+      (real_grant.owner_authorization IS NOT NULL OR r.current_profile_id=f.profile_id)),false)
+  THEN RETURN; END IF;
+  IF real_grant.allocation_id IS NOT NULL THEN
+    IF (real_grant.source_id=f.source_id AND real_grant.credential_revision_id=f.credential_revision_id
+      AND checked_at<real_grant.authorized_until
+      AND CASE WHEN real_grant.owner_authorization IS NOT NULL THEN f.profile_id IS NULL AND f.allowance_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM public.internal_source_discoveries d WHERE d.allocation_id=f.id
+          AND d.finished_at IS NULL AND d.deadline>checked_at)
+        AND public.internal_owner_source(f.source_id,f.plan_version_id,f.credential_revision_id,real_grant.base_url,
+          real_grant.model_id,real_grant.upstream_model,approved,e.expires_at,checked_at,real_grant.owner_authorization)
+        ELSE public.internal_real_profile(f.source_id,f.plan_version_id,f.profile_id,f.credential_revision_id,
+          real_grant.base_url,real_grant.model_id,real_grant.upstream_model,approved,e.expires_at,checked_at) END
+      AND (SELECT count(*) FROM public.subscription_executions x WHERE x.allocation_id=f.id AND x.dispatch_id IS NOT NULL)<real_grant.post_limit
+      AND NOT EXISTS (SELECT 1 FROM public.subscription_executions x JOIN public.api_requests r ON r.id=x.request_id
+        WHERE x.allocation_id=f.id AND x.dispatch_id IS NOT NULL AND r.status='started' AND x.deadline>checked_at)
+      ) IS DISTINCT FROM true THEN RETURN; END IF;
+    IF inherit_source THEN
+      IF real_grant.model_id IS NOT NULL OR real_grant.owner_authorization IS NULL
+        OR (requested IS NOT NULL AND requested COLLATE "C"<>real_grant.upstream_model) THEN RETURN; END IF;
+      mapped_model:=real_grant.upstream_model;
+    ELSE
+      SELECT m.id,real_grant.upstream_model INTO model_id,mapped_model FROM public.product_models m
+        WHERE m.id=real_grant.model_id AND m.public_model_id=requested;
+      IF NOT FOUND THEN RETURN; END IF;
+    END IF;
+    valid_until:=least(e.expires_at,k.expires_at,real_grant.authorized_until);
+    RETURN NEXT;
+    RETURN;
+  END IF;
+  -- B03 (R5/R6): current renewal evidence counts for service; the value names this allocation's order so that only
+  -- its own renewal-covered checkout is exempt from the sale horizon. Restored right after this evaluation.
+  previous_renewals:=current_setting('shoptns.evidence_renewals',true);
+  PERFORM set_config('shoptns.evidence_renewals',f.order_id::text,true);
+  verdict:=public.commerce_compatibility_at(f.source_id,f.plan_version_id,approved,checked_at,
+    0,start_at,o.safety_margin_seconds);
+  PERFORM set_config('shoptns.evidence_renewals',coalesce(previous_renewals,''),true);
+  IF NOT coalesce((verdict->>'capabilityCompatible')::boolean AND (verdict->>'operationallyEligible')::boolean
+      AND (verdict->>'syntheticOnly')::boolean=(scope<>'commercial')
+      AND verdict->'inventoryReasons' <@ (CASE WHEN scope='commercial' THEN '["HISTORICAL_OWNER"]'
+        ELSE '["HISTORICAL_OWNER","SYNTHETIC_ONLY"]' END)::jsonb
+      AND (verdict->>'profileId')::uuid=f.profile_id AND (verdict->>'allowanceId')::uuid=f.allowance_id,false)
+    OR EXISTS (SELECT 1 FROM public.source_identity_bindings b JOIN public.source_assignments a ON a.source_id=b.source_id
+      WHERE b.allowance_id=f.allowance_id AND a.client_id<>who)
+  THEN RETURN; END IF;
+  -- B03 (R5): per kind, the later of the reviewed evidence and its current renewals; then the earliest kind.
+  -- Without renewal rows every kind has one row and this is exactly the R4 minimum.
+  SELECT min(per_kind.until) INTO evidence_until FROM (
+    SELECT ev.kind,max(least(ev.valid_until,ev.observed_at+make_interval(secs=>policy.max_evidence_age_seconds))) AS until
+    FROM (SELECT reviewed_row.profile_id,reviewed_row.kind,reviewed_row.method,reviewed_row.observed_at,
+          reviewed_row.submitted_at,reviewed_row.valid_until,false AS renewal
+        FROM public.source_profile_evidence reviewed_row
+      UNION ALL
+      SELECT renewal_row.profile_id,renewal_row.kind,renewal_row.method,renewal_row.observed_at,renewal_row.recorded_at,
+          renewal_row.valid_until,true
+        FROM public.source_evidence_renewals renewal_row WHERE EXISTS (SELECT 1 FROM public.source_profile_evidence renewed_row
+          WHERE (renewed_row.profile_id,renewed_row.kind,renewed_row.method)=(renewal_row.profile_id,renewal_row.kind,renewal_row.method))) ev
+    JOIN public.source_profile_reviews r ON r.profile_id=ev.profile_id AND r.verdict='APPROVED'
+    JOIN public.source_identity_bindings b ON b.source_id=f.source_id
+    JOIN public.source_provider_policies policy ON (policy.provider,policy.realm)=(b.provider,b.realm)
+    WHERE ev.profile_id=f.profile_id AND ev.method=CASE WHEN scope='commercial' THEN 'OWNER_REVIEW' ELSE 'SYNTHETIC_FIXTURE' END AND
+      (NOT inherit_source OR ev.kind<>'MODEL_MAPPINGS')
+      AND (inherit_source OR ev.kind<>'RESPONSES_PROTOCOL')
+      AND public.source_evidence_current(ev.observed_at,ev.submitted_at,ev.valid_until,
+        CASE WHEN ev.renewal THEN ev.submitted_at ELSE r.verified_at END,checked_at,policy.max_evidence_age_seconds)
+    GROUP BY ev.kind) per_kind;
+  valid_until:=least(e.expires_at,k.expires_at,evidence_until,(verdict->>'verifiedValidUntil')::timestamptz);
+  IF evidence_until IS NULL OR valid_until<=checked_at THEN RETURN; END IF;
+  IF inherit_source THEN
+    -- NULL checks allocation eligibility for model listing. Admission requires a native model ID.
+    IF requested IS NULL OR requested ~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$' THEN
+      mapped_model:=requested;
+      RETURN NEXT;
+    END IF;
+    RETURN;
+  END IF;
+  SELECT m.id,mapping.upstream_model_id INTO model_id,mapped_model FROM public.plan_version_models rights
+    JOIN public.product_models m ON m.id=rights.product_model_id AND m.product_id=f.product_id
+    JOIN public.source_profile_models mapping ON mapping.profile_id=f.profile_id AND mapping.product_model_id=m.id
+    WHERE rights.plan_version_id=f.plan_version_id AND m.public_model_id=requested AND m.status='ACTIVE'
+      AND m.protocol='OPENAI_RESPONSES';
+  IF FOUND THEN RETURN NEXT; END IF;
+END $$;
 
 -- Internal reservation. horizon=true (procurement continuation) or a ROLLOUT checkout requires every
 -- mandatory evidence to cover paymentDeadline + term + margin (R1-03). own_intent excludes the caller's
@@ -679,6 +1121,7 @@ DECLARE
   live_path text;
   bounded boolean;
   previous text;
+  covered boolean;
 BEGIN
   PERFORM public.commerce_lock();
   IF public.telegram_realm_for_bot(bot) IS DISTINCT FROM realm OR realm IS NULL THEN RETURN NULL; END IF;
@@ -710,6 +1153,8 @@ BEGIN
   picked := quote->'candidate';
   IF (quote->>'planVersionId')::uuid IS DISTINCT FROM v.id OR picked IS NULL OR picked='null'::jsonb THEN RETURN NULL; END IF;
   checked := (quote->>'evaluatedAt')::timestamptz;
+  -- R6 (R5-02): the checkout records whether it passed the horizon only through renewal coverage.
+  covered := bounded AND coalesce((picked->>'renewalCovered')::boolean,false);
   INSERT INTO public.commerce_orders(operation_key,plan_id,plan_version_id,product_id,tier_id,duration_seconds,
     price_amount,currency,policy_revision,hold_seconds,safety_margin_seconds,source_id,allowance_id,profile_id,
     credential_revision_id,created_at,payment_deadline,synthetic,telegram_test)
@@ -718,8 +1163,12 @@ BEGIN
     (picked->>'safetyMarginSeconds')::integer,(picked->>'sourceId')::uuid,(picked->>'allowanceId')::uuid,
     (picked->>'profileId')::uuid,(picked->>'credentialRevisionId')::uuid,checked,
     checked+make_interval(secs=>(quote->>'holdSeconds')::integer),realm='test',realm='test') RETURNING * INTO o;
-  INSERT INTO public.telegram_checkouts(order_id,bot_id,buyer_id,action_key,terms_version,rollout,evidence_horizon)
-    VALUES(o.id,bot,buyer,operation,CASE realm WHEN 'test' THEN 'test-v1' ELSE 'live-v1' END,coalesce(live_path='ROLLOUT',false),bounded);
+  INSERT INTO public.telegram_checkouts(order_id,bot_id,buyer_id,action_key,terms_version,rollout,evidence_horizon,
+    renewal_covered,renewal_attempt_id)
+    VALUES(o.id,bot,buyer,operation,CASE realm WHEN 'test' THEN 'test-v1' ELSE 'live-v1' END,coalesce(live_path='ROLLOUT',false),bounded,
+      covered,CASE WHEN covered THEN (SELECT r.attempt_id FROM public.source_recheck_results r
+        JOIN public.source_recheck_attempts a ON a.id=r.attempt_id
+        WHERE a.source_id=o.source_id AND r.outcome='RENEWED' ORDER BY r.recorded_at DESC,a.fencing DESC LIMIT 1) END);
   INSERT INTO public.commerce_order_events(order_id,claim_generation,event,reason,occurred_at)
     VALUES(o.id,o.claim_generation,'RESERVED','OPERATIONAL_CHECKOUT',checked);
   RETURN jsonb_build_object('id',o.id,'amount',o.price_amount,'duration',o.duration_seconds,
@@ -1264,7 +1713,9 @@ BEGIN
       ORDER BY j.created_at DESC,j.id DESC)
       FROM (SELECT * FROM public.procurement_jobs ORDER BY created_at DESC,id DESC LIMIT page_limit) j
       JOIN public.procurement_intents i ON i.id=j.intent_id JOIN public.procurement_accounts a ON a.id=j.account_id
-      JOIN public.procurement_suppliers s ON s.id=a.supplier_id JOIN public.procurement_offers o ON o.id=j.offer_id),'[]')
+      JOIN public.procurement_suppliers s ON s.id=a.supplier_id JOIN public.procurement_offers o ON o.id=j.offer_id),'[]'),
+    -- B03 (R5): re-verification status per enrolled Source (last check, result, effective evidence end).
+    'rechecks',public.procurement_recheck_status(page_limit)
   ) INTO result;
   RETURN result;
 END $$;
@@ -1886,6 +2337,12 @@ BEGIN
           d.recorded_at,least(d.valid_until,d.recorded_at+make_interval(secs=>provider_policy.max_evidence_age_seconds)),actor);
       END LOOP;
       PERFORM public.source_review_profile(d.source_id,profile,'APPROVED','REVIEWED',actor);
+      -- B03 (R5): while re-verification is enabled, a synthetic purchased resource is enrolled for periodic
+      -- rechecks of its supplier item before eligibility is decided.
+      IF (public.source_recheck_current_settings()).enabled THEN
+        INSERT INTO public.source_recheck_targets(source_id,supplier_id,external_ref,origin)
+          VALUES(d.source_id,supplier.id,d.supplier_item_id,'PROCUREMENT_IMPORT') ON CONFLICT DO NOTHING;
+      END IF;
       SELECT b.allowance_id INTO allowance FROM public.source_identity_bindings b WHERE b.source_id=d.source_id;
       checked := clock_timestamp();
       eligible := false;
@@ -2025,9 +2482,304 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------------
+-- B03 (R5) re-verification: Owner configuration and worker path. Owner functions are not granted to any role.
+-- ---------------------------------------------------------------------------
+-- R6 (R5-03): an enabled revision must keep hold + threshold + retry below the maximum evidence age of every enrolled
+-- Source (source_recheck_window); otherwise it is refused and the previous revision stays in force.
+-- R7 (R6-01): floor (min_pause_seconds, default 60) must be a positive number of seconds; zero, negative or NULL is
+-- refused and the previous revision stays in force.
+CREATE FUNCTION public.source_recheck_configure(is_enabled boolean, lead integer, lead_share integer, pause integer, retry integer,
+  floor integer DEFAULT 60)
+RETURNS integer LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE added integer;
+BEGIN
+  IF (floor BETWEEN 1 AND 86400) IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'Recheck pause must be positive' USING ERRCODE='22023',
+      HINT='min_pause_seconds must be between 1 and 86400 seconds';
+  END IF;
+  PERFORM pg_advisory_xact_lock(725190133);
+  INSERT INTO public.source_recheck_settings(revision,enabled,lead_seconds,lead_percent,min_interval_seconds,retry_seconds,
+      min_pause_seconds)
+    SELECT coalesce(max(revision),0)+1,is_enabled,lead,lead_share,pause,retry,floor FROM public.source_recheck_settings
+  RETURNING revision INTO added;
+  IF is_enabled AND EXISTS (SELECT 1 FROM public.source_recheck_targets t
+    JOIN public.source_identity_bindings b ON b.source_id=t.source_id
+    JOIN public.source_provider_policies p ON (p.provider,p.realm)=(b.provider,b.realm)
+    WHERE NOT public.source_recheck_window(p.max_evidence_age_seconds)) THEN
+    RAISE EXCEPTION 'Recheck window exceeds the evidence age' USING ERRCODE='23514',
+      HINT='hold + max(lead_seconds, lead_percent% of the maximum evidence age) + retry_seconds must stay below the maximum evidence age';
+  END IF;
+  RETURN added;
+END $$;
+
+-- Owner registry CLI only: enroll a MANUAL Source for re-verification through a FIXTURE/SANDBOX supplier connector.
+-- LIVE suppliers and nonsynthetic realms are refused (no reviewed real connector exists).
+CREATE FUNCTION public.source_recheck_enroll(source_key uuid, supplier_code text, reference text) RETURNS uuid
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  supplier public.procurement_suppliers;
+  existing public.source_recheck_targets;
+BEGIN
+  SELECT * INTO supplier FROM public.procurement_suppliers WHERE code=supplier_code;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Supplier unavailable' USING ERRCODE='P0002'; END IF;
+  IF supplier.environment NOT IN ('FIXTURE','SANDBOX') OR NOT EXISTS (SELECT 1 FROM public.sources s
+    JOIN public.source_identity_bindings b ON b.source_id=s.id
+    JOIN public.source_provider_policies p ON (p.provider,p.realm)=(b.provider,b.realm) AND p.synthetic
+    WHERE s.id=source_key AND s.source_type='MANUAL') THEN
+    RAISE EXCEPTION 'Source not renewable' USING ERRCODE='23514';
+  END IF;
+  IF (public.source_recheck_current_settings()).enabled AND NOT EXISTS (SELECT 1 FROM public.source_identity_bindings b
+    JOIN public.source_provider_policies p ON (p.provider,p.realm)=(b.provider,b.realm)
+    WHERE b.source_id=source_key AND public.source_recheck_window(p.max_evidence_age_seconds)) THEN
+    RAISE EXCEPTION 'Recheck window exceeds the evidence age' USING ERRCODE='23514';
+  END IF;
+  SELECT * INTO existing FROM public.source_recheck_targets WHERE source_id=source_key;
+  IF FOUND THEN
+    IF (existing.supplier_id,existing.external_ref)<>(supplier.id,reference) THEN
+      RAISE EXCEPTION 'Immutable recheck enrollment' USING ERRCODE='23514';
+    END IF;
+    RETURN source_key;
+  END IF;
+  INSERT INTO public.source_recheck_targets(source_id,supplier_id,external_ref,origin)
+    VALUES(source_key,supplier.id,reference,'OWNER_REGISTRY');
+  RETURN source_key;
+END $$;
+
+-- Picks one due Source: enrolled, renewable, in stock (ACTIVE) or serving a customer, current approved profile, a
+-- valid recheck window, and effective evidence ending within hold + threshold + retry (R6: one retry of headroom
+-- before renewal coverage of new sales would lapse). Emergency stop or disabled settings: nothing is claimed.
+CREATE FUNCTION public.procurement_recheck_claim(worker text, lease_seconds integer) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  settings public.source_recheck_settings;
+  t public.source_recheck_targets;
+  profile uuid;
+  hold integer;
+  attempt uuid;
+  supplier public.procurement_suppliers;
+  now_at timestamptz := clock_timestamp();
+BEGIN
+  IF (length(worker) BETWEEN 1 AND 160 AND lease_seconds BETWEEN 2 AND 600) IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'Invalid worker lease' USING ERRCODE='22023';
+  END IF;
+  IF (SELECT emergency_connection_stop FROM public.procurement_controls WHERE singleton) THEN RETURN NULL; END IF;
+  settings := public.source_recheck_current_settings();
+  IF settings.enabled IS DISTINCT FROM true THEN RETURN NULL; END IF;
+  SELECT c.hold_seconds INTO hold FROM public.checkout_policies c ORDER BY c.revision DESC LIMIT 1;
+  SELECT x.* INTO t FROM public.source_recheck_targets x
+    JOIN public.procurement_suppliers sp ON sp.id=x.supplier_id AND sp.environment IN ('FIXTURE','SANDBOX')
+    JOIN public.sources s ON s.id=x.source_id
+    JOIN public.source_readiness r ON r.source_id=x.source_id
+    JOIN public.source_identity_bindings b ON b.source_id=x.source_id
+    JOIN public.source_provider_policies p ON (p.provider,p.realm)=(b.provider,b.realm) AND p.synthetic AND p.enabled
+    WHERE (x.lease_owner IS NULL OR x.lease_expires_at<=now_at) AND (x.next_check_at IS NULL OR x.next_check_at<=now_at)
+      AND public.source_recheck_window(p.max_evidence_age_seconds)
+      AND EXISTS (SELECT 1 FROM public.source_profile_reviews v WHERE v.profile_id=r.current_profile_id AND v.verdict='APPROVED')
+      AND NOT EXISTS (SELECT 1 FROM public.source_profile_reviews v WHERE v.profile_id=r.current_profile_id AND v.verdict='REJECTED')
+      AND (s.status='ACTIVE' OR EXISTS (SELECT 1 FROM public.source_assignments a WHERE a.source_id=x.source_id AND a.ended_at IS NULL))
+      AND coalesce((SELECT min(e.valid_until) FROM public.source_effective_evidence(r.current_profile_id,now_at) e),'-infinity')
+        <now_at+make_interval(secs=>coalesce(hold,0)+public.source_recheck_threshold(p.max_evidence_age_seconds)
+          +settings.retry_seconds)
+    ORDER BY x.next_check_at NULLS FIRST,x.source_id LIMIT 1 FOR UPDATE OF x SKIP LOCKED;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT current_profile_id INTO STRICT profile FROM public.source_readiness WHERE source_id=t.source_id;
+  UPDATE public.source_recheck_targets SET lease_owner=worker,lease_expires_at=now_at+make_interval(secs=>lease_seconds),
+    fencing=fencing+1 WHERE source_id=t.source_id RETURNING * INTO t;
+  INSERT INTO public.source_recheck_attempts(source_id,profile_id,fencing,worker) VALUES(t.source_id,profile,t.fencing,worker)
+    RETURNING id INTO attempt;
+  SELECT * INTO STRICT supplier FROM public.procurement_suppliers WHERE id=t.supplier_id;
+  RETURN jsonb_build_object('sourceId',t.source_id,'attemptId',attempt,'fencing',t.fencing,'profileId',profile,
+    'reference',t.external_ref,'sourceType',(SELECT source_type FROM public.sources WHERE id=t.source_id),
+    'target',jsonb_build_object('supplier',supplier.code,'connector',supplier.connector,'environment',supplier.environment));
+END $$;
+
+CREATE FUNCTION public.procurement_recheck_leased(source_key uuid, worker text, generation bigint) RETURNS public.source_recheck_targets
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE t public.source_recheck_targets;
+BEGIN
+  IF source_key IS NULL OR worker IS NULL OR generation IS NULL THEN RETURN NULL; END IF;
+  SELECT * INTO t FROM public.source_recheck_targets WHERE source_id=source_key FOR UPDATE;
+  IF NOT FOUND OR t.lease_owner IS DISTINCT FROM worker OR t.fencing IS DISTINCT FROM generation
+    OR t.lease_expires_at IS NULL OR t.lease_expires_at<=clock_timestamp() THEN RETURN NULL; END IF;
+  RETURN t;
+END $$;
+
+-- Checked before every connector call of a recheck, including read retries.
+CREATE FUNCTION public.procurement_recheck_gate(source_key uuid, worker text, generation bigint) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE t public.source_recheck_targets;
+BEGIN
+  t := public.procurement_recheck_leased(source_key,worker,generation);
+  IF t.source_id IS NULL THEN RETURN 'LEASE_LOST'; END IF;
+  IF (SELECT emergency_connection_stop FROM public.procurement_controls WHERE singleton) THEN RETURN 'EMERGENCY_STOP'; END IF;
+  IF (public.source_recheck_current_settings()).enabled IS DISTINCT FROM true THEN RETURN 'RECHECK_DISABLED'; END IF;
+  RETURN NULL;
+END $$;
+
+-- Records the outcome of one attempt exactly once (a repeated call returns the stored result). VALID appends one
+-- renewal per reviewed evidence kind, capped by the maximum evidence age. INVALID and UNKNOWN write no evidence and
+-- extend nothing; the Source fails closed on the horizon until a later recheck succeeds.
+CREATE FUNCTION public.procurement_recheck_record(source_key uuid, worker text, generation bigint, verdict text, why text,
+  observed timestamptz, reported_until timestamptz) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  a public.source_recheck_attempts;
+  done public.source_recheck_results;
+  t public.source_recheck_targets;
+  settings public.source_recheck_settings;
+  supplier public.procurement_suppliers;
+  policy public.source_provider_policies;
+  outcome text;
+  reason text;
+  checked timestamptz;
+  seen timestamptz;
+  until timestamptz;
+  hold integer;
+  evidence_end timestamptz;
+  pause interval;
+  next_at timestamptz;
+  window_seconds integer;
+  short_cover boolean := false;
+BEGIN
+  IF verdict IS NULL OR verdict NOT IN ('VALID','INVALID','UNKNOWN') THEN
+    RAISE EXCEPTION 'Invalid recheck verdict' USING ERRCODE='22023';
+  END IF;
+  PERFORM pg_advisory_xact_lock(725190133);
+  SELECT * INTO a FROM public.source_recheck_attempts x WHERE x.source_id=source_key AND x.fencing=generation
+    AND x.worker=procurement_recheck_record.worker;
+  IF NOT FOUND THEN RETURN '{"ok":false,"reason":"NO_ATTEMPT"}'; END IF;
+  SELECT * INTO done FROM public.source_recheck_results WHERE attempt_id=a.id;
+  IF FOUND THEN
+    RETURN jsonb_build_object('ok',true,'replayed',true,'outcome',done.outcome,'reason',done.reason,'renewedUntil',done.renewed_until);
+  END IF;
+  t := public.procurement_recheck_leased(source_key,worker,generation);
+  IF t.source_id IS NULL THEN RETURN '{"ok":false,"reason":"LEASE_LOST"}'; END IF;
+  checked := clock_timestamp();
+  settings := public.source_recheck_current_settings();
+  SELECT * INTO STRICT supplier FROM public.procurement_suppliers WHERE id=t.supplier_id;
+  SELECT p.* INTO policy FROM public.source_identity_bindings b
+    JOIN public.source_provider_policies p ON (p.provider,p.realm)=(b.provider,b.realm) WHERE b.source_id=source_key;
+  reason := CASE WHEN why ~ '^[A-Z0-9_]{1,60}$' THEN why WHEN why IS NULL THEN NULL ELSE 'SUPPLIER_REPORTED' END;
+  outcome := CASE verdict WHEN 'VALID' THEN 'RENEWED' WHEN 'INVALID' THEN 'FAILED' ELSE 'UNKNOWN' END;
+  IF outcome='RENEWED' THEN
+    seen := least(observed,checked);
+    IF supplier.environment NOT IN ('FIXTURE','SANDBOX') OR policy.synthetic IS DISTINCT FROM true OR NOT policy.enabled THEN
+      outcome := 'FAILED'; reason := 'NOT_RENEWABLE';
+    ELSIF NOT EXISTS (SELECT 1 FROM public.source_readiness r WHERE r.source_id=source_key AND r.current_profile_id=a.profile_id)
+      OR NOT EXISTS (SELECT 1 FROM public.source_profile_reviews v WHERE v.profile_id=a.profile_id AND v.verdict='APPROVED')
+      OR EXISTS (SELECT 1 FROM public.source_profile_reviews v WHERE v.profile_id=a.profile_id AND v.verdict='REJECTED') THEN
+      outcome := 'FAILED'; reason := 'PROFILE_CHANGED';
+    ELSIF observed IS NULL OR reported_until IS NULL OR NOT isfinite(observed) OR NOT isfinite(reported_until)
+      OR observed>checked+interval '60 seconds' OR seen<a.started_at-interval '300 seconds' THEN
+      outcome := 'UNKNOWN'; reason := 'INVALID_OBSERVATION';
+    ELSE
+      until := least(reported_until,seen+make_interval(secs=>policy.max_evidence_age_seconds));
+      IF until<=checked THEN outcome := 'FAILED'; reason := 'VALIDITY_ENDED'; until := NULL; END IF;
+    END IF;
+  END IF;
+  SELECT c.hold_seconds INTO hold FROM public.checkout_policies c ORDER BY c.revision DESC LIMIT 1;
+  window_seconds := coalesce(hold,0)+coalesce(public.source_recheck_threshold(policy.max_evidence_age_seconds),0);
+  IF outcome='RENEWED' THEN
+    -- R7 (R6-01): the effective evidence once this renewal is appended (every reviewed kind gets `until`). If it
+    -- cannot reach the reduced sale horizon (checked + hold + threshold), the renewal is still recorded but marked
+    -- COVERAGE_INSUFFICIENT; checking again soon cannot make it reach that horizon.
+    SELECT coalesce(min(greatest(e.valid_until,until)) <= checked+make_interval(secs=>window_seconds),true) INTO short_cover
+      FROM (SELECT DISTINCT x.kind FROM public.source_profile_evidence x
+        WHERE x.profile_id=a.profile_id AND x.method='SYNTHETIC_FIXTURE') k
+      LEFT JOIN public.source_effective_evidence(a.profile_id,checked) e ON e.kind=k.kind;
+    IF short_cover THEN reason := 'COVERAGE_INSUFFICIENT'; END IF;
+  END IF;
+  INSERT INTO public.source_recheck_results(attempt_id,outcome,reason,observed_at,renewed_until,recorded_at)
+    VALUES(a.id,outcome,reason,CASE WHEN outcome='RENEWED' THEN seen END,CASE WHEN outcome='RENEWED' THEN until END,checked);
+  IF outcome='RENEWED' THEN
+    INSERT INTO public.source_evidence_renewals(attempt_id,profile_id,kind,method,digest,observed_at,valid_until,recorded_at)
+      SELECT a.id,a.profile_id,e.kind,e.method,
+        encode(sha256(convert_to(jsonb_build_array(e.kind,a.id,t.external_ref,seen,until)::text,'UTF8')),'hex'),seen,until,checked
+      FROM public.source_profile_evidence e WHERE e.profile_id=a.profile_id AND e.method='SYNTHETIC_FIXTURE';
+  END IF;
+  -- R6 (R5-03): the next check follows the effective evidence, not only the pause. It is due when the evidence end
+  -- comes within hold + threshold + retry (sales coverage keeps one retry of headroom); min_interval_seconds only
+  -- caps how long a long-lived evidence waits, never pushes the check past that point. A short confirmation
+  -- (already inside the window) is re-checked after least(retry, half the remaining evidence), always before it ends.
+  -- R7 (R6-01): every outcome waits at least min_pause_seconds (> 0), so the same Source is never due again at once.
+  -- A renewal whose confirmed evidence cannot reach the reduced sale horizon (evidence end <= checked + hold +
+  -- threshold) is recorded with reason COVERAGE_INSUFFICIENT and follows the bounded retry cadence (least(retry, half
+  -- the remaining evidence), never below min_pause), not the regular renewal point that already lies in the past;
+  -- the horizon sale paths stay closed on their own (EVIDENCE_HORIZON_INSUFFICIENT) until a longer confirmation.
+  SELECT min(e.valid_until) INTO evidence_end FROM public.source_effective_evidence(a.profile_id,checked) e;
+  pause := make_interval(secs=>settings.retry_seconds);
+  IF evidence_end>checked THEN pause := least(pause,(evidence_end-checked)/2); END IF;
+  next_at := checked+pause;
+  IF outcome='RENEWED' AND NOT short_cover THEN
+    next_at := least(checked+make_interval(secs=>settings.min_interval_seconds),
+      greatest(next_at,evidence_end-make_interval(secs=>window_seconds+settings.retry_seconds)));
+  END IF;
+  next_at := greatest(next_at,checked+make_interval(secs=>settings.min_pause_seconds));
+  UPDATE public.source_recheck_targets SET lease_owner=NULL,lease_expires_at=NULL,next_check_at=next_at
+    WHERE source_id=source_key;
+  RETURN jsonb_build_object('ok',true,'outcome',outcome,'reason',reason,'renewedUntil',until,'nextCheckAt',next_at);
+END $$;
+
+-- Gives the lease back without a result (gate closed, worker stopping). Nothing is recorded or extended.
+CREATE FUNCTION public.procurement_recheck_release(source_key uuid, worker text, generation bigint, delay_seconds integer)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE t public.source_recheck_targets;
+BEGIN
+  t := public.procurement_recheck_leased(source_key,worker,generation);
+  IF t.source_id IS NULL THEN RETURN false; END IF;
+  UPDATE public.source_recheck_targets SET lease_owner=NULL,lease_expires_at=NULL,
+    next_check_at=clock_timestamp()+make_interval(secs=>greatest((public.source_recheck_current_settings()).min_pause_seconds,
+      least(coalesce(delay_seconds,0),86400)))
+    WHERE source_id=source_key;
+  RETURN true;
+END $$;
+
+-- Admin read: re-verification status per enrolled Source (no supplier text, no secrets).
+CREATE FUNCTION public.procurement_recheck_status(page_limit integer) RETURNS jsonb
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT jsonb_build_object(
+    'settings',(SELECT jsonb_build_object('revision',s.revision,'enabled',s.enabled,'leadSeconds',s.lead_seconds,
+      'leadPercent',s.lead_percent,'minIntervalSeconds',s.min_interval_seconds,'retrySeconds',s.retry_seconds,
+      'minPauseSeconds',s.min_pause_seconds,'recordedAt',s.recorded_at)
+      FROM public.source_recheck_current_settings() s),
+    'sources',coalesce((SELECT jsonb_agg(item ORDER BY ord) FROM (
+      SELECT jsonb_build_object('sourceId',t.source_id,'name',s.name,'sourceType',s.source_type,'status',s.status,
+        'supplier',sp.code,'environment',sp.environment,'reference',t.external_ref,'origin',t.origin,'enrolledAt',t.enrolled_at,
+        'renewable',sp.environment IN ('FIXTURE','SANDBOX') AND coalesce(p.synthetic,false),
+        'healthy',public.source_recheck_healthy(t.source_id),
+        'blocked',public.source_recheck_blocked(t.source_id),
+        'windowValid',public.source_recheck_window(p.max_evidence_age_seconds),
+        'evidenceUntil',(SELECT min(e.valid_until) FROM public.source_effective_evidence(r.current_profile_id,clock_timestamp()) e),
+        'nextCheckAt',t.next_check_at,
+        -- R7 (QA5-03): the earliest time the worker can actually claim the Source: next_check_at, and not before its
+        -- effective evidence comes within hold + threshold + retry (the claim condition).
+        'nextClaimAt',(SELECT greatest(t.next_check_at,min(e.valid_until)-make_interval(secs=>
+            coalesce((SELECT c.hold_seconds FROM public.checkout_policies c ORDER BY c.revision DESC LIMIT 1),0)
+            +public.source_recheck_threshold(p.max_evidence_age_seconds)
+            +(SELECT x.retry_seconds FROM public.source_recheck_current_settings() x)))
+          FROM public.source_effective_evidence(r.current_profile_id,clock_timestamp()) e),
+        'checking',t.lease_owner IS NOT NULL AND t.lease_expires_at>clock_timestamp(),
+        'last',(SELECT jsonb_build_object('startedAt',a.started_at,'outcome',x.outcome,'reason',x.reason,
+            'recordedAt',x.recorded_at,'renewedUntil',x.renewed_until)
+          FROM public.source_recheck_attempts a LEFT JOIN public.source_recheck_results x ON x.attempt_id=a.id
+          WHERE a.source_id=t.source_id ORDER BY a.fencing DESC LIMIT 1),
+        'lastResult',(SELECT jsonb_build_object('outcome',x.outcome,'reason',x.reason,'recordedAt',x.recorded_at,
+            'renewedUntil',x.renewed_until)
+          FROM public.source_recheck_results x JOIN public.source_recheck_attempts a ON a.id=x.attempt_id
+          WHERE a.source_id=t.source_id ORDER BY x.recorded_at DESC,a.fencing DESC LIMIT 1)) AS item,
+        row_number() OVER (ORDER BY t.enrolled_at DESC,t.source_id) AS ord
+      FROM public.source_recheck_targets t JOIN public.sources s ON s.id=t.source_id
+      JOIN public.procurement_suppliers sp ON sp.id=t.supplier_id
+      LEFT JOIN public.source_readiness r ON r.source_id=t.source_id
+      LEFT JOIN public.source_identity_bindings b ON b.source_id=t.source_id
+      LEFT JOIN public.source_provider_policies p ON (p.provider,p.realm)=(b.provider,b.realm)
+      ORDER BY t.enrolled_at DESC,t.source_id LIMIT page_limit) page),'[]'));
+$$;
+
+-- ---------------------------------------------------------------------------
 -- Privileges. Gateway runtime has no procurement authority. The worker role cannot change policy.
 -- ---------------------------------------------------------------------------
-REVOKE ALL ON TABLE public.procurement_suppliers,public.procurement_wallets,public.procurement_accounts,public.procurement_offers,public.procurement_policies,public.procurement_controls,public.procurement_control_events,public.procurement_quotes,public.procurement_intents,public.procurement_jobs,public.procurement_job_items,public.procurement_deliveries,public.procurement_attempts,public.procurement_delivery_conflicts,public.procurement_observations,public.procurement_holds,public.procurement_balances,public.procurement_worker_heartbeats,public.procurement_outbox,public.telegram_live_rollouts FROM PUBLIC;
+REVOKE ALL ON TABLE public.procurement_suppliers,public.procurement_wallets,public.procurement_accounts,public.procurement_offers,public.procurement_policies,public.procurement_controls,public.procurement_control_events,public.procurement_quotes,public.procurement_intents,public.procurement_jobs,public.procurement_job_items,public.procurement_deliveries,public.procurement_attempts,public.procurement_delivery_conflicts,public.procurement_observations,public.procurement_holds,public.procurement_balances,public.procurement_worker_heartbeats,public.procurement_outbox,public.telegram_live_rollouts,public.source_recheck_settings,public.source_recheck_targets,public.source_recheck_attempts,public.source_recheck_results,public.source_evidence_renewals FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.procurement_guard_policy(),
   public.procurement_guard_offer(),
   public.procurement_environment_block(uuid),
@@ -2081,7 +2833,22 @@ REVOKE ALL ON FUNCTION public.procurement_guard_policy(),
   public.procurement_import(uuid,text,bigint,text[],boolean),
   public.procurement_release(uuid,text,bigint,integer,text),
   public.procurement_extend(uuid,text,bigint,integer),
-  public.procurement_maintain_intents() FROM PUBLIC;
+  public.procurement_maintain_intents(),
+  public.source_recheck_guard_target(),
+  public.source_recheck_current_settings(),
+  public.source_recheck_threshold(integer),
+  public.source_effective_evidence(uuid,timestamptz),
+  public.source_recheck_healthy(uuid),
+  public.source_recheck_window(integer),
+  public.source_recheck_blocked(uuid),
+  public.source_recheck_configure(boolean,integer,integer,integer,integer,integer),
+  public.source_recheck_enroll(uuid,text,text),
+  public.procurement_recheck_leased(uuid,text,bigint),
+  public.procurement_recheck_status(integer),
+  public.procurement_recheck_claim(text,integer),
+  public.procurement_recheck_gate(uuid,text,bigint),
+  public.procurement_recheck_record(uuid,text,bigint,text,text,timestamptz,timestamptz),
+  public.procurement_recheck_release(uuid,text,bigint,integer) FROM PUBLIC;
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='source_admin') THEN
     GRANT EXECUTE ON FUNCTION public.telegram_reserve(bigint,bigint,uuid,text,text[],text,text,boolean),
@@ -2114,6 +2881,10 @@ DO $$ BEGIN
       public.procurement_import(uuid,text,bigint,text[],boolean),
       public.procurement_release(uuid,text,bigint,integer,text),
       public.procurement_extend(uuid,text,bigint,integer),
-      public.procurement_maintain_intents() TO procurement_worker;
+      public.procurement_maintain_intents(),
+      public.procurement_recheck_claim(text,integer),
+      public.procurement_recheck_gate(uuid,text,bigint),
+      public.procurement_recheck_record(uuid,text,bigint,text,text,timestamptz,timestamptz),
+      public.procurement_recheck_release(uuid,text,bigint,integer) TO procurement_worker;
   END IF;
 END $$;

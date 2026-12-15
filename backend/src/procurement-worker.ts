@@ -28,7 +28,7 @@ async function main() {
     console.log(JSON.stringify({ at: new Date().toISOString(), worker: workerId, event, ...data }));
   const worker = new ProcurementWorker(pool, registry, credentials,
     () => policy.approvedPublicHttps(),
-    { workerId, host: hostname(), version: '3.7-r4', ...defaultWorkerOptions(process.env) }, log);
+    { workerId, host: hostname(), version: '3.7-r7', ...defaultWorkerOptions(process.env) }, log);
   const pidFile = process.env.PROCUREMENT_PID_FILE;
   if (pidFile) await writeFile(pidFile, String(process.pid), { flag: 'w', mode: 0o600 });
   let stopping: Promise<void> | null = null;

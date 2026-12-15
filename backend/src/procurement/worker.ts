@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import {
   ConnectorRegistry, DefinitiveRejection, ReadFailure, UncertainOutcome,
-  type ProcurementConnector, type SupplierOrder, type SupplierTarget,
+  type ProcurementConnector, type RecheckTarget, type ResourceVerification, type SupplierOrder, type SupplierTarget,
 } from './connector.js';
 import type { SourceCredentials } from '../sources/credentials.js';
 
@@ -57,6 +57,17 @@ interface ClaimedJob {
   target: SupplierTarget & { emergencyStop: boolean };
   offer: { id: string; sku: string; currency: string };
   replay?: boolean;
+}
+
+// B03 (R5): one claimed Source re-verification.
+interface ClaimedRecheck {
+  sourceId: string;
+  attemptId: string;
+  fencing: string;
+  profileId: string;
+  reference: string;
+  sourceType: string;
+  target: RecheckTarget;
 }
 
 // 'create' is the first send after a fresh dispatch marker, 'replay' repeats it after a not-found lookup (R2-06).
@@ -319,6 +330,50 @@ export class ProcurementWorker {
     await this.release(job, Math.min(this.options.pollMs * 2, this.options.maxBackoffMs), 'AWAITING_DELIVERY');
   }
 
+  // B03 (R5): re-verify one due Source. Every connector call (and read retry) passes procurement_recheck_gate,
+  // so emergencyConnectionStop means zero calls. The outcome is recorded once per lease; a worker killed before
+  // recording leaves no result and the Source is claimed again after the lease expires.
+  // R7 (R6-01): procurement_recheck_record and _release always schedule the Source at least min_pause_seconds
+  // (> 0) ahead, so returning true here never lets run() claim the same Source again at once.
+  async recheck(): Promise<boolean> {
+    const claim = await this.q<ClaimedRecheck | null>('SELECT public.procurement_recheck_claim($1,$2) AS result',
+      [this.options.workerId, this.options.leaseSeconds]);
+    if (!claim) return false;
+    const connector = this.registry.get(claim.target.connector);
+    let verdict: 'VALID' | 'INVALID' | 'UNKNOWN' = 'UNKNOWN';
+    let result: ResourceVerification | null = null;
+    let reason: string | null = null;
+    try {
+      for (let attempt = 0; ; attempt++) {
+        const blocked = await this.q<string | null>('SELECT public.procurement_recheck_gate($1,$2,$3) AS result',
+          [claim.sourceId, this.options.workerId, claim.fencing]);
+        if (blocked) throw new GateClosed(blocked);
+        try { result = await connector.verify(claim.target, claim.reference, this.signal()); break; }
+        catch (error) {
+          const retryable = !(error instanceof ReadFailure) || error.retryable;
+          if (!retryable || attempt >= this.options.readRetries || this.hardStop.signal.aborted) throw error;
+          this.log('recheck_retry', { source: claim.sourceId, attempt });
+          await sleep(backoff(attempt, this.options.baseBackoffMs, this.options.maxBackoffMs), this.hardStop.signal);
+        }
+      }
+      verdict = result.status;
+      reason = result.reason;
+    } catch (error) {
+      if (error instanceof GateClosed) {
+        this.log('recheck_blocked', { source: claim.sourceId, reason: error.reason });
+        if (error.reason !== 'LEASE_LOST') await this.q('SELECT public.procurement_recheck_release($1,$2,$3,$4) AS result',
+          [claim.sourceId, this.options.workerId, claim.fencing, 0]);
+        return true;
+      }
+      reason = 'VERIFY_' + reasonOf(error);
+    }
+    const recorded = await this.q<{ ok: boolean; outcome?: string; reason?: string; renewedUntil?: string }>(
+      'SELECT public.procurement_recheck_record($1,$2,$3,$4,$5,$6,$7) AS result',
+      [claim.sourceId, this.options.workerId, claim.fencing, verdict, reason, result?.observedAt ?? null, result?.validUntil ?? null]);
+    this.log('rechecked', { source: claim.sourceId, verdict, ...recorded });
+    return true;
+  }
+
   async tick() {
     if (Date.now() - this.lastBeat >= this.options.heartbeatMs) await this.heartbeat('RUNNING');
     await this.q('SELECT public.procurement_maintain_intents() AS result', []);
@@ -336,7 +391,11 @@ export class ProcurementWorker {
     await this.heartbeat('RUNNING');
     while (!this.stopping) {
       let worked = false;
-      this.current = (async () => { worked = await this.tick(); })();
+      this.current = (async () => {
+        const job = await this.tick();
+        const recheck = this.stopping ? false : await this.recheck();
+        worked = job || recheck;
+      })();
       try { await this.current; }
       catch (error) { this.log('tick_error', { reason: reasonOf(error) }); }
       finally { this.current = null; }

@@ -627,7 +627,7 @@ END $$;
 -- Task 3.7 procurement: no table access; only the listed SECURITY DEFINER entry points.
 DO $$ BEGIN
   IF to_regclass('public.procurement_jobs') IS NOT NULL THEN
-    REVOKE ALL ON TABLE public.procurement_suppliers, public.procurement_wallets, public.procurement_accounts, public.procurement_offers, public.procurement_policies, public.procurement_controls, public.procurement_control_events, public.procurement_quotes, public.procurement_intents, public.procurement_jobs, public.procurement_job_items, public.procurement_deliveries, public.procurement_attempts, public.procurement_delivery_conflicts, public.procurement_observations, public.procurement_holds, public.procurement_balances, public.procurement_worker_heartbeats, public.procurement_outbox, public.telegram_live_rollouts FROM PUBLIC, gateway_runtime;
+    REVOKE ALL ON TABLE public.procurement_suppliers, public.procurement_wallets, public.procurement_accounts, public.procurement_offers, public.procurement_policies, public.procurement_controls, public.procurement_control_events, public.procurement_quotes, public.procurement_intents, public.procurement_jobs, public.procurement_job_items, public.procurement_deliveries, public.procurement_attempts, public.procurement_delivery_conflicts, public.procurement_observations, public.procurement_holds, public.procurement_balances, public.procurement_worker_heartbeats, public.procurement_outbox, public.telegram_live_rollouts, public.source_recheck_settings, public.source_recheck_targets, public.source_recheck_attempts, public.source_recheck_results, public.source_evidence_renewals FROM PUBLIC, gateway_runtime;
     REVOKE ALL ON FUNCTION public.procurement_guard_policy(),
     public.procurement_guard_offer(),
     public.procurement_environment_block(uuid),
@@ -681,7 +681,22 @@ DO $$ BEGIN
     public.procurement_import(uuid,text,bigint,text[],boolean),
     public.procurement_release(uuid,text,bigint,integer,text),
     public.procurement_extend(uuid,text,bigint,integer),
-    public.procurement_maintain_intents() FROM PUBLIC, gateway_runtime;
+    public.procurement_maintain_intents(),
+    public.source_recheck_guard_target(),
+    public.source_recheck_current_settings(),
+    public.source_recheck_threshold(integer),
+    public.source_effective_evidence(uuid,timestamptz),
+    public.source_recheck_healthy(uuid),
+    public.source_recheck_window(integer),
+    public.source_recheck_blocked(uuid),
+    public.source_recheck_configure(boolean,integer,integer,integer,integer,integer),
+    public.source_recheck_enroll(uuid,text,text),
+    public.procurement_recheck_leased(uuid,text,bigint),
+    public.procurement_recheck_status(integer),
+    public.procurement_recheck_claim(text,integer),
+    public.procurement_recheck_gate(uuid,text,bigint),
+    public.procurement_recheck_record(uuid,text,bigint,text,text,timestamptz,timestamptz),
+    public.procurement_recheck_release(uuid,text,bigint,integer) FROM PUBLIC, gateway_runtime;
   END IF;
 END $$;
 

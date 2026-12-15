@@ -370,6 +370,11 @@ textarea {
   padding: 60px;
   text-align: center;
 }
+.session-check-banner {
+  position: sticky;
+  top: 0;
+  z-index: 1100;
+}
 .catalog-section {
   padding: 16px;
 }

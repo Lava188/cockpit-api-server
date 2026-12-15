@@ -5,7 +5,7 @@ import {
   useIsAuthenticated,
 } from "@refinedev/core";
 import routerProvider from "@refinedev/react-router";
-import { App, ConfigProvider, Result, Spin } from "antd";
+import { Alert, App, Button, ConfigProvider, Result, Spin } from "antd";
 import viVN from "antd/locale/vi_VN";
 import "dayjs/locale/vi";
 import { Navigate, Outlet, Route, Routes } from "react-router";
@@ -57,7 +57,11 @@ function ProtectedShell() {
     queryOptions: { enabled: hasSession, retry: false, refetchInterval: 60000 },
   });
   if (!hasSession) return <Navigate to="/login" replace />;
-  if (auth.isError)
+  // R7 (QA5-01): once the session was confirmed, a later check that fails with anything but 401 (backend down, 5xx,
+  // transport loss) keeps the Shell mounted and shows a banner; open forms keep their state. A 401 clears the session
+  // in the API client and still logs out. Only a first check that fails shows the error page.
+  const degraded = auth.isError && auth.data?.authenticated === true;
+  if (auth.isError && !degraded)
     return (
       <div className="route-loading">
         <ErrorState error={auth.error} retry={() => void auth.refetch()} />
@@ -71,9 +75,16 @@ function ProtectedShell() {
       </div>
     );
   return auth.data?.authenticated ? (
-    <Suspense fallback={<div className="route-loading" role="status"><Spin /> Đang tải trang quản trị…</div>}>
-      <Shell key={revision} />
-    </Suspense>
+    <>
+      {degraded && (
+        <Alert banner type="warning" className="session-check-banner" role="alert"
+          message="Chưa kiểm tra lại được phiên đăng nhập vì API quản trị đang lỗi. Trang và các biểu mẫu đang mở được giữ nguyên; thao tác ghi có thể thất bại cho đến khi API hoạt động lại."
+          action={<Button size="small" onClick={() => void auth.refetch()} loading={auth.isFetching}>Thử lại</Button>} />
+      )}
+      <Suspense fallback={<div className="route-loading" role="status"><Spin /> Đang tải trang quản trị…</div>}>
+        <Shell key={revision} />
+      </Suspense>
+    </>
   ) : (
     <Navigate to="/login" replace />
   );

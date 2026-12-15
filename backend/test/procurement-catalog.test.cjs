@@ -7,6 +7,201 @@ const { procurementEnvironment, realm } = require('./fixtures/procurement-setup.
 
 const rejects = (promise, pattern) => assert.rejects(promise, error => pattern.test(error.message));
 
+test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
+  const env = await procurementEnvironment(t);
+  const { owner, admin, worker, actor, product, version, value, publicEndpoint, at, account, supplierId } = env;
+  const call = (sql, args) => value(admin, sql, args);
+  const db = { pool: admin, transaction: async run => {
+    const client = await admin.connect();
+    try { await client.query('BEGIN'); const result = await run(client); await client.query('COMMIT'); return result; }
+    catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+  } };
+  const { ProcurementCatalog } = await import('../dist/procurement/catalog.js');
+  const { ProcurementAdmin } = await import('../dist/procurement/admin.js');
+  const catalog = new ProcurementCatalog(db);
+  const procurement = new ProcurementAdmin(db);
+  await owner.query("INSERT INTO source_provider_policies VALUES ('catalog','live_test','ORGANIZATION',3600,60,false,true)");
+  await owner.query("INSERT INTO source_adapter_policies VALUES ('catalog','live_test','direct',1,$1,true)", [publicEndpoint]);
+  const makeManual = async (code, environment) => {
+    const supplier = await catalog.createSupplier(actor, { code, name: code, purchaseMode: 'MANUAL', environment });
+    const item = await catalog.saveCatalogItem(actor, supplier.id,
+      { category: 'Seats', code: 'MANUAL', title: 'Manual seat', unitMinor: '10', currency: 'USD', minorScale: 2 });
+    const offer = await catalog.createOffer(actor, { catalogItemId: item.id, productId: product, planVersionIds: [version],
+      provider: 'catalog', realm: environment === 'LIVE' ? 'live_test' : realm, adapter: 'direct', adapterVersion: 1, baseUrl: publicEndpoint });
+    return { supplier: supplier.id, offer: offer.id };
+  };
+  const manual = await makeManual('operator', 'FIXTURE');
+  const live = await makeManual('live-operator', 'LIVE');
+  const record = (offer, paymentRef, overrides = {}) => catalog.recordManualPurchase(actor,
+    { offerId: offer, paymentRef, quantity: 2, paidMinor: '10', currency: 'USD', purchasedAt: at(-1).toISOString(), ...overrides });
+  const quote = (offer, accountId, qty) => call(`SELECT procurement_record_quote($1,$2,$3,$4,1000,0,0,$4*1000,
+    'USD','synthetic-quote',clock_timestamp(),clock_timestamp()+interval '10 minutes') AS result`, [actor, offer, accountId, qty]);
+  const batch = (id, qty) => call("SELECT procurement_create_batch($1,$2,$3,$3*1000,'USD',$4) AS result", [actor, id, qty, at(300)]);
+
+  await t.test('050 startup rejects privilege drift for all runtime roles', async () => {
+    const { Pool } = require('pg');
+    const gateway = new Pool({ connectionString: env.db.runtimeUrl });
+    const { validateAdminPrivileges, validateProcurementWorkerPrivileges, validateGatewayPrivileges } =
+      await import('../dist/admin/privileges.js');
+    try {
+      await validateAdminPrivileges(admin);
+      await validateProcurementWorkerPrivileges(worker);
+      await validateGatewayPrivileges(gateway);
+      await owner.query('REVOKE EXECUTE ON FUNCTION procurement_catalog_view(integer) FROM source_admin');
+      await owner.query('GRANT SELECT ON procurement_catalog_items TO procurement_worker');
+      await owner.query('GRANT EXECUTE ON FUNCTION procurement_catalog_view(integer) TO gateway_runtime');
+      const results = await Promise.allSettled([validateAdminPrivileges(admin), validateProcurementWorkerPrivileges(worker),
+        validateGatewayPrivileges(gateway)]);
+      assert.deepEqual(results.map(r => r.reason?.message.match(/(function|column) privileges mismatch/)?.[1]),
+        ['function', 'column', 'function']);
+    } finally {
+      await owner.query('GRANT EXECUTE ON FUNCTION procurement_catalog_view(integer) TO source_admin');
+      await owner.query('REVOKE SELECT ON procurement_catalog_items FROM procurement_worker');
+      await owner.query('REVOKE EXECUTE ON FUNCTION procurement_catalog_view(integer) FROM gateway_runtime');
+      await gateway.end();
+    }
+  });
+
+  await t.test('manual validate-and-save commits Source and ordinal together and protects provenance', async () => {
+    const purchase = await record(manual.offer, 'import-receipt');
+    const { AdminManagement } = await import('../dist/admin/management.js');
+    const { SourceLifecycle } = await import('../dist/admin/source-lifecycle.js');
+    const { ProcurementRefusal } = await import('../dist/procurement/errors.js');
+    let modelReads = 0;
+    const policy = {
+      validationBase(endpoint) { assert.equal(endpoint, publicEndpoint); return endpoint; },
+      fetchValidationModels() { modelReads++; return Response.json({ data: [{ id: 'catalog-upstream' }, { id: 'other' }] }); },
+      probeSourceResponses() { return Response.json({ id: 'resp_test', status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }] }); },
+    };
+    const config = { get: key => ({ HOST: '127.0.0.1', NODE_ENV: 'test', GATEWAY_EXECUTION_MODE: 'off' })[key] };
+    const lifecycle = new SourceLifecycle(db, null, env.credentials, policy, config);
+    const management = new AdminManagement(db, null, null, env.credentials, policy, null, config, null, lifecycle);
+    const body = { manualPurchaseId: purchase.id, itemOrdinal: 2, apiKey: 'credential-for-receipt' };
+    const save = (data = body) => management.validateAndSaveSource(actor, data);
+    const count = () => value(owner, 'SELECT count(*)::int AS result FROM sources');
+    const before = await count();
+    await assert.rejects(save({ ...body, baseUrl: publicEndpoint }), { message: 'Invalid request' });
+    assert.equal((await save()).status, 'MODEL_SELECTION_REQUIRED');
+    assert.equal(await count(), before);
+    const selected = { ...body, validationModel: 'catalog-upstream' };
+    await owner.query(`ALTER TABLE procurement_manual_purchase_sources ADD CONSTRAINT test_force_link_failure CHECK (false) NOT VALID`);
+    try {
+      await assert.rejects(save(selected), { message: 'Operation conflict' });
+      assert.equal(await count(), before);
+    } finally {
+      await owner.query('ALTER TABLE procurement_manual_purchase_sources DROP CONSTRAINT test_force_link_failure');
+    }
+    const saved = await save(selected);
+    assert.equal(saved.status, 'SAVED');
+    const reads = modelReads;
+    assert.deepEqual(await save(body), saved);
+    await assert.rejects(save({ ...body, apiKey: 'different-credential' }),
+      error => error instanceof ProcurementRefusal && error.reason === 'PURCHASE_ORDINAL_OCCUPIED');
+    assert.equal(modelReads, reads);
+    assert.equal(await count(), before + 1);
+    assert.deepEqual((await owner.query(`SELECT l.ordinal,s.source_type,i.product_id,i.tier_id,i.supplier_reference
+      FROM procurement_manual_purchase_sources l JOIN sources s ON s.id=l.source_id JOIN source_intake i ON i.source_id=s.id
+      WHERE l.purchase_id=$1`, [purchase.id])).rows, [{
+      ordinal: 2, source_type: 'EXTERNAL_PURCHASED', product_id: product, tier_id: null,
+      supplier_reference: `operator:${purchase.reference}:2`,
+    }]);
+    const facts = await call('SELECT source_lifecycle_read($1) AS result', [saved.id]);
+    for (const fields of [{ productId: null }, { serviceTierId: randomUUID() }, { supplierReference: 'changed' }]) {
+      await rejects(call('SELECT source_edit_metadata($1,$2,$3) AS result', [saved.id, facts.version, fields]), /Immutable manual purchase provenance/);
+    }
+    const replacement = env.credentials.encrypt('another-credential-for-receipt', saved.id);
+    await rejects(call('SELECT source_finish_lifecycle_validation($1,$2,false,$3,$4,$5,$6,$7,$8,$9,$10,$11) AS result',
+      [saved.id, facts.version, { supplierReference: 'changed' }, publicEndpoint, replacement.credential, replacement.nonce,
+        replacement.auth_tag, replacement.key_version, replacement.fingerprint, ['catalog-upstream'], 'catalog-upstream']),
+    /Immutable manual purchase provenance/);
+    const otherInstance = new AdminManagement(db, null, null, env.credentials, policy, null, config, null, lifecycle);
+    const race = await Promise.allSettled([
+      save({ ...selected, itemOrdinal: 1, apiKey: 'first-contender-credential' }),
+      otherInstance.validateAndSaveSource(actor, { ...selected, itemOrdinal: 1, apiKey: 'second-contender-credential' }),
+    ]);
+    assert.equal(race.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(race.find(result => result.status === 'rejected').reason.reason, 'PURCHASE_ORDINAL_OCCUPIED');
+    assert.equal(await count(), before + 2);
+  });
+
+  await t.test('catalog sync rejects stale snapshots and checks the emergency stop at commit', async () => {
+    const sync = (items, started) => call('SELECT procurement_sync_catalog($1,$2,$3,$4) AS result',
+      [actor, supplierId, JSON.stringify(items), started]);
+    const item = { code: 'NEW', category: 'Seats', title: 'New', unitMinor: '1', currency: 'USD', minorScale: 2 };
+    const baseline = await value(owner, 'SELECT clock_timestamp()::text AS result');
+    await sync([item], at(-60));
+    await rejects(sync([{ ...item, code: 'STALE' }], at(-120)), /Stale catalog snapshot/);
+    assert.equal(await value(owner, "SELECT count(*)::int AS result FROM procurement_catalog_items WHERE code='STALE'"), 0);
+    assert.equal(await value(owner, "SELECT last_seen_at >= $1::timestamptz AS result FROM procurement_catalog_items WHERE code='NEW'", [baseline]), true);
+    await owner.query('UPDATE procurement_controls SET emergency_connection_stop=true,stop_new_purchases=true WHERE singleton');
+    try {
+      await rejects(sync([], at(-10)), /Emergency connection stop/);
+      assert.equal(await value(owner, "SELECT available AS result FROM procurement_catalog_items WHERE code='NEW'"), true);
+    } finally {
+      await owner.query('UPDATE procurement_controls SET emergency_connection_stop=false,stop_new_purchases=false WHERE singleton');
+    }
+  });
+
+  await t.test('daily spend separates actual charges, uncharged holds and supplier scope', async () => {
+    await env.approve();
+    const held = await batch(await quote(env.offer, account, 1), 1);
+    const charged = await batch(await quote(env.offer, account, 2), 2);
+    await owner.query('UPDATE procurement_jobs SET charged_minor=750 WHERE id=$1', [charged.jobId]);
+    await owner.query('UPDATE procurement_holds SET actual_minor=700 WHERE job_id=$1', [charged.jobId]);
+    await catalog.setSpend(actor, { dailyCapMinor: '2000', currency: 'USD', minorScale: 2, periodTimezone: 'UTC' });
+    const view = await catalog.view({});
+    assert.equal(view.spendByScope.TEST.automaticMinor, '750');
+    assert.equal(view.spendByScope.TEST.heldUnchargedMinor, '1000');
+    assert.equal(view.spendByScope.LIVE.totalMinor, '0');
+    const prev = BigInt(view.spendByScope.TEST.totalMinor);
+    await record(live.offer, 'live-cap', { paidMinor: '2000' });
+    const exact = await record(manual.offer, 'test-exact', { paidMinor: (2000n - prev).toString() });
+    await assert.rejects(record(manual.offer, 'test-cross', { paidMinor: '1' }), { reason: 'DAILY_CAP_EXCEEDED' });
+    const crossed = await record(manual.offer, 'test-cross', { paidMinor: '1', overCapReason: 'Already paid' });
+    const purchases = (await catalog.view({})).manualPurchases;
+    assert.deepEqual(purchases.filter(p => [exact.id, crossed.id].includes(p.id))
+      .sort((a, b) => Number(a.previousTotalMinor) - Number(b.previousTotalMinor))
+      .map(p => [p.periodDay, p.capMinor, p.previousTotalMinor, p.overCapReason]),
+    [[view.spend.day, '2000', prev.toString(), null], [view.spend.day, '2000', '2000', 'Already paid']]);
+    assert.ok(held.jobId);
+  });
+
+  await t.test('MANUAL supplier cannot enter automatic policy, quote or batch paths', async () => {
+    const wallet = await value(owner, "INSERT INTO procurement_wallets(supplier_id,external_ref,currency,minor_scale) VALUES($1,'manual-wallet','USD',2) RETURNING id AS result", [manual.supplier]);
+    const legacy = await value(owner, "INSERT INTO procurement_accounts(supplier_id,wallet_id,external_ref,label) VALUES($1,$2,'legacy','Legacy') RETURNING id AS result", [manual.supplier, wallet]);
+    await assert.rejects(env.approve({ offerIds: [manual.offer] }, legacy), /Policy scope/);
+    await assert.rejects(procurement.quote(actor, { offerId: manual.offer, accountId: legacy, quantity: 1 }), { reason: 'MANUAL_SUPPLIER' });
+    await rejects(quote(manual.offer, legacy, 1), /MANUAL_SUPPLIER/);
+    const saved = await value(owner, `INSERT INTO procurement_quotes(offer_id,account_id,quantity,unit_minor,fee_minor,
+      discount_minor,total_minor,currency,supplier_quote_ref,observed_at,expires_at,requested_by)
+      VALUES($1,$2,1,1000,0,0,1000,'USD','old-manual',clock_timestamp(),$3,$4) RETURNING id AS result`,
+    [manual.offer, legacy, at(300), actor]);
+    assert.equal((await batch(saved, 1)).reason, 'MANUAL_SUPPLIER');
+  });
+
+  await t.test('catalog quantity bounds govern quote and batch creation and Buyer selection', async () => {
+    const item = await value(owner, `INSERT INTO procurement_catalog_items(supplier_id,category,code,title,unit_minor,currency,
+      minor_scale,min_quantity,max_quantity,origin) VALUES($1,'Seats','BOUNDED','Bounded',1000,'USD',2,2,4,'CONNECTOR_SYNC') RETURNING id AS result`,
+    [supplierId]);
+    const offer = await catalog.createOffer(actor, { catalogItemId: item, productId: product, planVersionIds: [version], priority: 1,
+      provider: 'catalog', realm, adapter: 'direct', adapterVersion: 1, baseUrl: publicEndpoint });
+    await env.approve({ offerIds: [env.offer, offer.id] });
+    const buyerOffer = () => value(owner, "SELECT (procurement_buyer_offer($1,'test')).id AS result", [version]);
+    assert.equal(await buyerOffer(), env.offer);
+    for (const quantity of [1, 5]) {
+      await assert.rejects(procurement.quote(actor, { offerId: offer.id, accountId: account, quantity }), { reason: 'QUANTITY_OUT_OF_RANGE' });
+      await rejects(quote(offer.id, account, quantity), /QUANTITY_OUT_OF_RANGE/);
+    }
+    const priorQuote = await quote(offer.id, account, 2);
+    await owner.query('UPDATE procurement_catalog_items SET min_quantity=3 WHERE id=$1', [item]);
+    assert.equal((await batch(priorQuote, 2)).reason, 'QUANTITY_OUT_OF_RANGE');
+    await owner.query('UPDATE procurement_catalog_items SET min_quantity=1 WHERE id=$1', [item]);
+    assert.equal(await buyerOffer(), offer.id);
+    assert.equal((await batch(priorQuote, 2)).state, 'PREPARING');
+  });
+});
+
 test('3.8 supplier catalog, offers, spend cap and manual purchases', { timeout: 300000 }, async t => {
   const env = await procurementEnvironment(t);
   const { owner, admin, value, actor, product, version, approve, publicEndpoint, credentials, at } = env;
@@ -50,7 +245,7 @@ test('3.8 supplier catalog, offers, spend cap and manual purchases', { timeout: 
   const t1 = new Date(Date.now() - 60000), t0 = new Date(Date.now() - 120000), t2 = new Date();
   assert.deepEqual(await call('SELECT procurement_sync_catalog($1,$2,$3,$4) AS result', [actor, api.id, JSON.stringify(listing), t1]),
     { items: 2, added: 2, priceChanged: 0, unavailable: 0 });
-  assert.equal((await call('SELECT procurement_sync_catalog($1,$2,$3,$4) AS result', [actor, api.id, JSON.stringify([listing[0]]), t0])).unavailable, 0);
+  await rejects(call('SELECT procurement_sync_catalog($1,$2,$3,$4) AS result', [actor, api.id, JSON.stringify([listing[0]]), t0]), /Stale catalog snapshot/);
   assert.equal((await call('SELECT procurement_sync_catalog($1,$2,$3,$4) AS result', [actor, api.id, JSON.stringify([listing[0]]), t2])).unavailable, 1);
   await rejects(call('SELECT procurement_sync_catalog($1,$2,$3,clock_timestamp()) AS result', [actor, api.id,
     JSON.stringify([listing[0], listing[0]])]), /Duplicate/);
@@ -120,7 +315,7 @@ test('3.8 supplier catalog, offers, spend cap and manual purchases', { timeout: 
   assert.equal(forced.ok, true);
   await rejects(purchase({ paidMinor: '1', paymentRef: 'FT003', currency: 'USD' }), /Currency must match/);
   await rejects(purchase({ paidMinor: '1', paymentRef: 'FT004', purchasedAt: at(86400).toISOString() }), /out of range/);
-  const spend = (await call('SELECT procurement_catalog_view(50) AS result')).spend;
+  const spend = (await call('SELECT procurement_catalog_view(50) AS result')).spendByScope.TEST;
   assert.equal(spend.manualMinor, '600000');
 
   // Link Sources: EXTERNAL_PURCHASED with this purchase's supplier reference and the offer's product, at most quantity.

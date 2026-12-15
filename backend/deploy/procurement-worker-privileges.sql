@@ -137,4 +137,30 @@ DO $$ BEGIN
   END IF;
 END $$;
 
+-- Task 3.8 supplier catalog and manual purchases: no table access; only SECURITY DEFINER entry points.
+DO $$ BEGIN
+  IF to_regclass('public.procurement_catalog_items') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.procurement_catalog_items, public.procurement_spend_settings, public.procurement_manual_purchases, public.procurement_manual_purchase_sources, public.procurement_catalog_events FROM PUBLIC, procurement_worker;
+    REVOKE ALL ON SEQUENCE public.procurement_catalog_events_id_seq FROM PUBLIC, procurement_worker;
+    REVOKE ALL ON FUNCTION public.procurement_offer_drift(uuid),
+      public.procurement_clean_text(text,integer,boolean),
+      public.procurement_spend_day(date,text),
+      public.procurement_admin_save_supplier(uuid,uuid,jsonb),
+      public.procurement_admin_add_account(uuid,uuid,jsonb),
+      public.procurement_admin_save_catalog_item(uuid,uuid,jsonb),
+      public.procurement_sync_catalog(uuid,uuid,jsonb,timestamptz),
+      public.procurement_admin_create_offer(uuid,jsonb),
+      public.procurement_admin_update_offer(uuid,uuid,jsonb),
+      public.procurement_admin_set_spend(uuid,jsonb),
+      public.procurement_record_manual_purchase(uuid,jsonb),
+      public.procurement_link_manual_source(uuid,uuid,uuid),
+      public.procurement_catalog_view(integer),
+      public.procurement_catalog_target(uuid),
+      public.procurement_manual_source_target(uuid,uuid,integer,text),
+      public.procurement_import_manual_source(uuid,uuid,integer,uuid,text,text,timestamptz,integer,bytea,bytea,bytea,text,text,text[],text),
+      public.procurement_offer_quantity_allowed(uuid,integer),
+      public.procurement_guard_manual_source() FROM PUBLIC, procurement_worker;
+  END IF;
+END $$;
+
 COMMIT;

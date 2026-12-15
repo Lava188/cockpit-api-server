@@ -72,6 +72,8 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
   SELECT CASE
     WHEN EXISTS (SELECT 1 FROM public.procurement_offers o JOIN public.procurement_suppliers s ON s.id=o.supplier_id
       WHERE o.id=offer_key AND s.purchase_mode='MANUAL') THEN 'MANUAL_SUPPLIER'
+    -- Review 2026-12-16 B1: a catalog price/availability change stops open, send and dispatch until re-approved.
+    WHEN public.procurement_offer_drift(offer_key) IS NOT NULL THEN public.procurement_offer_drift(offer_key)
     WHEN p.id IS NULL THEN 'POLICY_MISSING'
     WHEN p.revoked_at IS NOT NULL THEN 'POLICY_REVOKED'
     WHEN clock_timestamp()<p.valid_from OR clock_timestamp()>=p.valid_until THEN 'POLICY_EXPIRED'
@@ -181,9 +183,11 @@ BEGIN
   RETURN btrim(value);
 END $$;
 
--- Automatic (supplier API) spend counted against the global daily cap: every hold that is not released,
--- at its largest possible cost (charge, actual or held amount), in the day its job was prepared for dispatch
--- (or created, before that). Only wallets in the cap currency and scale count. exclude_job is the job being checked.
+-- Automatic (supplier API) spend counted against the global daily cap for `day` (always today in practice):
+-- * every HELD hold, whatever day it was opened, at its largest possible cost (review B2: an order prepared
+--   before midnight and sent after it must not escape the new day's cap);
+-- * every SETTLED hold whose job was sent on `day` (dispatched_at, else preparation/creation time).
+-- Only wallets in the cap currency count. exclude_job is the job being checked.
 CREATE FUNCTION public.procurement_automatic_day_total(day date, scope text, exclude_job uuid) RETURNS numeric
 LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
   SELECT coalesce(sum(CASE WHEN h.state='HELD' THEN greatest(h.amount_minor,coalesce(h.actual_minor,0),coalesce(j.charged_minor,0))
@@ -193,9 +197,9 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
   JOIN public.procurement_suppliers s ON s.id=w.supplier_id
   JOIN public.procurement_holds h ON h.wallet_id=w.id
   JOIN public.procurement_jobs j ON j.id=h.job_id
-  WHERE st.singleton AND h.state<>'RELEASED' AND j.id IS DISTINCT FROM exclude_job
-    AND (s.environment='LIVE')=(scope='LIVE')
-    AND (coalesce(j.dispatch_prepared_at,j.dispatched_at,j.created_at) AT TIME ZONE st.period_timezone)::date=day;
+  WHERE st.singleton AND j.id IS DISTINCT FROM exclude_job AND (s.environment='LIVE')=(scope='LIVE')
+    AND (h.state='HELD' OR (h.state='SETTLED'
+      AND (coalesce(j.dispatched_at,j.dispatch_prepared_at,j.created_at) AT TIME ZONE st.period_timezone)::date=day));
 $$;
 
 -- Spend uses actual charges. Uncharged reservations remain visible as holds.
@@ -406,6 +410,10 @@ BEGIN
   SELECT * INTO item FROM public.procurement_catalog_items WHERE id=(fields->>'catalogItemId')::uuid FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Catalog item unavailable' USING ERRCODE='P0002'; END IF;
   IF NOT item.available THEN RAISE EXCEPTION 'Catalog item is not available' USING ERRCODE='23514'; END IF;
+  -- Review M2: the Admin approves the price they saw; a sync that changed it meanwhile is refused.
+  IF fields ? 'expectedUnitMinor' AND item.unit_minor IS DISTINCT FROM (fields->>'expectedUnitMinor')::bigint THEN
+    RAISE EXCEPTION 'Catalog price changed again' USING ERRCODE='40001';
+  END IF;
   IF jsonb_typeof(fields->'planVersionIds')<>'array' THEN RAISE EXCEPTION 'Invalid plan versions' USING ERRCODE='22023'; END IF;
   versions := ARRAY(SELECT DISTINCT jsonb_array_elements_text(fields->'planVersionIds')::uuid);
   IF cardinality(versions) NOT BETWEEN 1 AND 32 OR EXISTS (SELECT 1 FROM unnest(versions) v
@@ -476,14 +484,21 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name=fields->>'periodTimezone') THEN
     RAISE EXCEPTION 'Invalid procurement timezone' USING ERRCODE='22023';
   END IF;
-  UPDATE public.procurement_spend_settings SET daily_cap_minor=(fields->>'dailyCapMinor')::bigint,currency=fields->>'currency',
-    minor_scale=(fields->>'minorScale')::smallint,period_timezone=fields->>'periodTimezone',updated_by=actor,updated_at=clock_timestamp()
+  -- Same lock as every automatic admission, so a cap edit never interleaves with a cap check.
+  PERFORM public.commerce_lock();
+  -- Review B3: the cap denomination (VND, scale 0 by default) is fixed; only the amount and timezone change.
+  IF EXISTS (SELECT 1 FROM public.procurement_spend_settings WHERE singleton
+      AND (currency IS DISTINCT FROM fields->>'currency' OR minor_scale IS DISTINCT FROM (fields->>'minorScale')::smallint)) THEN
+    RAISE EXCEPTION 'Spend currency is fixed' USING ERRCODE='23514';
+  END IF;
+  UPDATE public.procurement_spend_settings SET daily_cap_minor=(fields->>'dailyCapMinor')::bigint,
+    period_timezone=fields->>'periodTimezone',updated_by=actor,updated_at=clock_timestamp()
   WHERE singleton;
   INSERT INTO public.procurement_catalog_events(kind,detail,actor_id) VALUES ('SPEND_SETTINGS_UPDATED',fields,actor);
   RETURN public.procurement_spend_day((clock_timestamp() AT TIME ZONE (fields->>'periodTimezone'))::date,'LIVE');
 END $$;
 
--- Manual purchase record. The money is already spent: over the daily cap the Admin must give a reason.
+-- Manual purchase record. The money is already spent; manual purchases are not capped (Owner, 2026-12-15).
 -- Replay by (supplier, payment reference) returns the first record when the fields match.
 CREATE FUNCTION public.procurement_record_manual_purchase(actor uuid, fields jsonb) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -778,6 +793,9 @@ DECLARE
   existing public.procurement_intents;
 BEGIN
   PERFORM public.procurement_admin_actor(actor);
+  -- Review B4: every automatic admission (Buyer demand, Admin batch) and dispatch preparation checks the global
+  -- daily cap under commerce_lock, taken before any quote, catalog or wallet lock.
+  PERFORM public.commerce_lock();
   -- R1-08: the quote row is the serialization point. A concurrent confirmation waits here, then replays.
   SELECT * INTO q FROM public.procurement_quotes WHERE id=quote_key FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Quote unavailable' USING ERRCODE='P0002'; END IF;
@@ -831,6 +849,11 @@ BEGIN
   SELECT CASE WHEN s.environment='LIVE' THEN 'LIVE' ELSE 'TEST' END INTO scope
   FROM public.procurement_wallets w JOIN public.procurement_suppliers s ON s.id=w.supplier_id
   WHERE w.id=wallet_key AND w.currency=st.currency AND w.minor_scale=st.minor_scale;
+  -- Review B3: the cap currency at another minor scale cannot be compared safely, so it is refused.
+  IF scope IS NULL AND EXISTS (SELECT 1 FROM public.procurement_wallets w WHERE w.id=wallet_key
+      AND w.currency=st.currency AND w.minor_scale<>st.minor_scale) THEN
+    RETURN 'DAILY_CAP';
+  END IF;
   IF scope IS NOT NULL AND public.procurement_automatic_day_total(
       (clock_timestamp() AT TIME ZONE st.period_timezone)::date,scope,exclude_job)+amount>st.daily_cap_minor THEN
     RETURN 'DAILY_CAP';
@@ -867,7 +890,6 @@ DO $$ BEGIN
       public.procurement_admin_update_offer(uuid,uuid,jsonb),
       public.procurement_admin_set_spend(uuid,jsonb),
       public.procurement_record_manual_purchase(uuid,jsonb),
-      public.procurement_link_manual_source(uuid,uuid,uuid),
       public.procurement_catalog_view(integer),
       public.procurement_catalog_target(uuid),
       public.procurement_manual_source_target(uuid,uuid,integer,text),

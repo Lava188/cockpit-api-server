@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
 import { api, ApiError, errorText } from "../../api/client";
 import { ErrorState } from "../../components/shared";
-import { parseOperatorTime } from "../../time";
+import { operatorInputTime, parseOperatorTime } from "../../time";
 import { when } from "../commerce/shared";
 import { sourceKey, useSourceRefresh } from "./data";
 import { SourceActionError, SourceNameField, SourceValidationModel } from "./Lifecycle";
@@ -344,9 +344,11 @@ function OfferForm({ data, close }: { data: CatalogView; close: () => void }) {
   const save = useMutation({
     mutationFn: (values: Record<string, unknown>) => {
       const policy = data.adapterPolicies.find(p => policyKey(p) === values.policy);
+      // The price shown in the drawer is the price approved: a sync that changed it meanwhile is refused.
+      const chosen = data.suppliers.flatMap(s => s.items).find(i => i.id === values.catalogItemId);
       return api.request("/admin/procurement/offers", { method: "POST", body: {
         catalogItemId: values.catalogItemId, productId: values.productId, planVersionIds: values.planVersionIds,
-        priority: Number(values.priority), ...(policy ?? {}) } });
+        priority: Number(values.priority), ...(chosen ? { expectedUnitMinor: chosen.unitMinor } : {}), ...(policy ?? {}) } });
     },
     onSuccess: () => { void refresh(); close(); },
   });
@@ -460,7 +462,7 @@ function SpendForm({ spend, close }: { spend: Spend; close: () => void }) {
     okButtonProps={{ disabled: !minor || minor === "0", loading: save.isPending }}>
     {save.isError && <Alert type="error" showIcon title={errorText(save.error)} />}
     <Input aria-label="Hạn mức mỗi ngày" addonAfter={spend.currency} inputMode="numeric" value={value} onChange={e => setValue(e.target.value)} />
-    <p>Chỉ áp dụng cho mua tự động qua API, tính chung mọi nhà cung cấp trong ngày ({spend.timezone}). Vượt hạn mức thì lần mua tự động bị chặn. Mua thủ công không bị giới hạn.</p>
+    <p>Chỉ áp dụng cho mua tự động qua API, tính chung mọi nhà cung cấp trong ngày ({spend.timezone}). Vượt hạn mức thì lần mua tự động bị chặn. Chỉ tính ví bằng {spend.currency}; ví loại tiền khác chỉ chịu trần chi của từng tài khoản. Loại tiền của hạn mức không đổi được. Mua thủ công không bị giới hạn.</p>
   </Modal>;
 }
 
@@ -487,7 +489,7 @@ function PurchaseForm({ data, close }: { data: CatalogView; close: () => void })
     },
     onSuccess: () => { void refresh(); close(); },
   });
-  const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  const now = operatorInputTime(new Date().toISOString());
   return <Drawer open title="Ghi nhận mua thủ công" size={520} onClose={save.isPending ? undefined : close}
     footer={<Space><Button onClick={close} disabled={save.isPending}>Hủy</Button>
       <Button type="primary" loading={save.isPending} onClick={() => form.submit()}>
@@ -510,7 +512,7 @@ Ghi nhận</Button></Space>}>
       </Space>
       <Form.Item name="paymentRef" label="Mã giao dịch ngân hàng" extra="Dùng để tránh ghi trùng một khoản chuyển."
         rules={[{ required: true, whitespace: true }]}><Input maxLength={120} /></Form.Item>
-      <Form.Item name="purchasedAt" label="Thời điểm mua" rules={[{ required: true }]}><Input type="datetime-local" /></Form.Item>
+      <Form.Item name="purchasedAt" label="Thời điểm mua (giờ Việt Nam)" rules={[{ required: true }]}><Input type="datetime-local" /></Form.Item>
       <Form.Item name="note" label="Ghi chú"><Input.TextArea maxLength={500} autoSize /></Form.Item>
     </Form>
   </Drawer>;

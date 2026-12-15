@@ -181,6 +181,12 @@ function quantity(value: unknown, field: string, fallback: number) {
   if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > 1000) throw new ReadFailure('INVALID_' + field, false);
   return value as number;
 }
+// Review M6: only a real boolean (or nothing, meaning available) is accepted; "false" as text is malformed.
+function availability(value: unknown) {
+  if (value === undefined || value === null) return true;
+  if (typeof value !== 'boolean') throw new ReadFailure('INVALID_AVAILABLE', false);
+  return value;
+}
 export function catalogItems(raw: unknown): SupplierCatalogItem[] {
   if (!Array.isArray(raw) || raw.length > 2000) throw new ReadFailure('INVALID_CATALOG', false);
   const seen = new Set<string>();
@@ -193,9 +199,10 @@ export function catalogItems(raw: unknown): SupplierCatalogItem[] {
     const min = quantity(item.minQuantity, 'MIN_QUANTITY', 1), max = quantity(item.maxQuantity, 'MAX_QUANTITY', 1000);
     if (max < min) throw new ReadFailure('INVALID_QUANTITY_RANGE', false);
     return {
-      code, category: text(String(item.category ?? '').trim(), category, 'CATEGORY'), title: text(String(item.title ?? '').trim(), catalogText, 'TITLE'),
+      code, category: text(typeof item.category === 'string' ? item.category.trim() : undefined, category, 'CATEGORY'),
+      title: text(typeof item.title === 'string' ? item.title.trim() : undefined, catalogText, 'TITLE'),
       unitMinor: minor(item.unitMinor, 'UNIT'), currency: text(item.currency, currency, 'CURRENCY'), minorScale: scale,
-      minQuantity: min, maxQuantity: max, available: item.available !== false,
+      minQuantity: min, maxQuantity: max, available: availability(item.available),
     };
   });
 }

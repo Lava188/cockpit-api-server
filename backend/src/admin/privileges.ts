@@ -439,7 +439,7 @@ const supplierCatalogFunctions = [
   ['public.procurement_admin_update_offer(uuid,uuid,jsonb)','admin',true],
   ['public.procurement_admin_set_spend(uuid,jsonb)','admin',true],
   ['public.procurement_record_manual_purchase(uuid,jsonb)','admin',true],
-  ['public.procurement_link_manual_source(uuid,uuid,uuid)','admin',true],
+  ['public.procurement_link_manual_source(uuid,uuid,uuid)',null,true],
   ['public.procurement_catalog_view(integer)','admin',true],
   ['public.procurement_catalog_target(uuid)','admin',true],
   ['public.procurement_manual_source_target(uuid,uuid,integer,text)','admin',true],

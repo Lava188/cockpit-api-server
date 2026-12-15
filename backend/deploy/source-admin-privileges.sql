@@ -915,7 +915,6 @@ DO $$ BEGIN
       public.procurement_admin_update_offer(uuid,uuid,jsonb),
       public.procurement_admin_set_spend(uuid,jsonb),
       public.procurement_record_manual_purchase(uuid,jsonb),
-      public.procurement_link_manual_source(uuid,uuid,uuid),
       public.procurement_catalog_view(integer),
       public.procurement_catalog_target(uuid),
       public.procurement_manual_source_target(uuid,uuid,integer,text),

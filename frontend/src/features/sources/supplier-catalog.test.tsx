@@ -80,7 +80,7 @@ it("creates an offer through Supplier → category → item and clears stale cho
   fireEvent.click(within(drawer).getByRole("button", { name: "Tạo gói nguồn" }));
   await waitFor(() => expect(calls(request, "/admin/procurement/offers")).toHaveLength(1));
   expect(calls(request, "/admin/procurement/offers")[0]).toEqual({ catalogItemId: uuid(11), productId: uuid(40),
-    planVersionIds: [uuid(42)], priority: 100, ...policy });
+    planVersionIds: [uuid(42)], priority: 100, expectedUnitMinor: "450000", ...policy });
 });
 
 it("re-approves a changed price with the price the Admin saw", async () => {

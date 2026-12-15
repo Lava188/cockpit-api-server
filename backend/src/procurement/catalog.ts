@@ -69,6 +69,7 @@ const refusals: [RegExp, string][] = [
   [/^Source does not match the purchase$/, 'SOURCE_MISMATCH'],
   [/^All purchased items are already linked$/, 'PURCHASE_FULLY_LINKED'],
   [/^Manual purchase slot is occupied$/, 'PURCHASE_ORDINAL_OCCUPIED'],
+  [/^Spend currency is fixed$/, 'SPEND_CURRENCY_FIXED'],
 ];
 function refuse(error: unknown): never {
   const message = error instanceof Error ? error.message : '';
@@ -184,7 +185,7 @@ export class ProcurementCatalog {
 
   async createOffer(actor: string, input: unknown) {
     const body = v.object(input, ['catalogItemId', 'title', 'productId', 'planVersionIds', 'provider', 'realm', 'adapter',
-      'adapterVersion', 'baseUrl', 'models', 'priority']);
+      'adapterVersion', 'baseUrl', 'models', 'priority', 'expectedUnitMinor']);
     if (!Array.isArray(body.planVersionIds) || !body.planVersionIds.length || body.planVersionIds.length > 32) return v.invalid();
     if (body.models !== undefined && (!Array.isArray(body.models) || body.models.length > 200)) return v.invalid();
     const fields = {
@@ -193,6 +194,7 @@ export class ProcurementCatalog {
       adapter: v.text(body.adapter, 200), adapterVersion: v.integer(body.adapterVersion, -1, 1, 1000000),
       baseUrl: v.text(body.baseUrl, 2048), models: ((body.models as unknown[] | undefined) ?? []).map(m => v.text(m, 200)),
       priority: v.integer(body.priority, 100, 1, 1000),
+      ...(body.expectedUnitMinor === undefined ? {} : { expectedUnitMinor: money(body.expectedUnitMinor) }),
     };
     return this.mutate(actor, 'procurement.offer.create', 'procurement_offer', async c => {
       const result = (await c.query('SELECT public.procurement_admin_create_offer($1,$2) AS result', [actor, fields])).rows[0].result;
@@ -242,15 +244,7 @@ export class ProcurementCatalog {
     });
   }
 
-  async linkManualSource(actor: string, id: string, input: unknown) {
-    const purchase = v.uuid(id);
-    const body = v.object(input, ['sourceId']);
-    const source = v.uuid(body.sourceId);
-    return this.mutate(actor, 'procurement.manual_purchase.link', 'procurement_manual_purchase', async c => {
-      const result = (await c.query('SELECT public.procurement_link_manual_source($1,$2,$3) AS result', [actor, purchase, source])).rows[0].result;
-      return { id: purchase, result, replayed: result.replayed === true, metadata: { sourceId: source, ordinal: result.ordinal } };
-    });
-  }
+
 }
 
 @Controller('admin/procurement')
@@ -275,7 +269,4 @@ export class ProcurementCatalogController {
   }
   @Post('spend') setSpend(@Req() r: AdminRequest, @Body() b: unknown) { return this.catalog.setSpend(r.admin.id, b); }
   @Post('manual-purchases') record(@Req() r: AdminRequest, @Body() b: unknown) { return this.catalog.recordManualPurchase(r.admin.id, b); }
-  @Post('manual-purchases/:id/sources') link(@Req() r: AdminRequest, @Param('id') id: string, @Body() b: unknown) {
-    return this.catalog.linkManualSource(r.admin.id, id, b);
-  }
 }

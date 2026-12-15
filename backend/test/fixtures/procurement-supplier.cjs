@@ -3,6 +3,7 @@
 //   GET  /__ledger            -> { ledger, orders, wallets }
 //   POST /__control           -> merge scenario controls (see defaults below), returns the effective controls
 //   POST /__reset             -> clear orders/ledger, restore wallets and controls
+//   GET  /catalog             -> Task 3.8 read-only catalog listing (control: catalog, catalogStatus)
 //   GET  /items/:ref/verify   -> B03 re-verification of a delivered item or a verifyRefs reference
 const http = require('node:http');
 const { writeFileSync } = require('node:fs');
@@ -39,6 +40,9 @@ const defaults = () => ({
   verifyReason: 'REVOKED',    // reason on INVALID (may be arbitrary supplier text)
   verifyValiditySeconds: null, // VALID: validUntil = now + this; null = the item's own validity (or validitySeconds)
   verifyStatus: null,         // forces an HTTP status on verify (e.g. 503)
+  // Task 3.8: GET /catalog listing (read-only).
+  catalog: [{ code: 'SKU-1', category: 'Seats', title: 'Fixture seat', unitMinor: '1000', currency: 'USD', minorScale: 2 }],
+  catalogStatus: null,        // forces an HTTP status on the catalog listing
 });
 
 function createSupplier({ wallets = { 'wallet-1': { availableMinor: '100000', currency: 'USD' } }, ledgerFile = null } = {}) {
@@ -107,6 +111,11 @@ function createSupplier({ wallets = { 'wallet-1': { availableMinor: '100000', cu
         return json(res, 200, state.control);
       }
       if (url.pathname === '/__reset' && req.method === 'POST') { reset(); return json(res, 200, { ok: true }); }
+      if (url.pathname === '/catalog' && req.method === 'GET') {
+        record('catalog', {});
+        if (c.catalogStatus) return json(res, c.catalogStatus, { error: 'forced' });
+        return json(res, 200, { observedAt: new Date().toISOString(), items: c.catalog });
+      }
       if (url.pathname === '/quote' && req.method === 'POST') {
         record('quote', { account: input.account, sku: input.sku, quantity: input.quantity });
         if (c.hang.quote) return hang(res);

@@ -27,6 +27,28 @@ export interface SupplierQuote {
   validitySeconds: number | null;
 }
 
+// Task 3.8: read-only supplier catalog. Codes follow the offer SKU shape; supplier free text is bounded.
+export interface CatalogTarget {
+  supplier: string;
+  connector: string;
+  environment: Environment;
+}
+export interface SupplierCatalogItem {
+  code: string;
+  category: string;
+  title: string;
+  unitMinor: bigint;
+  currency: string;
+  minorScale: number;
+  minQuantity: number;
+  maxQuantity: number;
+  available: boolean;
+}
+export interface SupplierCatalog {
+  items: SupplierCatalogItem[];
+  observedAt: Date;
+}
+
 // available = funds the supplier still lets this wallet spend, after the debits it lists in reflectedReferences.
 export interface SupplierBalance {
   availableMinor: bigint;
@@ -109,6 +131,8 @@ export interface ProcurementConnector {
   deliveries(target: SupplierTarget, reference: string, signal: AbortSignal):
     Promise<{ resources: DeliveredResource[]; complete: boolean }>;
   verify(target: RecheckTarget, reference: string, signal: AbortSignal): Promise<ResourceVerification>;
+  // Read-only listing of what the supplier sells (Task 3.8). Never purchases.
+  catalog(target: CatalogTarget, signal: AbortSignal): Promise<SupplierCatalog>;
 }
 
 // The supplier may or may not have acted. Callers must look up, never create again.
@@ -149,6 +173,31 @@ function date(value: unknown, field: string) {
 function text(value: unknown, pattern: RegExp, field: string) {
   if (typeof value !== 'string' || !pattern.test(value)) throw new ReadFailure('INVALID_' + field, false);
   return value;
+}
+const catalogText = /^[^\u0000-\u001f\u007f]{1,160}$/u;
+const category = /^[^\u0000-\u001f\u007f]{1,80}$/u;
+function quantity(value: unknown, field: string, fallback: number) {
+  if (value === undefined || value === null) return fallback;
+  if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > 1000) throw new ReadFailure('INVALID_' + field, false);
+  return value as number;
+}
+export function catalogItems(raw: unknown): SupplierCatalogItem[] {
+  if (!Array.isArray(raw) || raw.length > 2000) throw new ReadFailure('INVALID_CATALOG', false);
+  const seen = new Set<string>();
+  return raw.map((item: any) => {
+    const code = text(item?.code, reference, 'CODE');
+    if (seen.has(code)) throw new ReadFailure('DUPLICATE_CODE', false);
+    seen.add(code);
+    const scale = item.minorScale;
+    if (!Number.isInteger(scale) || scale < 0 || scale > 8) throw new ReadFailure('INVALID_SCALE', false);
+    const min = quantity(item.minQuantity, 'MIN_QUANTITY', 1), max = quantity(item.maxQuantity, 'MAX_QUANTITY', 1000);
+    if (max < min) throw new ReadFailure('INVALID_QUANTITY_RANGE', false);
+    return {
+      code, category: text(String(item.category ?? '').trim(), category, 'CATEGORY'), title: text(String(item.title ?? '').trim(), catalogText, 'TITLE'),
+      unitMinor: minor(item.unitMinor, 'UNIT'), currency: text(item.currency, currency, 'CURRENCY'), minorScale: scale,
+      minQuantity: min, maxQuantity: max, available: item.available !== false,
+    };
+  });
 }
 const statuses: SupplierOrderStatus[] = ['ACCEPTED', 'PENDING', 'PARTIAL', 'DELIVERED', 'REJECTED'];
 function order(body: any): SupplierOrder {
@@ -275,6 +324,12 @@ export class FixtureHttpConnector implements ProcurementConnector {
       reason: invalidCode(body.reason) };
     return { status: 'VALID', observedAt: date(body.observedAt, 'OBSERVED'), validUntil: date(body.validUntil, 'VALID_UNTIL'), reason: null };
   }
+  async catalog(target: CatalogTarget, signal: AbortSignal): Promise<SupplierCatalog> {
+    this.guard(target);
+    const { status, body } = await this.read('GET', '/catalog', undefined, signal);
+    if (status !== 200 || !body) throw new ReadFailure('CATALOG_' + status, false);
+    return { items: catalogItems(body.items), observedAt: date(body.observedAt, 'OBSERVED') };
+  }
 }
 
 // Placeholder for a real supplier. Every call fails closed until a reviewed implementation exists.
@@ -291,6 +346,7 @@ export class UnconfiguredConnector implements ProcurementConnector {
   lookup(): Promise<SupplierOrder> { this.fail(); }
   deliveries(): Promise<{ resources: DeliveredResource[]; complete: boolean }> { this.fail(); }
   verify(): Promise<ResourceVerification> { this.fail(); }
+  catalog(): Promise<SupplierCatalog> { this.fail(); }
 }
 
 // PROCUREMENT_CONNECTORS='{"fixture":{"kind":"fixture-http","baseUrl":"http://127.0.0.1:3171","idempotentCreate":false}}'

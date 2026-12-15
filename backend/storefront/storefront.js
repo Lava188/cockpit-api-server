@@ -468,7 +468,10 @@ function acceptOrder(result) {
   failures = 0;
   showText(connectionStatus, "");
   renderOrder(result);
-  if (!terminalStates.has(result.state) && !(result.state === "FULFILLED" && result.key)) {
+  // A refunded order can reopen if another transfer arrives, so it keeps a slow check.
+  if (result.state === "REFUNDED") {
+    scheduleCheck(maxPollInterval);
+  } else if (!terminalStates.has(result.state) && !(result.state === "FULFILLED" && result.key)) {
     scheduleCheck(attentionStates.has(result.state) ? 15_000 : pollInterval);
   }
 }

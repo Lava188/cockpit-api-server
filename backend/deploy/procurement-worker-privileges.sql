@@ -126,6 +126,7 @@ DO $$ BEGIN
     REVOKE ALL ON SEQUENCE public.sepay_operator_events_id_seq FROM PUBLIC, procurement_worker;
     REVOKE ALL ON FUNCTION public.sepay_order_result(public.sepay_orders,boolean),
       public.sepay_transfer_result(public.sepay_transfers,public.sepay_transfer_dispositions),
+      public.sepay_refund_progress(text),
       public.sepay_release(uuid,timestamptz,boolean),
       public.sepay_expire(timestamptz),
       public.sepay_source(uuid,text[],timestamptz,timestamptz,public.commerce_orders,uuid),

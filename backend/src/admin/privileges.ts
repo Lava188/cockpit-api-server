@@ -416,6 +416,7 @@ const procurementTables = ['procurement_suppliers','procurement_wallets','procur
 const sepayFunctions = [
   ['public.sepay_order_result(public.sepay_orders,boolean)',null,false],
   ['public.sepay_transfer_result(public.sepay_transfers,public.sepay_transfer_dispositions)',null,false],
+  ['public.sepay_refund_progress(text)',null,false],
   ['public.sepay_release(uuid,timestamptz,boolean)',null,false],
   ['public.sepay_expire(timestamptz)',null,false],
   ['public.sepay_source(uuid,text[],timestamptz,timestamptz,public.commerce_orders,uuid)',null,false],

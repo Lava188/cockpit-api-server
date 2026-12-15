@@ -27,14 +27,16 @@ type IssueCard = {
 const digits = (value?: string) => value && /^\d+$/.test(value) ? value : undefined;
 // A wrong-amount transfer closes the order; the buyer is refunded and starts a new order.
 // The notice is a short card: a headline, one fact per line, then what to do next.
-const issueCard = (order: IssueCard, help: string) => {
+const issueCard = (order: IssueCard, help: string, kind?: 'cancelled' | 'refunded') => {
   const refunded = order.state === 'REFUNDED';
+  // A cancellation notice keeps its headline even when the refund already finished.
+  const headline = kind === 'cancelled' ? 'cancelled' : refunded ? 'refunded' : 'cancelled';
   const mismatch = order.issue === 'AMOUNT_MISMATCH';
   const received = digits(order.receivedVnd);
   const refundedVnd = digits(order.refundedVnd);
   const references = order.refundReferences?.map(value => html(shorten(value, 64))) ?? [];
   const row = (label: string, value: string) => `• ${label}: ${value}`;
-  const title = refunded ? '✅ <b>ĐÃ HOÀN TIỀN</b>'
+  const title = headline === 'refunded' ? '✅ <b>ĐÃ HOÀN TIỀN</b>'
     : order.state === 'REFUND_PENDING' ? '⏳ <b>ĐƠN ĐÃ HỦY · ĐANG HOÀN TIỀN</b>'
       : '⚠️ <b>ĐƠN ĐÃ HỦY · SAI SỐ TIỀN</b>';
   const status = refunded ? 'Đã hoàn tiền' : order.state === 'REFUND_PENDING' ? 'Đang hoàn tiền' : 'Đã hủy, chờ hoàn tiền';
@@ -283,7 +285,7 @@ export function registerSePayMenu(bot: Bot, service: Pick<SePayCheckoutService,
       const chatId = Number(notice.chatId);
       if (!Number.isSafeInteger(chatId) || chatId <= 0 || String(chatId) !== String(notice.chatId)) continue;
       try {
-        await bot.api.sendMessage(chatId, issueCard(notice, help),
+        await bot.api.sendMessage(chatId, issueCard(notice, help, notice.notice),
           { parse_mode: 'HTML', reply_markup: reorderKeyboard(notice.reference) }, boundedSignal(5000));
       } catch {
         if (!signal.aborted) logger.warn('SePay Telegram payment notice will retry.');

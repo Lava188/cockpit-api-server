@@ -110,6 +110,71 @@ test('SePay shares Commerce reservations and grants through committed transfers'
   assert.equal((await call('record', record(opened, '1b'))).reason, 'ADDITIONAL_PAYMENT');
   assert.equal((await call('lookup', { ...owner, reference: opened.reference })).status, 'review');
   assert.ok(!(await call('due')).fulfill.some(item => item.reference === opened.reference));
+
+  // Telegram notices and refund ownership on a Telegram order, whichever channel won the race above.
+  const tg = await call('create', { ...telegramInput, reference: reference() });
+  assert.equal(tg.status, 'pending');
+  assert.equal((await call('record', record(tg, 'tg-short', { amountVnd: '100000' }))).reason, 'AMOUNT_MISMATCH');
+  assert.equal((await call('record', record(tg, 'tg-rest', { amountVnd: '29000' }))).reason, 'ADDITIONAL_PAYMENT');
+  // A credit outside the order's bank scope never counts toward the buyer's order.
+  const foreign = { ...record(tg, 'tg-foreign'), account: 'other-account' };
+  assert.equal((await call('record', foreign)).reason, 'BANK_SCOPE_MISMATCH');
+  assert.equal((await call('lookup', { ...telegram, reference: tg.reference })).receivedVnd, '129000');
+  const tgNotices = () => call('notices', { botId: telegram.botId });
+  let sent = await tgNotices();
+  assert.deepEqual(sent.map(item => [item.reference, item.notice]), [[tg.reference, 'cancelled']]);
+  // The lease stops a second poller; a send that was never acknowledged retries after it lapses.
+  assert.deepEqual(await tgNotices(), []);
+  await db.pool.query("UPDATE sepay_orders SET buyer_notice_claimed_at=buyer_notice_claimed_at-interval '3 minutes' WHERE reference=$1", [tg.reference]);
+  assert.deepEqual((await tgNotices()).map(item => item.notice), ['cancelled']);
+
+  // Only the admin who started a refund confirms it; another admin takes over explicitly.
+  const otherActor = randomUUID();
+  await db.pool.query(`INSERT INTO admin_users(id,login,password_hash,display_name)
+    VALUES($1,'sepay-second@example.test','fixture','Second operator')`, [otherActor]);
+  const short1 = { account, transactionId: 'tg-short' };
+  assert.equal((await call('refund_claim', { ...short1, actorId })).claimed, true);
+  assert.equal((await call('refund_claim', { ...short1, actorId: otherActor })).claimed, false);
+  assert.equal((await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r1', refundedVnd: '100000' })).reason,
+    'REFUND_CLAIMED_BY_OTHER');
+  assert.equal((await call('refund_handover', { ...short1, actorId })).reason, 'HANDOVER_UNAVAILABLE');
+  assert.equal((await call('refund_handover', { ...short1, actorId: otherActor })).status, 'refund_pending');
+  assert.equal((await call('refund_confirm', { ...short1, actorId, bankReference: 'tg-r1', refundedVnd: '100000' })).reason,
+    'REFUND_CLAIMED_BY_OTHER');
+  // A partial payout does not complete the refund.
+  assert.equal((await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r1', refundedVnd: '90000' })).reason,
+    'REFUND_AMOUNT_MISMATCH');
+  assert.equal((await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r1', refundedVnd: '100000' })).status,
+    'refunded');
+  assert.equal((await call('lookup', { ...telegram, reference: tg.reference })).status, 'refund_pending');
+  const rest = { account, transactionId: 'tg-rest', actorId };
+  assert.equal((await call('refund_claim', rest)).claimed, true);
+  assert.equal((await call('refund_confirm', { ...rest, bankReference: 'tg-r2', refundedVnd: '29000' })).status, 'refunded');
+  const tgRefunded = await call('lookup', { ...telegram, reference: tg.reference });
+  assert.deepEqual([tgRefunded.status, tgRefunded.refundedVnd, tgRefunded.receivedVnd], ['refunded', '129000', '129000']);
+  // Refunded before the cancellation was acknowledged: the cancellation still goes first, then the refund.
+  assert.deepEqual(await tgNotices(), []);
+  assert.equal((await call('noticed', { ...telegram, reference: tg.reference })).status, 'refunded');
+  sent = await tgNotices();
+  assert.deepEqual(sent.map(item => [item.reference, item.notice]), [[tg.reference, 'refunded']]);
+  assert.equal((await call('noticed', { ...telegram, reference: tg.reference, notice: 'refunded' })).status, 'refunded');
+  assert.deepEqual(await tgNotices(), []);
+  // A later transfer reopens the refunded order; the buyer is told again when it is refunded.
+  assert.equal((await call('record', record(tg, 'tg-late'))).reason, 'ADDITIONAL_PAYMENT');
+  const reopened = await call('lookup', { ...telegram, reference: tg.reference });
+  assert.deepEqual([reopened.status, reopened.receivedVnd], ['refund_pending', '258000']);
+  assert.deepEqual(await tgNotices(), []);
+  const late = { account, transactionId: 'tg-late', actorId };
+  assert.equal((await call('refund_claim', late)).claimed, true);
+  assert.equal((await call('refund_confirm', { ...late, bankReference: 'tg-r3', refundedVnd: '129000' })).status, 'refunded');
+  assert.equal((await call('lookup', { ...telegram, reference: tg.reference })).status, 'refunded');
+  assert.deepEqual((await tgNotices()).map(item => item.notice), ['refunded']);
+  assert.equal((await call('noticed', { ...telegram, reference: tg.reference, notice: 'refunded' })).status, 'refunded');
+  const foreignRefund = { account: 'other-account', transactionId: 'tg-foreign', actorId };
+  assert.equal((await call('refund_claim', foreignRefund)).claimed, true);
+  assert.equal((await call('refund_confirm', { ...foreignRefund, bankReference: 'tg-r4', refundedVnd: '129000' })).status, 'refunded');
+  assert.equal((await call('lookup', { ...telegram, reference: tg.reference })).refundedVnd, '258000');
+
   const notices = await call('notices', { botId: telegram.botId });
   assert.deepEqual(notices.map(item => item.reference), owner === telegram ? [opened.reference] : []);
   if (owner === telegram) {
@@ -123,7 +188,7 @@ test('SePay shares Commerce reservations and grants through committed transfers'
   // Refunding one transfer keeps the order pending refund while another transfer still awaits a decision.
   assert.equal((await call('refund_claim', { actorId, account, transactionId: '1b' })).claimed, true);
   assert.equal((await call('lookup', { ...owner, reference: opened.reference })).status, 'refund_pending');
-  assert.equal((await call('refund_confirm', { actorId, account, transactionId: '1b', bankReference: 'refund-1b' })).status, 'refunded');
+  assert.equal((await call('refund_confirm', { actorId, account, transactionId: '1b', bankReference: 'refund-1b', refundedVnd: '129000' })).status, 'refunded');
   assert.equal((await call('lookup', { ...owner, reference: opened.reference })).status, 'refund_pending');
 
   // The buyer starts a new order on the released stock and pays the exact amount.
@@ -160,7 +225,7 @@ test('SePay shares Commerce reservations and grants through committed transfers'
   const extra = { actorId, account, transactionId: '3' };
   assert.equal((await call('refund_claim', extra)).claimed, true);
   assert.equal((await call('refund_claim', extra)).claimed, false);
-  assert.equal((await call('refund_confirm', { ...extra, bankReference: 'refund-3' })).status, 'refunded');
+  assert.equal((await call('refund_confirm', { ...extra, bankReference: 'refund-3', refundedVnd: '129000' })).status, 'refunded');
   assert.equal((await call('lookup', { ...owner, reference: order.reference })).status, 'fulfilled');
 
   // Seed an already elapsed decision window while preserving the original bank timestamp.
@@ -192,7 +257,7 @@ test('SePay shares Commerce reservations and grants through committed transfers'
   assert.ok((await call('due')).fulfill.some(item => item.reference === aged.reference));
   assert.equal((await call('refund_claim', { actorId, account, transactionId: 'aged' })).claimed, true);
   assert.equal((await call('fulfill', credentials(aged))).status, 'refund_pending');
-  assert.equal((await call('refund_confirm', { actorId, account, transactionId: 'aged', bankReference: 'refund-aged' })).status, 'refunded');
+  assert.equal((await call('refund_confirm', { actorId, account, transactionId: 'aged', bankReference: 'refund-aged', refundedVnd: '129000' })).status, 'refunded');
   assert.equal((await call('lookup', { ...web, reference: aged.reference })).status, 'refunded');
 
   // A timely bank timestamp can settle after expiry if a new hold is possible.
@@ -203,6 +268,9 @@ test('SePay shares Commerce reservations and grants through committed transfers'
   await setTimeout(2100);
   assert.equal((await call('lookup', { ...telegram, reference: short.reference })).status, 'expired');
   assert.equal((await call('record', record(short, '4', { occurredAt: short.expiresAt }))).reason, 'LATE_PAYMENT');
+  // A late transfer of the wrong amount takes the late-payment path and does not cancel the order.
+  assert.equal((await call('record', record(short, '4b', { occurredAt: short.expiresAt, amountVnd: '1000' }))).reason, 'LATE_PAYMENT');
+  assert.equal((await call('lookup', { ...telegram, reference: short.reference })).status, 'expired');
   assert.equal((await call('record', record(short, '5', { code: null }))).reason, 'UNMATCHED_REFERENCE');
   assert.equal((await call('assign', { actorId, account, transactionId: '5', reference: short.reference })).status, 'accepted');
   const renewed = await call('fulfill', credentials(short));
@@ -213,8 +281,9 @@ test('SePay shares Commerce reservations and grants through committed transfers'
   assert.equal((await call('delivered', { ...telegram, reference: short.reference })).status, 'fulfilled');
   assert.equal((await call('due', { botId: telegram.botId })).delivery.some(item => item.reference === short.reference), false);
   const history = await call('history', telegram);
-  assert.equal(history[0].reference, short.reference);
-  assert.equal(history[0].keyEnvelope, undefined);
+  // Orders opened in the same second may list in either order.
+  assert.ok(history.some(item => item.reference === short.reference));
+  assert.ok(history.every(item => item.keyEnvelope === undefined));
 
   const review = await call('review', { actorId });
   assert.ok(review.transfers.some(transfer => transfer.reason === 'AMOUNT_MISMATCH'));
@@ -226,7 +295,7 @@ test('SePay shares Commerce reservations and grants through committed transfers'
 
   // Refunding the last transfer of a wrong-amount order completes the buyer-visible refund.
   assert.equal((await call('refund_claim', { actorId, account, transactionId: '1' })).claimed, true);
-  assert.equal((await call('refund_confirm', { actorId, account, transactionId: '1', bankReference: 'refund-1' })).status, 'refunded');
+  assert.equal((await call('refund_confirm', { actorId, account, transactionId: '1', bankReference: 'refund-1', refundedVnd: '129001' })).status, 'refunded');
   const refunded = await call('lookup', { ...owner, reference: opened.reference });
   assert.deepEqual([refunded.status, refunded.reason], ['refunded', 'AMOUNT_MISMATCH']);
   assert.equal(refunded.refundedVnd, '258001');
@@ -249,6 +318,8 @@ test('SePay shares Commerce reservations and grants through committed transfers'
   assert.deepEqual([last.refundBankReference, last.refundClaimedBy, last.refundConfirmedBy, last.orderAmountVnd, last.channel],
     ['refund-1', 'SePay test operator', 'SePay test operator', '129000', owner.channel]);
   assert.equal(audit.refunds[0].transactionId, '1');
-  assert.deepEqual(audit.summary, { refundPending: 0, refundPendingVnd: '0', refunded: 4, refundedVnd: '516001' });
+  assert.deepEqual(audit.summary, { attention: audit.transfers.length, openOrders: audit.summary.openOrders,
+    refundPending: 0, refundPendingVnd: '0', refunded: 8, refundedVnd: '903001' });
+  assert.ok(audit.transfers.some(item => item.transactionId === '4b'));
   assert.ok(!audit.transfers.some(item => item.status === 'refunded'));
 });

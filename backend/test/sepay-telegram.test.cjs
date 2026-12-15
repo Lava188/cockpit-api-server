@@ -240,3 +240,21 @@ test('A confirmed refund tells the buyer once with the amount and bank reference
   assert.match(reply.text, /Mã GD hoàn tiền: <code>HOAN-02<\/code>/);
   assert.ok(reply.reply_markup.inline_keyboard.flat().some(button => button.text === 'Tạo đơn mới'));
 });
+
+test('A failed notice acknowledgment does not stop other notices, and a late cancellation keeps its headline', async t => {
+  const { deliver, pendingNotices, service, calls } = await setup(t, true);
+  const base = { planName: plan.name, amountVnd: '129000', issue: 'AMOUNT_MISMATCH', chatId: identity.chatId };
+  pendingNotices([
+    // Refunded before the cancellation was acknowledged: the cancellation still reads as a cancellation.
+    { ...base, reference: pending.reference, state: 'REFUNDED', notice: 'cancelled', refundedVnd: '129000', refundReferences: ['HOAN-09'] },
+    { ...base, reference: 'SE' + 'B'.repeat(20), state: 'REVIEW', notice: 'cancelled', receivedVnd: '100000' },
+  ]);
+  service.markTelegramNoticed.mock.mockImplementationOnce(async () => { throw new Error('database unavailable'); });
+  await deliver();
+  const sent = calls.filter(call => call.method === 'sendMessage');
+  assert.equal(sent.length, 2);
+  assert.match(sent[0].text, /ĐƠN ĐÃ HỦY · SAI SỐ TIỀN/);
+  assert.doesNotMatch(sent[0].text, /✅/);
+  assert.match(sent[0].text, /Trạng thái: Đã hoàn tiền/);
+  assert.equal(service.markTelegramNoticed.mock.callCount(), 2);
+});

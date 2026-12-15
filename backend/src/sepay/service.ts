@@ -353,9 +353,13 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
       if (result.claimed !== true) throw new ConflictException();
       return result;
     }
+    if (operation === 'refund-handover') return this.adminResult('refund_handover', { ...transfer, actorId });
     const bankReference = typeof details.providerReference === 'string' ? details.providerReference.trim() : '';
-    if (operation === 'refund-confirm' && bankReference && bankReference.length <= 128 && !/[\p{Cc}\p{Cf}]/u.test(bankReference)) {
-      return this.adminResult('refund_confirm', { ...transfer, actorId, bankReference });
+    // The operator types the amount the bank actually paid out; only the whole transfer completes a refund.
+    const refundedVnd = typeof details.refundedVnd === 'string' ? details.refundedVnd.trim() : '';
+    if (operation === 'refund-confirm' && bankReference && bankReference.length <= 128 && !/[\p{Cc}\p{Cf}]/u.test(bankReference)
+      && /^[1-9]\d{0,15}$/.test(refundedVnd)) {
+      return this.adminResult('refund_confirm', { ...transfer, actorId, bankReference, refundedVnd });
     }
     throw new BadRequestException();
   }

@@ -184,7 +184,11 @@ test('SePay HTTP uses signed raw bytes and protects customer and admin routes', 
   const claim = await operate('refund-claim', refundIdentity);
   assert.equal(claim.claimed, true);
   await operate('refund-claim', refundIdentity, 409);
-  const refunded = await operate('refund-confirm', { ...refundIdentity, providerReference: 'refund-fixture-7042' });
+  // The operator must enter the whole amount actually paid out; a missing or partial amount is refused.
+  await operate('refund-confirm', { ...refundIdentity, providerReference: 'refund-fixture-7042' }, 400);
+  await operate('refund-confirm', { ...refundIdentity, providerReference: 'refund-fixture-7042', refundedVnd: String(amount - 1) }, 409);
+  await operate('refund-handover', refundIdentity, 409);
+  const refunded = await operate('refund-confirm', { ...refundIdentity, providerReference: 'refund-fixture-7042', refundedVnd: String(amount) });
   assert.equal(refunded.status, 'refunded');
 
   // SePay bank timestamps have second precision. Wait for a full second after checkout.

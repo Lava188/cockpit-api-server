@@ -208,7 +208,7 @@ test('A wrong-amount order tells the buyer once, hides payment and offers a new 
   assert.match(sent[0].text, /Gói: Gói &lt;Pro&gt;/);
   assert.match(sent[0].text, /Không chuyển thêm/);
   assert.deepEqual(service.markTelegramNoticed.mock.calls.map(call => call.arguments),
-    [[identity.botId, pending.reference, identity.userId, undefined]]);
+    [[identity.botId, pending.reference, identity.userId, undefined, undefined]]);
 
   order({ ...pending, state: 'REFUND_PENDING', issue: 'AMOUNT_MISMATCH', qrUrl: undefined });
   await callback(checkAction);
@@ -222,7 +222,8 @@ test('A wrong-amount order tells the buyer once, hides payment and offers a new 
 test('A confirmed refund tells the buyer once with the amount and bank reference', async t => {
   const { deliver, pendingNotices, service, calls, callback, order } = await setup(t, true);
   pendingNotices([{ reference: pending.reference, planName: plan.name, amountVnd: '129000', state: 'REFUNDED',
-    notice: 'refunded', issue: 'AMOUNT_MISMATCH', refundedVnd: '150000', refundReferences: ['HOAN-01'], chatId: identity.chatId }]);
+    notice: 'refunded', issue: 'AMOUNT_MISMATCH', refundedVnd: '150000', refundReferences: ['HOAN-01'], chatId: identity.chatId,
+    refundCycle: 2 }]);
   await deliver();
   await deliver();
   const sent = calls.filter(call => call.method === 'sendMessage');
@@ -232,7 +233,7 @@ test('A confirmed refund tells the buyer once with the amount and bank reference
   assert.match(sent[0].text, /Đã hoàn lại: <b>150\.000 VND<\/b>/);
   assert.match(sent[0].text, /Mã GD hoàn tiền: <code>HOAN-01<\/code>/);
   assert.deepEqual(service.markTelegramNoticed.mock.calls.map(call => call.arguments),
-    [[identity.botId, pending.reference, identity.userId, 'refunded']]);
+    [[identity.botId, pending.reference, identity.userId, 'refunded', 2]]);
 
   order({ ...pending, state: 'REFUNDED', qrUrl: undefined, refundedVnd: '129000', refundReferences: ['HOAN-02'] });
   await callback(checkAction);

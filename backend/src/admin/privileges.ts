@@ -425,7 +425,7 @@ const sepayFunctions = [
   ['public.sepay_grant(public.sepay_orders,uuid,text,text,text[])',null,false],
   ['public.sepay_checkout(text,jsonb)','admin',true],
 ] as const;
-const sepayTables = ['sepay_orders', 'sepay_transfers', 'sepay_transfer_dispositions', 'sepay_operator_events'];
+const sepayTables = ['sepay_orders', 'sepay_transfers', 'sepay_transfer_dispositions', 'sepay_operator_events', 'sepay_refund_payouts'];
 
 export function validateAdminPrivileges(pool: Queryable, requireTelegram = false, requirePayments = false, requireSelfService = false) {
   return validatePrivileges(pool,'admin',adminPolicy,requireTelegram,requirePayments,requireSelfService);
@@ -673,12 +673,13 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
   if (sepayApplied) {
     const immutable = await pool.query(`SELECT count(*)::integer AS count FROM (VALUES
       ('public.sepay_transfers','sepay_transfer_immutable'),
-      ('public.sepay_operator_events','sepay_operator_event_immutable')
+      ('public.sepay_operator_events','sepay_operator_event_immutable'),
+      ('public.sepay_refund_payouts','sepay_refund_payout_immutable')
     ) expected(relation,name)
     JOIN pg_trigger t ON t.tgrelid=to_regclass(expected.relation) AND t.tgname=expected.name
     WHERE t.tgenabled IN ('O','A') AND t.tgtype=27
       AND t.tgfoid='public.catalog_forbid_history_change()'::regprocedure`);
-    if (immutable.rows[0].count!==2) throw new Error('SePay transfer evidence and operator history must be immutable');
+    if (immutable.rows[0].count!==3) throw new Error('SePay transfer evidence, refund payouts and operator history must be immutable');
   }
   if (procurementApplied) {
     const immutable = await pool.query(`

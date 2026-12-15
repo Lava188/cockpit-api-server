@@ -1,5 +1,5 @@
 import {
-  BadRequestException, Body, Controller, Get, Headers, HttpCode, Module, Param, Post, Req, Res,
+  BadRequestException, Body, Controller, Get, Headers, HttpCode, Module, Param, Post, Query, Req, Res,
   ServiceUnavailableException, UseGuards,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
@@ -60,7 +60,7 @@ class SePayWebhookController {
 class SePayAdminController {
   constructor(private readonly checkout: SePayCheckoutService) {}
 
-  @Get('review') review(@Req() r: AdminRequest) { return this.checkout.review(r.admin.id); }
+  @Get('review') review(@Req() r: AdminRequest, @Query() query: Record<string, unknown>) { return this.checkout.review(r.admin.id, query); }
 
   @Post('orders/:reference/:action') @HttpCode(200)
   update(@Req() r: AdminRequest, @Param('reference') reference: string, @Param('action') action: string,

@@ -867,7 +867,7 @@ END $$;
 
 DO $$ BEGIN
   IF to_regclass('public.sepay_orders') IS NOT NULL THEN
-    REVOKE ALL ON TABLE public.sepay_orders, public.sepay_transfers, public.sepay_transfer_dispositions, public.sepay_operator_events FROM PUBLIC, source_admin;
+    REVOKE ALL ON TABLE public.sepay_orders, public.sepay_transfers, public.sepay_transfer_dispositions, public.sepay_operator_events, public.sepay_refund_payouts FROM PUBLIC, source_admin;
     REVOKE ALL ON SEQUENCE public.sepay_operator_events_id_seq FROM PUBLIC, source_admin;
     REVOKE ALL ON FUNCTION public.sepay_order_result(public.sepay_orders,boolean),
       public.sepay_transfer_result(public.sepay_transfers,public.sepay_transfer_dispositions),

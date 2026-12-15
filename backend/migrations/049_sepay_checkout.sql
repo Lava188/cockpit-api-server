@@ -50,6 +50,8 @@ CREATE TABLE public.sepay_orders (
   -- that was never acknowledged is retried once the lease lapses.
   buyer_notice_claimed_at timestamptz,
   refund_notice_claimed_at timestamptz,
+  -- Counts completed refunds; a refund notice acknowledges only the cycle it was sent for.
+  refund_cycle integer NOT NULL DEFAULT 0 CHECK (refund_cycle>=0),
   CHECK (CASE WHEN channel='web' THEN owner ~ '^[a-f0-9]{64}$' AND bot_id IS NULL
     ELSE owner ~ '^[1-9][0-9]{0,15}$' AND bot_id IS NOT NULL AND bot_id>0 END),
   CHECK ((status='fulfilled')=(envelope IS NOT NULL)),
@@ -84,7 +86,6 @@ CREATE TABLE public.sepay_transfer_dispositions (
   status text NOT NULL CHECK (status IN ('review','accepted','refund_pending','refunded')),
   reason text,
   payment_id uuid UNIQUE REFERENCES public.commerce_payment_facts,
-  refund_is_checkout boolean NOT NULL DEFAULT false,
   refund_claimed_by uuid REFERENCES public.admin_users,
   refund_claimed_at timestamptz,
   refund_confirmed_by uuid REFERENCES public.admin_users,
@@ -94,6 +95,7 @@ CREATE TABLE public.sepay_transfer_dispositions (
   alerted_at timestamptz,
   refund_due_alerted_at timestamptz,
   conflict_digest text CHECK (conflict_digest ~ '^[a-f0-9]{64}$'),
+  conflict_reviewed_at timestamptz,
   PRIMARY KEY (account,transaction_id),
   FOREIGN KEY (account,transaction_id) REFERENCES public.sepay_transfers,
   CHECK (payment_id IS NULL OR status='accepted'),
@@ -110,7 +112,7 @@ CREATE INDEX sepay_transfer_review ON public.sepay_transfer_dispositions(status,
 CREATE TABLE public.sepay_operator_events (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   actor_id uuid NOT NULL REFERENCES public.admin_users,
-  action text NOT NULL CHECK (action IN ('assign','retry','refund_claim','refund_handover','refund_confirm')),
+  action text NOT NULL CHECK (action IN ('assign','retry','refund_claim','refund_handover','refund_confirm','conflict_ack')),
   reference text REFERENCES public.sepay_orders,
   account text,
   transaction_id text,
@@ -118,6 +120,22 @@ CREATE TABLE public.sepay_operator_events (
   FOREIGN KEY (account,transaction_id) REFERENCES public.sepay_transfers
 );
 CREATE TRIGGER sepay_operator_event_immutable BEFORE UPDATE OR DELETE ON public.sepay_operator_events
+  FOR EACH ROW EXECUTE FUNCTION public.catalog_forbid_history_change();
+
+-- Each bank payout of a refund, with its own reference. A transfer is refunded
+-- once its payouts add up to the amount received.
+CREATE TABLE public.sepay_refund_payouts (
+  account text NOT NULL,
+  transaction_id text NOT NULL,
+  bank_reference text NOT NULL CHECK (length(bank_reference) BETWEEN 1 AND 128 AND bank_reference !~ '[[:cntrl:]]'),
+  amount_vnd bigint NOT NULL CHECK (amount_vnd BETWEEN 1 AND 9007199254740991),
+  confirmed_by uuid NOT NULL REFERENCES public.admin_users,
+  confirmed_at timestamptz NOT NULL,
+  PRIMARY KEY (account,bank_reference),
+  FOREIGN KEY (account,transaction_id) REFERENCES public.sepay_transfers
+);
+CREATE INDEX sepay_refund_payout_transfer ON public.sepay_refund_payouts(account,transaction_id);
+CREATE TRIGGER sepay_refund_payout_immutable BEFORE UPDATE OR DELETE ON public.sepay_refund_payouts
   FOR EACH ROW EXECUTE FUNCTION public.catalog_forbid_history_change();
 
 CREATE FUNCTION public.sepay_order_result(shop public.sepay_orders, include_delivery boolean DEFAULT false)
@@ -139,8 +157,9 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
       JOIN public.sepay_transfers t USING(account,transaction_id) WHERE d.reference=shop.reference),
     'refundedVnd',(SELECT sum(d.refund_amount_vnd)::text FROM public.sepay_transfer_dispositions d
       WHERE d.reference=shop.reference AND d.status='refunded'),
-    'refundReferences',(SELECT jsonb_agg(d.refund_bank_reference ORDER BY d.refund_confirmed_at,d.transaction_id)
-      FROM public.sepay_transfer_dispositions d WHERE d.reference=shop.reference AND d.status='refunded')))
+    'refundReferences',(SELECT jsonb_agg(p.bank_reference ORDER BY p.confirmed_at,p.transaction_id,p.bank_reference)
+      FROM public.sepay_transfer_dispositions d JOIN public.sepay_refund_payouts p USING(account,transaction_id)
+      WHERE d.reference=shop.reference AND d.status='refunded')))
   FROM public.commerce_orders o
   LEFT JOIN public.commerce_fulfillments f ON f.order_id=o.id
   LEFT JOIN public.entitlements e ON e.id=f.entitlement_id
@@ -155,7 +174,11 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
     'occurredAt',transfer.occurred_at,'receivedAt',transfer.received_at,'bankReference',transfer.bank_reference,
     'status',disposition.status,'reason',disposition.reason,'paymentId',disposition.payment_id,
     'refundClaimedAt',disposition.refund_claimed_at,'refundConfirmedAt',disposition.refund_confirmed_at,
-    'refundBankReference',disposition.refund_bank_reference));
+    'refundBankReference',disposition.refund_bank_reference,
+    'refundPaidVnd',(SELECT sum(p.amount_vnd)::text FROM public.sepay_refund_payouts p
+      WHERE (p.account,p.transaction_id)=(transfer.account,transfer.transaction_id)),
+    'refundReferences',(SELECT jsonb_agg(p.bank_reference ORDER BY p.confirmed_at,p.bank_reference) FROM public.sepay_refund_payouts p
+      WHERE (p.account,p.transaction_id)=(transfer.account,transfer.transaction_id))));
 $$;
 
 -- A closed order's refund state follows every transfer linked to it: refunded
@@ -163,8 +186,8 @@ $$;
 CREATE FUNCTION public.sepay_refund_progress(ref text)
 RETURNS void LANGUAGE sql SET search_path=pg_catalog,pg_temp AS $$
   UPDATE public.sepay_orders s SET status=p.next,
-    refund_notice_at=CASE WHEN p.next='refunded' THEN s.refund_notice_at END,
-    refund_notice_claimed_at=CASE WHEN p.next='refunded' THEN s.refund_notice_claimed_at END
+    refund_cycle=s.refund_cycle+CASE WHEN p.next='refunded' THEN 1 ELSE 0 END,
+    refund_notice_at=NULL,refund_notice_claimed_at=NULL
   FROM (SELECT CASE
       WHEN count(*) FILTER (WHERE d.status IN ('review','refund_pending','accepted'))=0
         AND count(*) FILTER (WHERE d.status='refunded')>0 THEN 'refunded'
@@ -805,10 +828,11 @@ DECLARE
   orders_summary jsonb;
   digest text;
   refunded_reference text;
+  digest_amount bigint;
 BEGIN
   IF jsonb_typeof(request) IS DISTINCT FROM 'object' OR page_limit NOT BETWEEN 1 AND 100
     THEN RAISE EXCEPTION 'Invalid SePay request' USING ERRCODE='22023'; END IF;
-  IF action IN ('review','assign','retry','refund_claim','refund_handover','refund_confirm') THEN
+  IF action IN ('review','assign','retry','refund_claim','refund_handover','refund_confirm','conflict_ack') THEN
     actor:=(request->>'actorId')::uuid;
     IF NOT EXISTS (SELECT 1 FROM public.admin_users WHERE id=actor AND active AND role='ADMIN' FOR SHARE) THEN
       RAISE EXCEPTION 'SePay operator unavailable' USING ERRCODE='42501';
@@ -913,7 +937,8 @@ BEGIN
     IF FOUND THEN
       SELECT * INTO STRICT disposition FROM public.sepay_transfer_dispositions WHERE (account,transaction_id)=(account_key,transfer_key);
       IF transfer.digest<>digest THEN
-        UPDATE public.sepay_transfer_dispositions SET conflict_digest=digest,reason='TRANSFER_ID_CONFLICT',alerted_at=NULL
+        UPDATE public.sepay_transfer_dispositions SET conflict_digest=digest,reason='TRANSFER_ID_CONFLICT',alerted_at=NULL,
+          conflict_reviewed_at=NULL
           WHERE (account,transaction_id)=(account_key,transfer_key) AND conflict_digest IS DISTINCT FROM digest;
         UPDATE public.sepay_orders SET status='review',reason='TRANSFER_ID_CONFLICT'
           WHERE reference=disposition.reference AND status IN ('paid','review') AND disposition.status='accepted';
@@ -1006,7 +1031,8 @@ BEGIN
         refund_notice_claimed_at=CASE WHEN p.kind='refunded' THEN checked ELSE s.refund_notice_claimed_at END
       FROM picked p WHERE s.reference=p.reference RETURNING s.reference,p.kind
     )
-    SELECT coalesce(jsonb_agg(public.sepay_order_result(s,true)||jsonb_build_object('notice',c.kind) ORDER BY s.reference),'[]')
+    SELECT coalesce(jsonb_agg(public.sepay_order_result(s,true)||jsonb_build_object('notice',c.kind,'refundCycle',s.refund_cycle)
+        ORDER BY s.reference),'[]')
       INTO orders FROM claimed c JOIN public.sepay_orders s ON s.reference=c.reference;
     RETURN orders;
   END IF;
@@ -1014,7 +1040,9 @@ BEGIN
     IF (shop.channel,shop.bot_id) IS DISTINCT FROM ('telegram',bot) OR bot IS NULL
       OR owner_key IS DISTINCT FROM shop.owner THEN RETURN '{"status":"not_found"}'; END IF;
     IF request->>'notice'='refunded' THEN
-      IF shop.status<>'refunded' THEN RETURN '{"status":"not_found"}'; END IF;
+      -- A delayed acknowledgement for an earlier refund cannot consume a later one.
+      IF shop.status<>'refunded' OR (request->>'refundCycle')::integer IS DISTINCT FROM shop.refund_cycle
+        THEN RETURN '{"status":"not_found"}'; END IF;
       UPDATE public.sepay_orders SET refund_notice_at=coalesce(refund_notice_at,checked)
         WHERE reference=shop.reference RETURNING * INTO shop;
     ELSE
@@ -1038,29 +1066,37 @@ BEGIN
       WHERE s.status IN ('pending','expired','paid','review','refund_pending')
       ORDER BY (s.status IN ('paid','review','refund_pending')) DESC,o.created_at DESC,s.reference LIMIT page_limit
     ) q;
-    -- Each list has its own query and limit, so one queue never hides another.
-    SELECT coalesce(jsonb_agg(q.result ORDER BY q.position),'[]') INTO transfers FROM (
-      SELECT public.sepay_transfer_result(t,d)||jsonb_strip_nulls(jsonb_build_object('reason',coalesce(d.reason,s.reason),
-        'channel',s.channel,'planName',s.plan_name,'orderAmountVnd',o.price_amount::text,
-        'refundClaimedBy',claimer.display_name,'refundClaimedByMe',d.refund_claimed_by=actor,
-        'refundConfirmedBy',confirmer.display_name,'refundAmountVnd',d.refund_amount_vnd::text)) AS result,
-        row_number() OVER (PARTITION BY lane.name ORDER BY
-          CASE WHEN lane.name='refunded' THEN -extract(epoch FROM d.refund_confirmed_at) END,
-          CASE WHEN lane.name='refunding' THEN d.refund_claimed_at END,
-          t.received_at,t.account,t.transaction_id) AS position,lane.name
-      FROM public.sepay_transfer_dispositions d JOIN public.sepay_transfers t USING(account,transaction_id)
-      LEFT JOIN public.sepay_orders s ON s.reference=d.reference
-      LEFT JOIN public.commerce_orders o ON o.id=s.order_id
-      LEFT JOIN public.admin_users claimer ON claimer.id=d.refund_claimed_by
-      LEFT JOIN public.admin_users confirmer ON confirmer.id=d.refund_confirmed_by
-      CROSS JOIN LATERAL (SELECT CASE
-        WHEN d.status='refunded' THEN 'refunded'
-        WHEN d.status='refund_pending' THEN 'refunding'
-        WHEN d.status='review' OR (d.conflict_digest IS NOT NULL AND d.status='accepted')
-          OR (d.status='accepted' AND d.payment_id IS NULL AND s.status IN ('paid','review')) THEN 'attention'
-      END AS name) lane
-      WHERE lane.name IS NOT NULL
-    ) q WHERE q.position<=page_limit AND q.name<>'refunded';
+    -- Each lane is paged on its own, so one queue never hides another.
+    IF (coalesce((request->>'attentionOffset')::integer,0)>=0 AND coalesce((request->>'refundingOffset')::integer,0)>=0
+      AND coalesce((request->>'refundedOffset')::integer,0)>=0 AND coalesce(length(request->>'refundSearch'),0)<=128) IS DISTINCT FROM true
+      THEN RAISE EXCEPTION 'Invalid SePay review page' USING ERRCODE='22023'; END IF;
+    stage_key:=nullif(btrim(request->>'refundSearch'),'');
+    SELECT coalesce(jsonb_agg(q.result ORDER BY q.name,q.position),'[]') INTO transfers FROM (
+      SELECT row.result,row.name,row.position FROM (
+        SELECT public.sepay_transfer_result(t,d)||jsonb_strip_nulls(jsonb_build_object('reason',coalesce(d.reason,s.reason),
+          'channel',s.channel,'planName',s.plan_name,'orderAmountVnd',o.price_amount::text,
+          'refundClaimedBy',claimer.display_name,'refundClaimedByMe',d.refund_claimed_by=actor,
+          'conflict',d.conflict_digest IS NOT NULL AND d.conflict_reviewed_at IS NULL,
+          'refundable',d.status='review' OR (d.status='accepted' AND d.payment_id IS NULL AND s.status='review'))) AS result,
+          row_number() OVER (PARTITION BY lane.name ORDER BY
+            CASE WHEN lane.name='refunding' THEN d.refund_claimed_at END,t.received_at,t.account,t.transaction_id) AS position,
+          lane.name
+        FROM public.sepay_transfer_dispositions d JOIN public.sepay_transfers t USING(account,transaction_id)
+        LEFT JOIN public.sepay_orders s ON s.reference=d.reference
+        LEFT JOIN public.commerce_orders o ON o.id=s.order_id
+        LEFT JOIN public.admin_users claimer ON claimer.id=d.refund_claimed_by
+        CROSS JOIN LATERAL (SELECT CASE
+          WHEN d.status='refund_pending' THEN 'refunding'
+          WHEN d.status='review' OR (d.status='accepted' AND d.conflict_digest IS NOT NULL AND d.conflict_reviewed_at IS NULL)
+            OR (d.status='accepted' AND d.payment_id IS NULL AND s.status IN ('paid','review')) THEN 'attention'
+        END AS name) lane
+        WHERE lane.name IS NOT NULL
+      ) row
+      WHERE row.position>CASE row.name WHEN 'refunding' THEN coalesce((request->>'refundingOffset')::integer,0)
+          ELSE coalesce((request->>'attentionOffset')::integer,0) END
+        AND row.position<=page_limit+CASE row.name WHEN 'refunding' THEN coalesce((request->>'refundingOffset')::integer,0)
+          ELSE coalesce((request->>'attentionOffset')::integer,0) END
+    ) q;
     SELECT coalesce(jsonb_agg(q.result ORDER BY q.confirmed DESC,q.account,q.transaction_id),'[]') INTO delivery FROM (
       SELECT public.sepay_transfer_result(t,d)||jsonb_strip_nulls(jsonb_build_object('reason',coalesce(d.reason,s.reason),
         'channel',s.channel,'planName',s.plan_name,'orderAmountVnd',o.price_amount::text,
@@ -1071,17 +1107,26 @@ BEGIN
       LEFT JOIN public.commerce_orders o ON o.id=s.order_id
       LEFT JOIN public.admin_users claimer ON claimer.id=d.refund_claimed_by
       LEFT JOIN public.admin_users confirmer ON confirmer.id=d.refund_confirmed_by
-      WHERE d.status='refunded'
-      ORDER BY d.refund_confirmed_at DESC,t.account,t.transaction_id LIMIT page_limit
+      WHERE d.status='refunded' AND (stage_key IS NULL OR stage_key IN (d.reference,t.transaction_id,t.bank_reference,t.amount_vnd::text)
+        OR EXISTS (SELECT 1 FROM public.sepay_refund_payouts p WHERE (p.account,p.transaction_id)=(t.account,t.transaction_id)
+          AND p.bank_reference ILIKE '%'||replace(replace(replace(stage_key,'\','\\'),'%','\%'),'_','\_')||'%'))
+      ORDER BY d.refund_confirmed_at DESC,t.account,t.transaction_id
+      OFFSET coalesce((request->>'refundedOffset')::integer,0) LIMIT page_limit
     ) q;
     SELECT jsonb_build_object(
-        'attention',count(*) FILTER (WHERE d.status='review' OR (d.conflict_digest IS NOT NULL AND d.status='accepted')
+        'attention',count(*) FILTER (WHERE d.status='review'
+          OR (d.status='accepted' AND d.conflict_digest IS NOT NULL AND d.conflict_reviewed_at IS NULL)
           OR (d.status='accepted' AND d.payment_id IS NULL AND s.status IN ('paid','review'))),
         'refundPending',count(*) FILTER (WHERE d.status='refund_pending'),
         'refundPendingVnd',coalesce(sum(t.amount_vnd) FILTER (WHERE d.status='refund_pending'),0)::text,
         'refunded',count(*) FILTER (WHERE d.status='refunded'),
         'refundedVnd',coalesce(sum(d.refund_amount_vnd) FILTER (WHERE d.status='refunded'),0)::text,
-        'openOrders',(SELECT count(*) FROM public.sepay_orders WHERE status IN ('pending','expired','paid','review','refund_pending')))
+        'refundedMatches',count(*) FILTER (WHERE d.status='refunded' AND (stage_key IS NULL
+          OR stage_key IN (d.reference,t.transaction_id,t.bank_reference,t.amount_vnd::text)
+          OR EXISTS (SELECT 1 FROM public.sepay_refund_payouts p WHERE (p.account,p.transaction_id)=(t.account,t.transaction_id)
+            AND p.bank_reference ILIKE '%'||replace(replace(replace(stage_key,'\','\\'),'%','\%'),'_','\_')||'%'))),
+        'openOrders',(SELECT count(*) FROM public.sepay_orders WHERE status IN ('pending','expired','paid','review','refund_pending')),
+        'pageSize',page_limit)
       INTO orders_summary
       FROM public.sepay_transfer_dispositions d JOIN public.sepay_transfers t USING(account,transaction_id)
       LEFT JOIN public.sepay_orders s ON s.reference=d.reference;
@@ -1109,7 +1154,7 @@ BEGIN
     RETURN public.sepay_order_result(shop);
   END IF;
 
-  IF action IN ('assign','refund_claim','refund_handover','refund_confirm','alerted') THEN
+  IF action IN ('assign','refund_claim','refund_handover','refund_confirm','conflict_ack','alerted') THEN
     SELECT * INTO transfer FROM public.sepay_transfers WHERE (account,transaction_id)=(account_key,transfer_key);
     IF NOT FOUND THEN RETURN '{"status":"not_found"}'; END IF;
     SELECT * INTO STRICT disposition FROM public.sepay_transfer_dispositions WHERE (account,transaction_id)=(account_key,transfer_key);
@@ -1146,32 +1191,47 @@ BEGIN
           PERFORM public.sepay_release(shop.order_id,checked,false);
           UPDATE public.sepay_orders SET status='refund_pending',reason=NULL WHERE reference=shop.reference;
         END IF;
-        UPDATE public.sepay_transfer_dispositions SET status='refund_pending',refund_is_checkout=(disposition.status='accepted'),
+        UPDATE public.sepay_transfer_dispositions SET status='refund_pending',
           refund_claimed_by=actor,refund_claimed_at=checked
           WHERE (account,transaction_id)=(account_key,transfer_key) RETURNING * INTO disposition;
+      ELSIF action='conflict_ack' THEN
+        IF disposition.conflict_digest IS NULL THEN RETURN '{"status":"conflict","reason":"NO_CONFLICT"}'; END IF;
+        UPDATE public.sepay_transfer_dispositions SET conflict_reviewed_at=coalesce(conflict_reviewed_at,checked)
+          WHERE (account,transaction_id)=(account_key,transfer_key) RETURNING * INTO disposition;
       ELSIF action='refund_handover' THEN
-        -- Only the claimant pays out. Another admin takes over explicitly, and
-        -- the handover is recorded, after confirming no payout was sent.
+        -- Only the claimant pays out. A takeover names the claim it replaces, so two
+        -- admins acting on the same stale view cannot both gain payout authority.
         IF disposition.status<>'refund_pending' OR disposition.refund_claimed_by=actor
           THEN RETURN '{"status":"conflict","reason":"HANDOVER_UNAVAILABLE"}'; END IF;
+        IF (request->>'expectedClaimedAt')::timestamptz IS DISTINCT FROM disposition.refund_claimed_at
+          THEN RETURN '{"status":"conflict","reason":"HANDOVER_STALE"}'; END IF;
         UPDATE public.sepay_transfer_dispositions SET refund_claimed_by=actor,refund_claimed_at=checked
           WHERE (account,transaction_id)=(account_key,transfer_key) RETURNING * INTO disposition;
       ELSE
+        -- Each bank payout is recorded with its own amount and reference; the
+        -- transfer is refunded once the payouts reach the amount received.
         refunded_reference:=request->>'bankReference';
         amount:=(request->>'refundedVnd')::bigint;
-        IF (length(refunded_reference) BETWEEN 1 AND 128 AND refunded_reference !~ '[[:cntrl:]]') IS DISTINCT FROM true
-          THEN RAISE EXCEPTION 'Invalid refund confirmation reference' USING ERRCODE='22023'; END IF;
-        IF disposition.status='refunded' AND disposition.refund_bank_reference=refunded_reference
-          AND disposition.refund_amount_vnd=amount THEN RETURN public.sepay_transfer_result(transfer,disposition); END IF;
-        IF disposition.status<>'refund_pending' OR EXISTS (SELECT 1 FROM public.sepay_transfer_dispositions
-          WHERE account=account_key AND refund_bank_reference=refunded_reference)
-          THEN RETURN '{"status":"conflict","reason":"REFUND_CONFIRMATION_UNAVAILABLE"}'; END IF;
+        IF (length(refunded_reference) BETWEEN 1 AND 128 AND refunded_reference !~ '[[:cntrl:]]'
+          AND amount BETWEEN 1 AND 9007199254740991) IS DISTINCT FROM true
+          THEN RAISE EXCEPTION 'Invalid refund confirmation' USING ERRCODE='22023'; END IF;
+        IF EXISTS (SELECT 1 FROM public.sepay_refund_payouts WHERE account=account_key AND bank_reference=refunded_reference) THEN
+          IF EXISTS (SELECT 1 FROM public.sepay_refund_payouts WHERE account=account_key AND bank_reference=refunded_reference
+            AND transaction_id=transfer_key AND amount_vnd=amount) THEN RETURN public.sepay_transfer_result(transfer,disposition); END IF;
+          RETURN '{"status":"conflict","reason":"REFUND_REFERENCE_USED"}';
+        END IF;
+        IF disposition.status<>'refund_pending' THEN RETURN '{"status":"conflict","reason":"REFUND_CONFIRMATION_UNAVAILABLE"}'; END IF;
         IF disposition.refund_claimed_by<>actor THEN RETURN '{"status":"conflict","reason":"REFUND_CLAIMED_BY_OTHER"}'; END IF;
-        -- Only a payout of the whole transfer completes it; a partial payout stays open.
-        IF amount IS DISTINCT FROM transfer.amount_vnd THEN RETURN '{"status":"conflict","reason":"REFUND_AMOUNT_MISMATCH"}'; END IF;
-        UPDATE public.sepay_transfer_dispositions SET status='refunded',refund_confirmed_by=actor,
-          refund_confirmed_at=checked,refund_bank_reference=refunded_reference,refund_amount_vnd=amount
-          WHERE (account,transaction_id)=(account_key,transfer_key) RETURNING * INTO disposition;
+        SELECT coalesce(sum(amount_vnd),0)+amount INTO digest_amount FROM public.sepay_refund_payouts
+          WHERE (account,transaction_id)=(account_key,transfer_key);
+        IF digest_amount>transfer.amount_vnd THEN RETURN '{"status":"conflict","reason":"REFUND_AMOUNT_EXCEEDED"}'; END IF;
+        INSERT INTO public.sepay_refund_payouts(account,transaction_id,bank_reference,amount_vnd,confirmed_by,confirmed_at)
+          VALUES(account_key,transfer_key,refunded_reference,amount,actor,checked);
+        IF digest_amount=transfer.amount_vnd THEN
+          UPDATE public.sepay_transfer_dispositions SET status='refunded',refund_confirmed_by=actor,
+            refund_confirmed_at=checked,refund_bank_reference=refunded_reference,refund_amount_vnd=digest_amount
+            WHERE (account,transaction_id)=(account_key,transfer_key) RETURNING * INTO disposition;
+        END IF;
       END IF;
       IF disposition.reference IS NOT NULL THEN PERFORM public.sepay_refund_progress(disposition.reference); END IF;
     END IF;
@@ -1184,7 +1244,8 @@ BEGIN
   RAISE EXCEPTION 'Unknown SePay action' USING ERRCODE='22023';
 END $$;
 
-REVOKE ALL ON public.sepay_orders,public.sepay_transfers,public.sepay_transfer_dispositions,public.sepay_operator_events FROM PUBLIC;
+REVOKE ALL ON public.sepay_orders,public.sepay_transfers,public.sepay_transfer_dispositions,public.sepay_operator_events,
+  public.sepay_refund_payouts FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.sepay_order_result(public.sepay_orders,boolean),
   public.sepay_transfer_result(public.sepay_transfers,public.sepay_transfer_dispositions),
   public.sepay_refund_progress(text),

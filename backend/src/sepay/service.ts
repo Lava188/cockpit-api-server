@@ -18,6 +18,7 @@ type Order = {
   gatewayUrl: string; keyEnvelope?: string; bankName?: string; bankCode?: string; account?: string;
   accountName?: string; owner?: string; reason?: string; subscriptionExpiresAt?: string;
   refundedVnd?: string; refundReferences?: string[]; notice?: 'cancelled' | 'refunded'; receivedVnd?: string;
+  refundCycle?: number;
 };
 type PublicOrder = {
   reference: string; state: string; planName: string; amountVnd: string; expiresAt: string;
@@ -252,7 +253,7 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
       if (!order.owner || !(refunded || cancelled)) return [];
       return [{
         chatId: order.owner, reference: order.reference, planName: order.planName, amountVnd: String(order.amountVnd),
-        state, notice: refunded ? 'refunded' as const : 'cancelled' as const,
+        state, notice: refunded ? 'refunded' as const : 'cancelled' as const, refundCycle: order.refundCycle,
         issue: order.reason === 'AMOUNT_MISMATCH' ? 'AMOUNT_MISMATCH' as const : undefined,
         ...this.refundDetails(order, state),
         receivedVnd: this.received(order, state),
@@ -260,9 +261,10 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
     });
   }
 
-  async markTelegramNoticed(botId: string, reference: string, owner: string, notice: 'cancelled' | 'refunded' = 'cancelled') {
+  async markTelegramNoticed(botId: string, reference: string, owner: string, notice: 'cancelled' | 'refunded' = 'cancelled',
+    refundCycle?: number) {
     if (!this.enabled || ![botId, owner].every(value => recipientId.test(value)) || !sepayReference.test(reference)) return;
-    await this.call('noticed', { channel: 'telegram', botId, owner, reference, notice });
+    await this.call('noticed', { channel: 'telegram', botId, owner, reference, notice, refundCycle });
   }
 
   async markTelegramDelivered(botId: string, reference: string, owner: string) {
@@ -304,9 +306,22 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
     });
   }
 
-  review(actorId: string) {
+  /** Each lane is paged separately; offsets come from the dashboard's table pagination. */
+  review(actorId: string, query: Record<string, unknown> = {}) {
     this.requireEnabled();
-    return this.call('review', { actorId, limit: 100 });
+    const page: Record<string, unknown> = { actorId, limit: 50 };
+    for (const key of ['attentionOffset', 'refundingOffset', 'refundedOffset']) {
+      const value = query[key];
+      if (value === undefined) continue;
+      if (typeof value !== 'string' || !/^\d{1,7}$/.test(value)) throw new BadRequestException();
+      page[key] = Number(value);
+    }
+    const search = query.refundSearch;
+    if (search !== undefined) {
+      if (typeof search !== 'string' || search.length > 128 || /[\p{Cc}\p{Cf}]/u.test(search)) throw new BadRequestException();
+      if (search.trim()) page.refundSearch = search.trim();
+    }
+    return this.call('review', page);
   }
 
   private async adminResult(action: string, data: Record<string, unknown>) {
@@ -353,7 +368,15 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
       if (result.claimed !== true) throw new ConflictException();
       return result;
     }
-    if (operation === 'refund-handover') return this.adminResult('refund_handover', { ...transfer, actorId });
+    if (operation === 'conflict-ack') return this.adminResult('conflict_ack', { ...transfer, actorId });
+    if (operation === 'refund-handover') {
+      // The takeover names the claim it replaces, so a stale view cannot take over twice.
+      const expectedClaimedAt = details.expectedClaimedAt;
+      if (typeof expectedClaimedAt !== 'string' || expectedClaimedAt.length > 64 || Number.isNaN(Date.parse(expectedClaimedAt))) {
+        throw new BadRequestException();
+      }
+      return this.adminResult('refund_handover', { ...transfer, actorId, expectedClaimedAt });
+    }
     const bankReference = typeof details.providerReference === 'string' ? details.providerReference.trim() : '';
     // The operator types the amount the bank actually paid out; only the whole transfer completes a refund.
     const refundedVnd = typeof details.refundedVnd === 'string' ? details.refundedVnd.trim() : '';

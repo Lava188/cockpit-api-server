@@ -1,5 +1,6 @@
 import { App, AutoComplete, Button, Form, Input, Segmented, Select, Space, Table, Tag } from "antd";
 import { useState, type ReactNode } from "react";
+import type { TablePaginationConfig } from "antd";
 import { api } from "../../api/client";
 import type { Page } from "../../api/contracts";
 import { CopyableValue } from "../../components/IdentifierValue";
@@ -35,6 +36,10 @@ type ReviewTransfer = {
   refundClaimedByMe?: boolean | null;
   refundConfirmedBy?: string | null;
   refundAmountVnd?: string | null;
+  refundPaidVnd?: string | null;
+  refundReferences?: string[] | null;
+  refundable?: boolean | null;
+  conflict?: boolean | null;
   channel?: string | null;
   planName?: string | null;
   orderAmountVnd?: string | number | null;
@@ -43,12 +48,12 @@ type ReviewTransfer = {
 };
 
 type Summary = {
-  attention?: number; openOrders?: number;
+  attention?: number; openOrders?: number; refundedMatches?: number; pageSize?: number;
   refundPending: number; refundPendingVnd: string; refunded: number; refundedVnd: string;
 };
 type Review = { orders: ReviewOrder[]; transfers: ReviewTransfer[]; refunds?: ReviewTransfer[]; summary?: Summary };
 type ReviewAction = { kind: "retry"; order: ReviewOrder } |
-  { kind: "assign" | "refund-claim" | "refund-handover" | "refund-confirm"; transfer: ReviewTransfer };
+  { kind: "assign" | "refund-claim" | "refund-handover" | "refund-confirm" | "conflict-ack"; transfer: ReviewTransfer };
 type View = "attention" | "refunding" | "refunded" | "orders";
 
 const root = "/admin/sepay";
@@ -85,6 +90,16 @@ const reasonText = (reason?: string | null) => reason ? reasonLabels[reason] ?? 
 const statusText = (status: string) => statusLabels[status.toLowerCase()] ?? label(status);
 const channelText = (channel?: string | null) => channel
   ? ({ web: "Web", telegram: "Telegram" })[channel.toLowerCase()] ?? label(channel) : undefined;
+// Whole VND only: digits, optionally grouped in threes. "12900.0" or "129.00" are refused, not reinterpreted.
+function parseVnd(value?: string) {
+  const text = value?.trim() ?? "";
+  if (!/^(?:\d{1,3}(?:[.,\s]\d{3})+|\d+)$/.test(text)) return undefined;
+  const digits = text.replace(/\D/g, "").replace(/^0+(?=\d)/, "");
+  return /^[1-9]\d{0,15}$/.test(digits) ? BigInt(digits) : undefined;
+}
+const remaining = (row: ReviewTransfer) =>
+  BigInt(String(row.amountVnd)) - BigInt(/^\d+$/.test(row.refundPaidVnd ?? "") ? row.refundPaidVnd! : "0");
+type Offsets = { attentionOffset: number; refundingOffset: number; refundedOffset: number };
 const transferKey = (row: ReviewTransfer) => JSON.stringify([row.account, row.transactionId]);
 const sameTransfer = (a: ReviewTransfer, b: ReviewTransfer) => a.account === b.account && a.transactionId === b.transactionId;
 const awaitingPayment = (row: ReviewOrder) => ["pending", "awaiting_payment", "expired"].includes(row.status.toLowerCase());
@@ -95,6 +110,8 @@ const awaitingRefund = (row: ReviewTransfer) => row.status.toLowerCase() === "re
 const mineToPay = (row: ReviewTransfer) => awaitingRefund(row) && row.refundClaimedByMe === true;
 
 function canClaimRefund(row: ReviewTransfer, orders: ReviewOrder[]) {
+  // The server decides refund eligibility per transfer; older responses fall back to the local rule.
+  if (typeof row.refundable === "boolean") return row.refundable;
   if (needsReview(row)) return true;
   return row.status.toLowerCase() === "accepted" &&
     orders.some(order => order.reference === row.reference && canRetry(order));
@@ -163,10 +180,15 @@ function Metric({ title, value, detail, tone, onClick, active }: {
 }
 
 export function SePayReview() {
-  const query = useCommerceRead<Review>(`${root}/review`);
+  const [offsets, setOffsets] = useState<Offsets>({ attentionOffset: 0, refundingOffset: 0, refundedOffset: 0 });
+  const [search, setSearch] = useState("");
+  const refundSearch = useDebouncedSearch(search);
+  const params = new URLSearchParams(Object.entries(offsets).filter(([, value]) => value > 0)
+    .map(([key, value]) => [key, String(value)]));
+  if (refundSearch) params.set("refundSearch", refundSearch);
+  const query = useCommerceRead<Review>(`${root}/review${params.size ? `?${params}` : ""}`);
   const [action, setAction] = useState<ReviewAction>();
   const [view, setView] = useState<View>();
-  const [search, setSearch] = useState("");
   const review = query.data;
   const available = review && Array.isArray(review.orders) && Array.isArray(review.transfers);
 
@@ -185,9 +207,14 @@ export function SePayReview() {
   const refundedTotal = review?.summary?.refundedVnd ?? "0";
   const refundedCount = review?.summary?.refunded ?? refunds.length;
   const current: View = view ?? (attentionCount ? "attention" : refunding.length ? "refunding" : "orders");
-  const term = search.trim().toLowerCase();
-  const shownRefunds = term ? refunds.filter(row => [row.reference, row.transactionId, row.refundBankReference, row.bankReference,
-    String(row.amountVnd)].some(value => value?.toLowerCase().includes(term))) : refunds;
+  const pageSize = review?.summary?.pageSize ?? 50;
+  // Server-side paging per lane: the table asks for the page, the server returns only that slice.
+  const paging = (lane: keyof Offsets, total: number): TablePaginationConfig => ({
+    pageSize, total, showSizeChanger: false, hideOnSinglePage: true,
+    current: Math.floor(offsets[lane] / pageSize) + 1,
+    onChange: page => setOffsets(value => ({ ...value, [lane]: (page - 1) * pageSize })),
+  });
+  const refundedMatches = review?.summary?.refundedMatches ?? refundedCount;
 
   const actions = (row: ReviewTransfer) => <Space wrap>
     {needsReview(row) && row.reason !== "AMOUNT_MISMATCH" && row.reason !== "ADDITIONAL_PAYMENT" &&
@@ -197,14 +224,16 @@ export function SePayReview() {
     {mineToPay(row) && <Button size="small" type="primary" onClick={() => setAction({ kind: "refund-confirm", transfer: row })}>
       Xác nhận đã hoàn tiền
     </Button>}
+    {row.conflict && !canClaimRefund(row, orders) && <Button size="small"
+      onClick={() => setAction({ kind: "conflict-ack", transfer: row })}>Đã kiểm tra</Button>}
     {awaitingRefund(row) && !mineToPay(row) && <>
       <Tag className="business-state" data-tone="warning">Đang do {row.refundClaimedBy ?? "admin khác"} xử lý</Tag>
       <Button size="small" onClick={() => setAction({ kind: "refund-handover", transfer: row })}>Nhận bàn giao</Button>
     </>}
   </Space>;
-  // Lists are capped server-side; say so instead of silently hiding rows.
+  // The orders list is capped server-side; say so instead of silently hiding rows.
   const capped = (shown: number, total: number) => shown < total &&
-    <p className="sepay-hint" role="status">Đang hiện {shown}/{total} mục. Xử lý xong các mục cũ nhất để thấy các mục còn lại.</p>;
+    <p className="sepay-hint" role="status">Đang hiện {shown}/{total} đơn gần nhất cần chú ý.</p>;
 
   return <section className="surface" aria-label="Đối soát SePay">
     <div className="toolbar">
@@ -239,13 +268,15 @@ export function SePayReview() {
 
         {current === "attention" && <>
           <p className="sepay-hint">Giao dịch không tự cấp gói được. Kiểm tra lý do, rồi gắn với đúng đơn hoặc bắt đầu hoàn tiền.</p>
-          {capped(attentionTransfers.length, review?.summary?.attention ?? attentionTransfers.length)}
+
           <Table<ReviewTransfer> rowKey={transferKey} size="middle" scroll={{ x: 900 }} dataSource={attentionTransfers}
-            pagination={{ pageSize: 15, hideOnSinglePage: true }} locale={{ emptyText: "Không có giao dịch cần xử lý." }}
+            pagination={paging("attentionOffset", review?.summary?.attention ?? attentionTransfers.length)}
+            locale={{ emptyText: "Không có giao dịch cần xử lý." }}
             columns={[
               { title: "Lý do", render: (_, row) => <div className="sepay-stack">
                 <State value={statusText(row.status)} />
                 {reasonText(row.reason) && <strong>{reasonText(row.reason)}</strong>}
+                {row.conflict && <Tag className="business-state" data-tone="warning">Cùng mã giao dịch, khác nội dung</Tag>}
               </div> },
               { title: "Số tiền nhận", render: (_, row) => <AmountCell row={row} /> },
               { title: "Đơn hàng", render: (_, row) => <OrderCell row={row} /> },
@@ -261,11 +292,14 @@ export function SePayReview() {
 
         {current === "refunding" && <>
           <p className="sepay-hint">Chỉ người đã bấm <strong>Bắt đầu hoàn tiền</strong> mới chuyển trả tiền cho khách. Sau khi ngân hàng báo thành công, bấm <strong>Xác nhận đã hoàn tiền</strong>, nhập đúng số tiền đã hoàn và mã giao dịch hoàn. Khách sẽ được báo ngay trên web và Telegram.</p>
-          {capped(refunding.length, refundingCount)}
+
           <Table<ReviewTransfer> rowKey={transferKey} size="middle" scroll={{ x: 960 }} dataSource={refunding}
-            pagination={{ pageSize: 15, hideOnSinglePage: true }} locale={{ emptyText: "Không có khoản nào đang chờ hoàn." }}
+            pagination={paging("refundingOffset", refundingCount)} locale={{ emptyText: "Không có khoản nào đang chờ hoàn." }}
             columns={[
-              { title: "Cần hoàn", render: (_, row) => <AmountCell row={row} /> },
+              { title: "Cần hoàn", render: (_, row) => <div className="sepay-stack">
+                <AmountCell row={row} />
+                {row.refundPaidVnd && <span className="sepay-muted">Đã hoàn {amount(row.refundPaidVnd)} · còn {amount(String(remaining(row)))}</span>}
+              </div> },
               { title: "Đơn hàng", render: (_, row) => <OrderCell row={row} /> },
               { title: "Lý do", render: (_, row) => reasonText(row.reason) ?? "—" },
               { title: "Tiến trình", render: (_, row) => <RefundTimeline row={row} /> },
@@ -277,19 +311,26 @@ export function SePayReview() {
         {current === "refunded" && <>
           <div className="sepay-search">
             <Input.Search allowClear placeholder="Tìm theo mã đơn, mã giao dịch, mã hoàn tiền hoặc số tiền"
-              aria-label="Tìm khoản đã hoàn" value={search} onChange={event => setSearch(event.target.value)} />
-            {refunds.length < refundedCount && <span className="sepay-muted">Đang hiện {refunds.length} khoản hoàn gần nhất.</span>}
+              aria-label="Tìm khoản đã hoàn" value={search} onChange={event => {
+                setSearch(event.target.value);
+                setOffsets(value => ({ ...value, refundedOffset: 0 }));
+              }} />
           </div>
-          <Table<ReviewTransfer> rowKey={transferKey} size="middle" scroll={{ x: 960 }} dataSource={shownRefunds}
-            pagination={{ pageSize: 15, hideOnSinglePage: true }}
-            locale={{ emptyText: term ? "Không tìm thấy khoản hoàn phù hợp." : "Chưa có khoản nào được hoàn." }}
+          <Table<ReviewTransfer> rowKey={transferKey} size="middle" scroll={{ x: 960 }} dataSource={refunds}
+            pagination={paging("refundedOffset", refundedMatches)} loading={query.isFetching}
+            locale={{ emptyText: refundSearch ? "Không tìm thấy khoản hoàn phù hợp." : "Chưa có khoản nào được hoàn." }}
             columns={[
               { title: "Đã hoàn", render: (_, row) => <div className="sepay-stack">
                 <State value="Đã hoàn tiền" />
                 <strong className="sepay-amount">{amount(row.refundAmountVnd ?? row.amountVnd)}</strong>
               </div> },
-              { title: "Mã hoàn tiền", render: (_, row) => row.refundBankReference
-                ? <CopyableValue label="Mã tham chiếu hoàn tiền" value={row.refundBankReference} /> : "—" },
+              { title: "Mã hoàn tiền", render: (_, row) => {
+                const references = row.refundReferences?.length ? row.refundReferences
+                  : row.refundBankReference ? [row.refundBankReference] : [];
+                return references.length ? <div className="sepay-stack">
+                  {references.map(value => <CopyableValue key={value} label="Mã tham chiếu hoàn tiền" value={value} />)}
+                </div> : "—";
+              } },
               { title: "Đơn hàng", render: (_, row) => <OrderCell row={row} /> },
               { title: "Lý do", render: (_, row) => reasonText(row.reason) ?? "—" },
               { title: "Tiến trình", render: (_, row) => <RefundTimeline row={row} /> },
@@ -380,19 +421,24 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
   const confirming = kind === "refund-confirm";
   const assigning = kind === "assign";
   const handover = kind === "refund-handover";
+  const acknowledging = kind === "conflict-ack";
   const eligible = current && (assigning ? needsReview(current) : confirming ? mineToPay(current)
-    : handover ? awaitingRefund(current) && !mineToPay(current) : canClaimRefund(current, review.orders));
-  const title = assigning ? "Gắn giao dịch với đơn hàng" : confirming ? "Xác nhận đã hoàn tiền"
-    : handover ? "Nhận bàn giao hoàn tiền" : "Bắt đầu hoàn tiền thủ công";
-  const expected = String(transfer.amountVnd);
+    : handover ? awaitingRefund(current) && !mineToPay(current)
+    : acknowledging ? Boolean(current.conflict) : canClaimRefund(current, review.orders));
+  const title = assigning ? "Gắn giao dịch với đơn hàng" : confirming ? "Ghi nhận khoản đã hoàn"
+    : handover ? "Nhận bàn giao hoàn tiền" : acknowledging ? "Đánh dấu đã kiểm tra" : "Bắt đầu hoàn tiền thủ công";
+  const left = remaining(current ?? transfer);
 
   return <ActionDrawer<ActionFields> title={title} action={title} close={close} danger={!assigning}
     ready={Boolean(eligible)}
     submit={({ reference, providerReference, refundedVnd }) => assigning
       ? submit(orderPath(reference!.trim()) + "/assign", identity, "Đã ghi nhận yêu cầu đối soát giao dịch.")
       : submit(`${root}/transfers/${kind}`, confirming
-        ? { ...identity, providerReference: providerReference!.trim(), refundedVnd: refundedVnd!.replace(/\D/g, "") } : identity,
-        confirming ? "Đã ghi nhận xác nhận hoàn tiền." : handover ? "Bạn đã nhận bàn giao khoản hoàn này."
+        ? { ...identity, providerReference: providerReference!.trim(), refundedVnd: String(parseVnd(refundedVnd)) }
+        : handover ? { ...identity, expectedClaimedAt: transfer.refundClaimedAt } : identity,
+        confirming ? (parseVnd(refundedVnd) === left ? "Đã hoàn đủ. Khách sẽ được báo."
+          : `Đã ghi nhận. Còn ${amount(String(left - parseVnd(refundedVnd)!))} cần hoàn.`)
+          : handover ? "Bạn đã nhận bàn giao khoản hoàn này." : acknowledging ? "Đã đánh dấu đã kiểm tra."
           : "Bạn đã nhận xử lý khoản hoàn này. Chỉ bạn được xác nhận hoàn tiền.")}>
     <p>Giao dịch {transfer.transactionId} · Tài khoản {transfer.account} · {amount(transfer.amountVnd)}</p>
     {assigning ? <>
@@ -404,19 +450,26 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
           filterOption={(input, option) => Boolean(option?.label.toLowerCase().includes(input.toLowerCase()))} />
       </Form.Item>
     </> : confirming ? <>
-      <p>Đối chiếu giao dịch hoàn tiền đã thực hiện tại ngân hàng, sau đó nhập số tiền và mã tham chiếu của giao dịch hoàn.</p>
-      <Form.Item name="refundedVnd" label="Số tiền đã hoàn (VND)"
-        extra={`Phải hoàn đủ ${amount(expected)}. Nếu mới hoàn một phần, hãy hoàn nốt phần còn lại trước khi xác nhận.`}
+      <p>Ghi nhận từng lần chuyển hoàn tại ngân hàng với đúng số tiền và mã tham chiếu của lần đó. Khoản này được tính là đã hoàn khi tổng các lần chuyển đủ {amount(String(transfer.amountVnd))}.</p>
+      {current?.refundPaidVnd && <p>Đã ghi nhận {amount(current.refundPaidVnd)}. Còn lại <strong>{amount(String(left))}</strong>.</p>}
+      <Form.Item name="refundedVnd" label="Số tiền của lần chuyển hoàn này (VND)"
+        extra={`Tối đa ${amount(String(left))}. Chỉ nhập số nguyên, ví dụ ${amountFormatter.format(left > 0n ? left : 0n)}.`}
         rules={[{ required: true, whitespace: true, message: "Nhập số tiền đã hoàn." }, {
-          validator: (_, value?: string) => !value || value.replace(/\D/g, "") === expected ? Promise.resolve()
-            : Promise.reject(new Error(`Số tiền phải đúng ${amount(expected)}.`)),
+          validator: (_, value?: string) => {
+            if (!value?.trim()) return Promise.resolve();
+            const parsed = parseVnd(value);
+            if (parsed === undefined) return Promise.reject(new Error("Số tiền không hợp lệ. Chỉ nhập số nguyên VND, không có phần thập phân."));
+            return parsed <= left ? Promise.resolve() : Promise.reject(new Error(`Không được vượt quá ${amount(String(left))}.`));
+          },
         }]}>
-        <Input inputMode="numeric" autoComplete="off" placeholder={amountFormatter.format(BigInt(expected))} />
+        <Input inputMode="numeric" autoComplete="off" placeholder={amountFormatter.format(left > 0n ? left : 0n)} />
       </Form.Item>
       <Form.Item name="providerReference" label="Mã tham chiếu giao dịch hoàn tiền"
         rules={[{ required: true, whitespace: true, message: "Nhập mã tham chiếu giao dịch hoàn tiền." }]}>
         <Input maxLength={128} autoComplete="off" />
       </Form.Item>
+    </> : acknowledging ? <>
+      <p>Ngân hàng đã gửi lại mã giao dịch này với nội dung khác. Đối chiếu sao kê ngân hàng; nếu giao dịch gốc là đúng, đánh dấu đã kiểm tra để bỏ khỏi danh sách cần xử lý. Thao tác được ghi lại.</p>
     </> : handover ? <>
       <p>Khoản này đang do <strong>{transfer.refundClaimedBy ?? "admin khác"}</strong> xử lý.</p>
       <p>Chỉ nhận bàn giao sau khi đã hỏi người đó và kiểm tra lịch sử ngân hàng để chắc chắn <strong>chưa có khoản hoàn nào được chuyển</strong>. Việc bàn giao được ghi lại.</p>

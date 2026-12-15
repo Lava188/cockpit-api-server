@@ -292,7 +292,7 @@ export function registerSePayMenu(bot: Bot, service: Pick<SePayCheckoutService,
         continue;
       }
       try {
-        await service.markTelegramNoticed(botId, notice.reference, String(chatId), notice.notice);
+        await service.markTelegramNoticed(botId, notice.reference, String(chatId), notice.notice, notice.refundCycle);
       } catch {
         logger.warn('SePay Telegram notice acknowledgment will retry.');
       }

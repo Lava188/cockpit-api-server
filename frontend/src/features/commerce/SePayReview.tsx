@@ -52,6 +52,7 @@ type ReviewTransfer = {
 type Summary = {
   attention?: number; openOrders?: number; refundedMatches?: number; pageSize?: number;
   refundPending: number; refundPendingVnd: string; refunded: number; refundedVnd: string;
+  voidedPayouts?: { account: string; reference: string; revision: number; transactionId: string }[];
 };
 type Review = { orders: ReviewOrder[]; transfers: ReviewTransfer[]; refunds?: ReviewTransfer[]; summary?: Summary };
 type ReviewAction = { kind: "retry"; order: ReviewOrder } |
@@ -421,11 +422,27 @@ function SourcePicker() {
   </>;
 }
 
-type ActionFields = { sourceId?: string; reference?: string; providerReference?: string; refundedVnd?: string };
+type ActionFields = {
+  sourceId?: string; reference?: string; providerReference?: string; refundedVnd?: string; payoutRevision?: number;
+};
+type Payout = NonNullable<ReviewTransfer["refundPayouts"]>[number];
+
+/** Picks the payout to correct and pins the revision seen at that moment, so a later refetch cannot change what is replaced. */
+function PayoutPicker({ payouts, value, onChange }: { payouts: Payout[]; value?: string; onChange?: (value: string) => void }) {
+  const form = Form.useFormInstance<ActionFields>();
+  return <Select value={value} options={payouts.map(payout => ({ value: payout.reference,
+    label: `${payout.reference} · ${amount(payout.amountVnd)}` }))}
+    onChange={(reference: string) => {
+      form.setFieldValue("payoutRevision", payouts.find(payout => payout.reference === reference)?.revision);
+      onChange?.(reference);
+    }} />;
+}
 
 function ReconciliationAction({ action, review, close }: { action: ReviewAction; review: Review; close: () => void }) {
   const refresh = useCommerceRefresh();
   const { message } = App.useApp();
+  // Voided references as they were when the drawer opened; taking one over names that exact void.
+  const [voided] = useState(() => review.summary?.voidedPayouts ?? []);
 
   async function submit(path: string, body: object, success: string) {
     try {
@@ -464,14 +481,17 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
     : handover ? "Nhận bàn giao hoàn tiền" : acknowledging ? "Đánh dấu đã kiểm tra"
     : correcting ? "Sửa số tiền một lần hoàn" : "Bắt đầu hoàn tiền thủ công";
   const left = remaining(current ?? transfer);
+  const takeover = (reference?: string) => voided.find(entry => entry.account === transfer.account
+    && entry.reference === reference?.trim() && entry.transactionId !== transfer.transactionId);
 
   return <ActionDrawer<ActionFields> title={title} action={title} close={close} danger={!assigning}
     ready={Boolean(eligible)}
-    submit={({ reference, providerReference, refundedVnd }) => assigning
+    submit={({ reference, providerReference, refundedVnd, payoutRevision }) => assigning
       ? submit(orderPath(reference!.trim()) + "/assign", identity, "Đã ghi nhận yêu cầu đối soát giao dịch.")
       : submit(`${root}/transfers/${kind}`, confirming || correcting
         ? { ...identity, providerReference: providerReference!.trim(), refundedVnd: String(parseVnd(refundedVnd, correcting)),
-          ...(correcting ? { expectedRevision: current?.refundPayouts?.find(payout => payout.reference === providerReference)?.revision } : {}) }
+          ...(correcting ? { expectedRevision: payoutRevision }
+            : takeover(providerReference) ? { expectedRevision: takeover(providerReference)!.revision } : {}) }
         : handover ? { ...identity, expectedClaimedAt: transfer.refundClaimedAt }
         : acknowledging ? { ...identity, conflictDigest: transfer.conflictDigest } : identity,
         confirming ? (parseVnd(refundedVnd) === left ? "Đã hoàn đủ. Khách sẽ được báo."
@@ -507,13 +527,14 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
         rules={[{ required: true, whitespace: true, message: "Nhập mã tham chiếu giao dịch hoàn tiền." }]}>
         <Input maxLength={128} autoComplete="off" />
       </Form.Item>
+      <VoidedNotice find={takeover} />
     </> : correcting ? <>
       <p>Chọn lần hoàn bị ghi sai và nhập lại đúng số tiền ngân hàng đã chuyển. Nhập 0 nếu mã đó không phải là một lần hoàn hoặc bị ghi nhầm sang giao dịch khác; sau đó có thể ghi mã đó cho đúng giao dịch. Bản ghi cũ vẫn được giữ để đối chiếu.</p>
       {awaitingRefund(transfer) || <p><strong>Khoản này đang ở trạng thái đã hoàn.</strong> Nếu số tiền đúng nhỏ hơn số đã nhận, khoản sẽ mở lại thành "Đang hoàn tiền" và khách được báo lại khi hoàn đủ.</p>}
       <Form.Item name="providerReference" label="Mã tham chiếu của lần hoàn cần sửa" rules={[{ required: true, message: "Chọn lần hoàn." }]}>
-        <Select options={(current?.refundPayouts ?? []).map(payout => ({ value: payout.reference,
-          label: `${payout.reference} · ${amount(payout.amountVnd)}` }))} />
+        <PayoutPicker payouts={current?.refundPayouts ?? []} />
       </Form.Item>
+      <Form.Item name="payoutRevision" hidden rules={[{ required: true, message: "Chọn lại lần hoàn." }]}><Input /></Form.Item>
       <Form.Item name="refundedVnd" label="Số tiền đúng (VND)" dependencies={["providerReference"]}
         extra={<AmountHint allowZero />}
         rules={[{ required: true, whitespace: true, message: "Nhập số tiền đúng." }, ({ getFieldValue }) => ({
@@ -536,6 +557,12 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
       <p>Chỉ nhận bàn giao sau khi đã hỏi người đó và kiểm tra lịch sử ngân hàng để chắc chắn <strong>chưa có khoản hoàn nào được chuyển</strong>. Việc bàn giao được ghi lại.</p>
     </> : <p>Sau khi bấm, chỉ bạn được chuyển trả và xác nhận khoản này. Kiểm tra lịch sử ngân hàng trước khi chuyển tiền hoàn. Khi ngân hàng xác nhận, nhập số tiền và mã tham chiếu của giao dịch hoàn.</p>}
   </ActionDrawer>;
+}
+
+/** Tells the operator a typed reference was voided on another transfer and will be recorded here instead. */
+function VoidedNotice({ find }: { find: (reference?: string) => { transactionId: string } | undefined }) {
+  const entry = find(Form.useWatch<string | undefined>("providerReference"));
+  return entry ? <p className="sepay-muted">Mã này trước đây bị ghi nhầm cho giao dịch {entry.transactionId} và đã được huỷ ở đó. Lần này sẽ ghi mã cho giao dịch hiện tại.</p> : null;
 }
 
 /** Echo the typed amount back formatted, so the operator can catch a misplaced digit before attesting it. */

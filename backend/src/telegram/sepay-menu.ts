@@ -38,14 +38,15 @@ const issueCard = (order: IssueCard, help: string, kind?: 'cancelled' | 'refunde
   const references = order.refundReferences?.map(value => html(shorten(value, 64))) ?? [];
   const row = (label: string, value: string) => `• ${label}: ${value}`;
   const title = headline === 'refunded' ? '✅ <b>ĐÃ HOÀN TIỀN</b>'
-    : order.state === 'REFUND_PENDING' ? '⏳ <b>ĐƠN ĐÃ HỦY · ĐANG HOÀN TIỀN</b>'
+    : !mismatch && order.state === 'REFUND_PENDING' ? '⏳ <b>ĐANG HOÀN TIỀN</b>'
+      : order.state === 'REFUND_PENDING' ? '⏳ <b>ĐƠN ĐÃ HỦY · ĐANG HOÀN TIỀN</b>'
       : '⚠️ <b>ĐƠN ĐÃ HỦY · SAI SỐ TIỀN</b>';
   const status = refunded ? 'Đã hoàn tiền' : order.state === 'REFUND_PENDING' ? 'Đang hoàn tiền' : 'Đã hủy, chờ hoàn tiền';
   const facts = [
     row('Mã đơn', `<code>${html(order.reference)}</code>`),
     order.planName ? row('Gói', html(shorten(order.planName, 80))) : '',
     row('Cần thanh toán', `<b>${amountText(order.amountVnd)}</b>`),
-    mismatch && received ? row('Bạn đã chuyển', `<b>${amountText(received)}</b>`) : '',
+    received ? row('Bạn đã chuyển', `<b>${amountText(received)}</b>`) : '',
     refunded && refundedVnd ? row('Đã hoàn lại', `<b>${amountText(refundedVnd)}</b>`) : '',
     !refunded && paidSoFar ? row('Đã hoàn một phần', `<b>${amountText(paidSoFar)}</b>`) : '',
     references.length ? row('Mã GD hoàn tiền', references.map(value => `<code>${value}</code>`).join(', ')) : '',
@@ -54,6 +55,9 @@ const issueCard = (order: IssueCard, help: string, kind?: 'cancelled' | 'refunde
   ].filter(Boolean);
   const next = refunded
     ? ['Vui lòng kiểm tra tài khoản ngân hàng của bạn.', 'Để mua gói, bấm <b>Tạo đơn mới</b>.']
+    // A refund that is not about a wrong amount (for example a late or extra transfer) needs no new order.
+    : !mismatch ? ['Shop TNS đang hoàn lại khoản tiền bạn đã chuyển.', '<b>Không chuyển thêm</b> cho mã đơn này.',
+      'Shop TNS sẽ báo khi đã hoàn đủ.']
     : [order.state === 'REFUND_PENDING' ? 'Shop TNS đang hoàn lại khoản tiền bạn đã chuyển.'
       : 'Shop TNS sẽ hoàn lại khoản tiền bạn đã chuyển.',
     '<b>Không chuyển thêm</b> cho mã đơn này.',
@@ -160,7 +164,8 @@ export function registerSePayMenu(bot: Bot, service: Pick<SePayCheckoutService,
     if (order.state === 'FULFILLED' && order.key && order.gatewayUrl) {
       return sendKey(Number(userId), { ...order, key: order.key, gatewayUrl: order.gatewayUrl });
     }
-    if (order.state === 'REFUNDED' || order.issue === 'AMOUNT_MISMATCH') {
+    // Any refund in progress or done is shown as a card, whatever caused it.
+    if (order.state === 'REFUNDED' || order.state === 'REFUND_PENDING' || order.issue === 'AMOUNT_MISMATCH') {
       await ctx.reply(issueCard(order, help),
         { parse_mode: 'HTML', reply_markup: reorderKeyboard(order.reference) }, apiSignal);
       return;

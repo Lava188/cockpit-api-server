@@ -219,6 +219,18 @@ test('A wrong-amount order tells the buyer once, hides payment and offers a new 
   assert.match(reply.text, /<code>HOAN-P<\/code>/);
   assert.equal(calls.some(call => call.method === 'sendPhoto'), false);
   assert.ok(reply.reply_markup.inline_keyboard.flat().some(button => button.text === 'Tạo đơn mới'));
+
+  // A refund that is not about a wrong amount still shows its progress, without wrong-amount wording.
+  order({ ...pending, state: 'REFUND_PENDING', issue: undefined, qrUrl: undefined, receivedVnd: '129000',
+    refundPaidVnd: '29000', refundReferences: ['HOAN-L'] });
+  await callback(checkAction);
+  const neutral = lastCall(calls, 'sendMessage');
+  assert.equal(neutral.parse_mode, 'HTML');
+  assert.match(neutral.text, /^⏳ <b>ĐANG HOÀN TIỀN<\/b>/);
+  assert.match(neutral.text, /Bạn đã chuyển: <b>129\.000 VND<\/b>/);
+  assert.match(neutral.text, /Đã hoàn một phần: <b>29\.000 VND<\/b>/);
+  assert.match(neutral.text, /<code>HOAN-L<\/code>/);
+  assert.doesNotMatch(neutral.text, /ĐÃ HỦY|không khớp|chuyển đúng số tiền/);
 });
 
 test('A confirmed refund tells the buyer once with the amount and bank reference', async t => {

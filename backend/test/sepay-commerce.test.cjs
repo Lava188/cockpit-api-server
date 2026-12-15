@@ -193,7 +193,21 @@ test('SePay shares Commerce reservations and grants through committed transfers'
   assert.equal((await call('lookup', { ...tgBuyer, reference: tg.reference })).status, 'refund_pending');
   const rest = { account, transactionId: 'tg-rest', actorId };
   assert.equal((await call('refund_claim', rest)).claimed, true);
-  assert.equal((await call('refund_confirm', { ...rest, bankReference: 'tg-r2', refundedVnd: '29000' })).status, 'refunded');
+  // Taking over a voided reference must name the void's revision: an old or retried confirmation cannot reclaim it.
+  assert.deepEqual((await call('review', { actorId })).summary.voidedPayouts,
+    [{ account, reference: 'tg-r2', revision: 1, transactionId: 'tg-short' }]);
+  for (const stale of [{}, { expectedRevision: 0 }, { expectedRevision: 2 }]) {
+    assert.equal((await call('refund_confirm', { ...rest, ...stale, bankReference: 'tg-r2', refundedVnd: '29000' })).reason,
+      'REFUND_REFERENCE_USED');
+  }
+  assert.equal((await call('refund_confirm', { ...rest, bankReference: 'tg-r2', refundedVnd: '29000', expectedRevision: 1 })).status,
+    'refunded');
+  // A retried takeover is idempotent; the voided list no longer offers the reference.
+  assert.equal((await call('refund_confirm', { ...rest, bankReference: 'tg-r2', refundedVnd: '29000', expectedRevision: 1 })).status,
+    'refunded');
+  assert.equal((await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r2', refundedVnd: '2000',
+    expectedRevision: 1 })).reason, 'REFUND_REFERENCE_USED');
+  assert.deepEqual((await call('review', { actorId })).summary.voidedPayouts, []);
   const tgRefunded = await call('lookup', { ...tgBuyer, reference: tg.reference });
   assert.deepEqual([tgRefunded.status, tgRefunded.refundedVnd, tgRefunded.receivedVnd], ['refunded', '129000', '129000']);
   assert.deepEqual(tgRefunded.refundReferences, ['tg-r1', 'tg-r1b', 'tg-r1c', 'tg-r2']);
@@ -383,7 +397,7 @@ test('SePay shares Commerce reservations and grants through committed transfers'
   const openOrders = (await db.pool.query(
     "SELECT count(*)::integer AS count FROM sepay_orders WHERE status IN ('pending','expired','paid','review','refund_pending')")).rows[0].count;
   assert.deepEqual(audit.summary, { attention: audit.transfers.length, openOrders, refundedMatches: 8, pageSize: 30,
-    refundPending: 0, refundPendingVnd: '0', refunded: 8, refundedVnd: '903001' });
+    refundPending: 0, refundPendingVnd: '0', refunded: 8, refundedVnd: '903001', voidedPayouts: [] });
   // Each lane pages on its own and the refund history is searchable by any payout reference.
   const second = await call('review', { actorId, limit: 1, refundedOffset: 1 });
   assert.equal(second.refunds.length, 1);

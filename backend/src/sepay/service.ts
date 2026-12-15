@@ -391,14 +391,19 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
     // The operator types the amount the bank actually paid out; only the whole transfer completes a refund.
     const refundedVnd = typeof details.refundedVnd === 'string' ? details.refundedVnd.trim() : '';
     const validReference = bankReference && bankReference.length <= 128 && !/[\p{Cc}\p{Cf}]/u.test(bankReference);
+    // A correction (and reusing a voided reference) names the payout revision it replaces,
+    // so a stale drawer cannot overwrite or reclaim a newer one.
+    const expectedRevision = details.expectedRevision;
+    const validRevision = Number.isSafeInteger(expectedRevision) && (expectedRevision as number) >= 0;
+    if (expectedRevision !== undefined && !validRevision) throw new BadRequestException();
     if (operation === 'refund-confirm' && validReference && /^[1-9]\d{0,15}$/.test(refundedVnd)) {
-      return this.adminResult('refund_confirm', { ...transfer, actorId, bankReference, refundedVnd });
+      return this.adminResult('refund_confirm', {
+        ...transfer, actorId, bankReference, refundedVnd, ...(validRevision ? { expectedRevision } : {}),
+      });
     }
     // A correction re-states an already recorded payout; 0 means the reference was not a payout.
-    // A correction names the payout revision it replaces, so a stale drawer cannot overwrite a newer one.
-    const expectedRevision = details.expectedRevision;
     if (operation === 'refund-correct' && validReference && /^(0|[1-9]\d{0,15})$/.test(refundedVnd)
-      && Number.isSafeInteger(expectedRevision) && (expectedRevision as number) >= 0) {
+      && validRevision) {
       return this.adminResult('refund_correct', { ...transfer, actorId, bankReference, refundedVnd, expectedRevision });
     }
     throw new BadRequestException();

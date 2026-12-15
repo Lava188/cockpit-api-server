@@ -193,6 +193,8 @@ test('SePay HTTP uses signed raw bytes and protects customer and admin routes', 
   await request(reviewPath + '?refundedOffset=-1', 400, { token: session.token });
   await request(reviewPath + '?refundSearch=' + 'x'.repeat(129), 400, { token: session.token });
   await operate('refund-confirm', { ...refundIdentity, providerReference: 'refund-fixture-7042', refundedVnd: '129,000' }, 400);
+  await operate('refund-confirm', { ...refundIdentity, providerReference: 'refund-fixture-7042', refundedVnd: String(amount), expectedRevision: -1 }, 400);
+  await operate('refund-confirm', { ...refundIdentity, providerReference: 'refund-fixture-7042', refundedVnd: String(amount), expectedRevision: '1' }, 400);
   await operate('conflict-ack', refundIdentity, 400);
   const refunded = await operate('refund-confirm', { ...refundIdentity, providerReference: 'refund-fixture-7042', refundedVnd: String(amount) });
   assert.equal(refunded.status, 'refunded');

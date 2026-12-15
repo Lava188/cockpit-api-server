@@ -359,20 +359,25 @@ function noticeFor(state, mismatch, amount) {
   return {
     tone: refunded ? "success" : "attention",
     icon: refunded ? "✓" : "!",
-    title: refunded ? "Đã hoàn tiền cho đơn này" : "Đơn hàng đã bị hủy",
+    title: refunded ? "Đã hoàn tiền cho đơn này" : mismatch ? "Đơn hàng đã bị hủy" : "Đang hoàn tiền cho đơn này",
     lead: refunded ? "Khoản tiền bạn đã chuyển đã được hoàn lại vào tài khoản ngân hàng của bạn." :
+      !mismatch ? "Shop TNS đang hoàn lại khoản tiền bạn đã chuyển cho đơn này." :
       state === "REFUND_PENDING" ? "Số tiền chuyển khoản không khớp. Shop TNS đang hoàn lại tiền cho bạn." :
         "Số tiền chuyển khoản không khớp nên đơn đã được hủy. Shop TNS sẽ hoàn lại tiền cho bạn.",
     progress: mismatch ? [["Đã hủy đơn", 1], ["Đang hoàn tiền", 2], ["Đã hoàn tiền", 3]]
       .map(([label, index]) => [label, index < step || refunded ? "done" : index === step ? "current" : ""]) : [],
     facts: [
       ["Cần thanh toán", amount],
-      mismatch ? ["Bạn đã chuyển", received, "bad"] : null,
+      ["Bạn đã chuyển", received, mismatch ? "bad" : ""],
       refunded ? ["Đã hoàn lại", refundedAmount, "good"] : ["Đã hoàn một phần", paidSoFar, "good"],
       ["Mã giao dịch hoàn tiền", references.join(", "), "", true],
       mismatch ? ["Lý do", "Số tiền chuyển khoản không khớp"] : null,
     ].filter(fact => fact && fact[1]),
-    steps: refunded ? [["Kiểm tra lịch sử giao dịch ngân hàng của bạn."], ["Để mua gói, bấm ", "Chọn gói mới", "."]] : [
+    steps: refunded ? [["Kiểm tra lịch sử giao dịch ngân hàng của bạn."], ["Để mua gói, bấm ", "Chọn gói mới", "."]] : !mismatch ? [
+      ["", "Không chuyển thêm", " cho mã đơn này."],
+      ["Shop TNS sẽ báo khi đã hoàn đủ."],
+      ["Giữ mã đơn hàng nếu cần liên hệ hỗ trợ."],
+    ] : [
       ["", "Không chuyển thêm", " cho mã đơn này."],
       ["Để mua gói, bấm ", "Chọn gói mới", " và chuyển đúng số tiền."],
       ["Giữ mã đơn hàng nếu cần liên hệ hỗ trợ."],
@@ -447,7 +452,8 @@ function renderOrder(updated) {
   if (state === "FULFILLED" && !keyReady) {
     message = "Khóa API chưa hiển thị. Hãy kiểm tra lại hoặc liên hệ hỗ trợ với mã đơn hàng.";
   }
-  const notice = mismatch || state === "REFUNDED" ? noticeFor(state, mismatch, amount) : null;
+  // Any refund in progress or done is shown to the buyer, whatever caused it.
+  const notice = mismatch || state === "REFUNDED" || state === "REFUND_PENDING" ? noticeFor(state, mismatch, amount) : null;
   renderNotice(notice);
   showText(byId("order-message"), notice ? "" : message);
 

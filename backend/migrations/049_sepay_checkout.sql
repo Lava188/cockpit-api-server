@@ -1161,7 +1161,12 @@ BEGIN
           OR EXISTS (SELECT 1 FROM public.sepay_refund_payouts p WHERE (p.account,p.transaction_id)=(t.account,t.transaction_id)
             AND p.bank_reference ILIKE search_pattern))),
         'openOrders',(SELECT count(*) FROM public.sepay_orders WHERE status IN ('pending','expired','paid','review','refund_pending')),
-        'pageSize',page_limit)
+        'pageSize',page_limit,
+        -- References currently voided (latest revision 0), which may be recorded on the right transfer.
+        'voidedPayouts',(SELECT coalesce(jsonb_agg(jsonb_build_object('account',vp.account,'reference',vp.bank_reference,
+            'revision',vp.revision,'transactionId',vp.transaction_id) ORDER BY vp.bank_reference),'[]')
+          FROM (SELECT DISTINCT ON (p.account,p.bank_reference) p.account,p.bank_reference,p.revision,p.amount_vnd,p.transaction_id
+            FROM public.sepay_refund_payouts p ORDER BY p.account,p.bank_reference,p.revision DESC) vp WHERE vp.amount_vnd=0))
       INTO orders_summary
       FROM public.sepay_transfer_dispositions d JOIN public.sepay_transfers t USING(account,transaction_id)
       LEFT JOIN public.sepay_orders s ON s.reference=d.reference;
@@ -1257,8 +1262,10 @@ BEGIN
           ORDER BY revision DESC LIMIT 1;
         IF action='refund_confirm' AND latest.bank_reference IS NOT NULL THEN
           IF latest.transaction_id=transfer_key AND latest.amount_vnd=amount THEN RETURN public.sepay_transfer_result(transfer,disposition); END IF;
-          -- A reference voided (amount 0) on another transfer may be recorded on the right one.
-          IF latest.amount_vnd>0 OR latest.transaction_id=transfer_key THEN
+          -- A reference voided (amount 0) on another transfer may be recorded on the right one, but only
+          -- by naming that void's revision: an old or retried confirmation cannot reclaim it later.
+          IF latest.amount_vnd>0 OR latest.transaction_id=transfer_key
+            OR (request->>'expectedRevision')::integer IS DISTINCT FROM latest.revision THEN
             RETURN '{"status":"conflict","reason":"REFUND_REFERENCE_USED"}'; END IF;
         END IF;
         IF action='refund_correct' THEN

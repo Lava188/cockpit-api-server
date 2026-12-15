@@ -25,7 +25,7 @@ async function main(){
     const packageJson=JSON.parse(await fs.readFile(packagePath,'utf8'));
     for(const name of ['migrate','bootstrap','revoke'])packageJson.scripts[name]=packageJson.scripts[name].replace('../.env.admin','.env.admin');
     await fs.writeFile(packagePath,JSON.stringify(packageJson,null,2)+'\n');
-    for(const dir of ['dist','migrations'])await fs.cp(path.join(root,dir),path.join(staging,dir),{recursive:true,dereference:false});
+    for(const dir of ['dist','migrations','storefront'])await fs.cp(path.join(root,dir),path.join(staging,dir),{recursive:true,dereference:false});
     await fs.mkdir(path.join(staging,'deploy'));
     for(const file of ['STAGING.md','READINESS.md','release.sh','install-node-arm64.sh','gateway.service.example','mock.service.example','mock-upstream.cjs','check-staging.cjs','mock-runtime.env.example','runtime.env.example'])
       await fs.copyFile(path.join(root,'deploy',file),path.join(staging,'deploy',file));

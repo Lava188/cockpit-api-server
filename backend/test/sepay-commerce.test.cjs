@@ -1,0 +1,254 @@
+const assert = require('node:assert/strict');
+const { randomBytes, randomUUID } = require('node:crypto');
+const { readFile } = require('node:fs/promises');
+const { setTimeout } = require('node:timers/promises');
+const { test } = require('node:test');
+const { Pool } = require('pg');
+const { database } = require('./helpers.cjs');
+const { acceptanceCatalog, catalogFixture, publicEndpoint } = require('./fixtures/telegram-catalog.cjs');
+const { migrateThrough, assertCurrentMigrationHistory } = require('./migration-checkpoint.cjs');
+
+const reference = () => 'SE' + randomBytes(10).toString('hex').toUpperCase();
+const secretHash = () => randomBytes(32).toString('hex');
+const account = '000123456789';
+const approvedEndpoints = [publicEndpoint];
+
+test('SePay shares Commerce reservations and grants through committed transfers', { timeout: 45_000 }, async t => {
+  const db = await database({ name: 'shop_tns_telegram_test', migrateSchema: false });
+  const rolePools = [];
+  t.after(async () => {
+    await Promise.all(rolePools.map(pool => pool.end()));
+    await db.close();
+  });
+  await migrateThrough(t, db.pool, 48);
+  const migrationHistory = async () => (await db.pool.query('SELECT * FROM schema_migrations ORDER BY version')).rows;
+  const before = await migrationHistory();
+  const actorId = randomUUID();
+  await db.pool.query(`INSERT INTO admin_users(id,login,password_hash,display_name)
+    VALUES($1,'sepay-fixture@example.test','fixture','SePay test operator')`, [actorId]);
+  const historical = await acceptanceCatalog(db.pool, actorId);
+  const initialStars = (await db.pool.query(
+    "SELECT telegram_reserve(8801,78111,$1,'AAAAAAAAAAAAAAAA',$2,'test','https://customer.example.test/v1') AS result",
+    [historical.version, approvedEndpoints],
+  )).rows[0].result;
+  assert.equal(initialStars.amount, 1);
+  const starsSnapshot = async () => (await db.pool.query(`SELECT to_jsonb(o) AS commerce,to_jsonb(t) AS stars
+    FROM commerce_orders o JOIN telegram_checkouts t ON t.order_id=o.id WHERE o.id=$1`, [initialStars.id])).rows[0];
+  const historicalRows = await starsSnapshot();
+  const { migrate } = await import('../dist/database/migrate.js');
+  await migrate(db.pool);
+  await migrate(db.pool);
+  assertCurrentMigrationHistory(await migrationHistory(), before);
+  assert.deepEqual(await starsSnapshot(), historicalRows);
+
+  const fixture = await catalogFixture(db.pool, actorId);
+  const rolePool = async (role, script) => {
+    const password = randomBytes(24).toString('hex');
+    await db.pool.query(`CREATE ROLE ${role} LOGIN NOINHERIT PASSWORD '${password}'`);
+    await db.pool.query(await readFile('deploy/' + script, 'utf8'));
+    const url = new URL(db.url);
+    url.username = role;
+    url.password = password;
+    const pool = new Pool({ connectionString: url.href });
+    pool.on('error', () => {});
+    rolePools.push(pool);
+    return pool;
+  };
+  const gateway = await rolePool('gateway_runtime', 'least-privilege.sql');
+  const shop = await rolePool('source_admin', 'source-admin-privileges.sql');
+  const worker = await rolePool('procurement_worker', 'procurement-worker-privileges.sql');
+  const { validateAdminPrivileges, validateGatewayPrivileges, validateProcurementWorkerPrivileges } =
+    await import('../dist/admin/privileges.js');
+  await Promise.all([validateAdminPrivileges(shop), validateGatewayPrivileges(gateway), validateProcurementWorkerPrivileges(worker)]);
+  const call = async (action, args = {}, dbPool = shop) => (
+    await dbPool.query('SELECT sepay_checkout($1,$2::jsonb) AS result', [action, JSON.stringify(args)])
+  ).rows[0].result;
+  await assert.rejects(call('due', {}, gateway), { code: '42501' });
+  await assert.rejects(call('due', {}, worker), { code: '42501' });
+  await assert.rejects(call('review', { actorId: randomUUID() }), { code: '42501' });
+  await assert.rejects(shop.query('SELECT * FROM sepay_transfers'), { code: '42501' });
+
+  const web = { channel: 'web', owner: secretHash() };
+  const telegram = { channel: 'telegram', owner: '78112', botId: '8802', chatId: '78112' };
+  const input = (owner, overrides = {}) => ({
+    ...owner, reference: reference(), planVersionId: fixture.inherited.version, amountVnd: '129000',
+    checkoutSeconds: 120, gatewayUrl: 'https://customer.example.test/v1', approvedEndpoints,
+    account, bankCode: 'BANK', bankName: 'Fixture Bank', accountName: 'Fixture Merchant', ...overrides,
+  });
+  const record = (order, transactionId, overrides = {}) => ({
+    account, transactionId, code: order.reference, amountVnd: order.amountVnd,
+    occurredAt: order.createdAt, bankReference: 'receipt-' + transactionId, ...overrides,
+  });
+  const credentials = order => ({
+    reference: order.reference, keyId: randomUUID(), keyHash: secretHash(),
+    keyEnvelope: randomBytes(64).toString('base64url'), approvedEndpoints,
+  });
+
+  assert.deepEqual((await call('catalog', input(web))).plans.map(plan => plan.amountVnd), ['129000']);
+  assert.equal((await call('create', input(web, { checkoutSeconds: 650 }))).reason, 'NO_STOCK');
+  assert.equal((await call('create', input(telegram, { planVersionId: historical.version }))).reason, 'NO_STOCK');
+  assert.equal((await db.pool.query('SELECT count(*)::integer AS count FROM clients')).rows[0].count, 0);
+
+  const webInput = input(web);
+  const telegramInput = input(telegram);
+  const attempts = await Promise.all([call('create', webInput), call('create', telegramInput)]);
+  assert.deepEqual(attempts.map(order => order.status).sort(), ['pending', 'unavailable']);
+  const winnerIndex = attempts.findIndex(order => order.status === 'pending');
+  const owner = [web, telegram][winnerIndex];
+  const winningInput = [webInput, telegramInput][winnerIndex];
+  const opened = attempts[winnerIndex];
+  assert.equal((await call('create', winningInput)).reference, opened.reference);
+  if (owner === telegram) assert.equal((await call('create', input(telegram))).reference, opened.reference);
+  assert.equal((await call('lookup', { ...owner, reference: opened.reference, owner: owner === web ? secretHash() : '123' })).status, 'not_found');
+
+  // A wrong amount closes the checkout: no top-up, the transfer goes to refund and the hold is released.
+  assert.equal((await call('record', record(opened, '1', { amountVnd: '129001' }))).reason, 'AMOUNT_MISMATCH');
+  const closed = await call('lookup', { ...owner, reference: opened.reference });
+  assert.deepEqual([closed.status, closed.reason], ['review', 'AMOUNT_MISMATCH']);
+  assert.equal(closed.receivedVnd, '129001');
+  assert.equal((await db.pool.query('SELECT status FROM commerce_orders WHERE id=$1', [closed.orderId])).rows[0].status, 'CANCELLED');
+  assert.equal((await call('record', record(opened, '1b'))).reason, 'ADDITIONAL_PAYMENT');
+  assert.equal((await call('lookup', { ...owner, reference: opened.reference })).status, 'review');
+  assert.ok(!(await call('due')).fulfill.some(item => item.reference === opened.reference));
+  const notices = await call('notices', { botId: telegram.botId });
+  assert.deepEqual(notices.map(item => item.reference), owner === telegram ? [opened.reference] : []);
+  if (owner === telegram) {
+    assert.equal(notices[0].owner, telegram.owner);
+    assert.equal((await call('noticed', { ...telegram, owner: '123', reference: opened.reference })).status, 'not_found');
+    assert.equal((await call('noticed', { ...telegram, reference: opened.reference })).status, 'review');
+    assert.deepEqual(await call('notices', { botId: telegram.botId }), []);
+  } else {
+    assert.equal((await call('noticed', { ...telegram, reference: opened.reference })).status, 'not_found');
+  }
+  // Refunding one transfer keeps the order pending refund while another transfer still awaits a decision.
+  assert.equal((await call('refund_claim', { actorId, account, transactionId: '1b' })).claimed, true);
+  assert.equal((await call('lookup', { ...owner, reference: opened.reference })).status, 'refund_pending');
+  assert.equal((await call('refund_confirm', { actorId, account, transactionId: '1b', bankReference: 'refund-1b' })).status, 'refunded');
+  assert.equal((await call('lookup', { ...owner, reference: opened.reference })).status, 'refund_pending');
+
+  // The buyer starts a new order on the released stock and pays the exact amount.
+  const order = await call('create', { ...winningInput, reference: reference() });
+  assert.equal(order.status, 'pending');
+  assert.notEqual(order.reference, opened.reference);
+  assert.equal((await call('record', record(order, '2'))).status, 'accepted');
+  assert.equal((await call('record', record(order, '2'))).status, 'accepted');
+  assert.equal((await call('record', record(order, '3'))).reason, 'ADDITIONAL_PAYMENT');
+  assert.equal((await db.pool.query('SELECT count(*)::integer AS count FROM clients')).rows[0].count, 0);
+  assert.deepEqual((await call('due')).fulfill.map(item => item.reference), [order.reference]);
+
+  const grants = await Promise.all([call('fulfill', credentials(order)), call('fulfill', credentials(order))]);
+  assert.equal(grants[0].status, 'fulfilled');
+  assert.equal(grants[0].keyId, grants[1].keyId);
+  const issued = await call('lookup', { ...owner, reference: order.reference });
+  assert.match(issued.keyEnvelope, /^[A-Za-z0-9_-]+$/);
+  assert.equal((await call('refund_claim', { actorId, account, transactionId: '2' })).reason, 'ALREADY_FULFILLED');
+  const receipt = (await db.pool.query(`SELECT p.verification_method,e.starts_at=e.activated_at AS full_term,
+      e.expires_at-e.starts_at=interval '20 minutes' AS advertised_interval,
+      p.succeeded_at<=e.starts_at AS valid_activation,k.policy_type,k.auto_switch
+    FROM commerce_fulfillments f JOIN commerce_payment_facts p ON p.id=f.payment_id
+    JOIN entitlements e ON e.id=f.entitlement_id JOIN api_keys k ON k.id=f.initial_key_id WHERE f.order_id=$1`, [issued.orderId])).rows;
+  assert.deepEqual(receipt, [{
+    verification_method: 'SEPAY_HMAC', full_term: true, advertised_interval: true,
+    valid_activation: true, policy_type: 'RESTRICTED', auto_switch: false,
+  }]);
+  assert.equal((await gateway.query('SELECT * FROM subscription_models_operational($1,$2,$3,false)',
+    [issued.customerId, issued.keyId, approvedEndpoints])).rows.length, 1);
+  assert.equal((await db.pool.query('SELECT currency,price_amount FROM plan_versions WHERE id=$1', [fixture.inherited.version])).rows[0].currency, 'XTR');
+  assert.deepEqual(await starsSnapshot(), historicalRows);
+
+  // The extra verified transfer can be refunded without affecting the issued key.
+  const extra = { actorId, account, transactionId: '3' };
+  assert.equal((await call('refund_claim', extra)).claimed, true);
+  assert.equal((await call('refund_claim', extra)).claimed, false);
+  assert.equal((await call('refund_confirm', { ...extra, bankReference: 'refund-3' })).status, 'refunded');
+  assert.equal((await call('lookup', { ...owner, reference: order.reference })).status, 'fulfilled');
+
+  // Seed an already elapsed decision window while preserving the original bank timestamp.
+  const agedReference = reference();
+  const { rows: [aged] } = await db.pool.query(`WITH fixture AS MATERIALIZED (
+      SELECT public.sepay_reserve(v,$1,129000,
+        public.sepay_source(v.id,$2,clock_timestamp(),clock_timestamp()),
+        date_trunc('second',clock_timestamp())-interval '32 minutes',
+        date_trunc('second',clock_timestamp())-interval '31 minutes') AS shop_order,
+        p.name
+      FROM plan_versions v JOIN plans p ON p.id=v.plan_id WHERE v.id=$3
+    )
+    INSERT INTO sepay_orders(reference,order_id,channel,owner,account,gateway_url,plan_name,bank_code,bank_name,account_name,status)
+    SELECT $1,(shop_order).id,'web',$4,$5,'https://customer.example.test/v1',name,'BANK','Fixture Bank','Fixture Merchant','paid'
+    FROM fixture RETURNING reference`, [agedReference, approvedEndpoints, fixture.allocatable.version, web.owner, account]);
+  await db.pool.query(`INSERT INTO sepay_transfers(account,transaction_id,code,amount_vnd,occurred_at,received_at,digest)
+    SELECT $1,'aged',$2,129000,o.created_at,o.payment_deadline,repeat('a',64)
+    FROM sepay_orders s JOIN commerce_orders o ON o.id=s.order_id WHERE s.reference=$2
+  `, [account, aged.reference]);
+  await db.pool.query(`INSERT INTO sepay_transfer_dispositions(account,transaction_id,reference,status)
+    VALUES($1,'aged',$2,'accepted')`, [account, aged.reference]);
+  const overdue = await call('due');
+  assert.ok(!overdue.fulfill.some(item => item.reference === aged.reference));
+  assert.ok(overdue.review.some(item => item.transactionId === 'aged' && item.stage === 'refund_due'));
+  assert.equal((await call('fulfill', credentials(aged))).reason, 'REFUND_DECISION_REQUIRED');
+  assert.deepEqual(await call('alerted', { account, transactionId: 'aged', stage: 'refund_due' }), { acknowledged: true });
+  assert.ok(!(await call('due')).review.some(item => item.transactionId === 'aged' && item.stage === 'refund_due'));
+  assert.equal((await call('retry', { actorId, reference: aged.reference, sourceId: fixture.allocatableSource, approvedEndpoints })).status, 'paid');
+  assert.ok((await call('due')).fulfill.some(item => item.reference === aged.reference));
+  assert.equal((await call('refund_claim', { actorId, account, transactionId: 'aged' })).claimed, true);
+  assert.equal((await call('fulfill', credentials(aged))).status, 'refund_pending');
+  assert.equal((await call('refund_confirm', { actorId, account, transactionId: 'aged', bankReference: 'refund-aged' })).status, 'refunded');
+  assert.equal((await call('lookup', { ...web, reference: aged.reference })).status, 'refunded');
+
+  // A timely bank timestamp can settle after expiry if a new hold is possible.
+  const shortInput = input(telegram, { planVersionId: fixture.allocatable.version, checkoutSeconds: 2 });
+  const short = await call('create', shortInput);
+  assert.equal(short.status, 'pending');
+  assert.equal((await call('create', { ...shortInput, reference: reference() })).reference, short.reference);
+  await setTimeout(2100);
+  assert.equal((await call('lookup', { ...telegram, reference: short.reference })).status, 'expired');
+  assert.equal((await call('record', record(short, '4', { occurredAt: short.expiresAt }))).reason, 'LATE_PAYMENT');
+  assert.equal((await call('record', record(short, '5', { code: null }))).reason, 'UNMATCHED_REFERENCE');
+  assert.equal((await call('assign', { actorId, account, transactionId: '5', reference: short.reference })).status, 'accepted');
+  const renewed = await call('fulfill', credentials(short));
+  assert.equal(renewed.status, 'fulfilled');
+  assert.notEqual(renewed.orderId, short.orderId);
+  assert.equal((await call('due', { botId: telegram.botId })).delivery.some(item => item.reference === short.reference), true);
+  assert.equal((await call('delivered', { ...telegram, owner: '123', reference: short.reference })).status, 'not_found');
+  assert.equal((await call('delivered', { ...telegram, reference: short.reference })).status, 'fulfilled');
+  assert.equal((await call('due', { botId: telegram.botId })).delivery.some(item => item.reference === short.reference), false);
+  const history = await call('history', telegram);
+  assert.equal(history[0].reference, short.reference);
+  assert.equal(history[0].keyEnvelope, undefined);
+
+  const review = await call('review', { actorId });
+  assert.ok(review.transfers.some(transfer => transfer.reason === 'AMOUNT_MISMATCH'));
+  assert.ok(review.transfers.some(transfer => transfer.reason === 'LATE_PAYMENT'));
+  const alerts = await call('due');
+  assert.ok(alerts.review.some(transfer => transfer.transactionId === '1' && transfer.stage === 'review'));
+  assert.deepEqual(await call('alerted', { account, transactionId: '1', stage: 'review' }), { acknowledged: true });
+  assert.ok(!(await call('due')).review.some(transfer => transfer.transactionId === '1'));
+
+  // Refunding the last transfer of a wrong-amount order completes the buyer-visible refund.
+  assert.equal((await call('refund_claim', { actorId, account, transactionId: '1' })).claimed, true);
+  assert.equal((await call('refund_confirm', { actorId, account, transactionId: '1', bankReference: 'refund-1' })).status, 'refunded');
+  const refunded = await call('lookup', { ...owner, reference: opened.reference });
+  assert.deepEqual([refunded.status, refunded.reason], ['refunded', 'AMOUNT_MISMATCH']);
+  assert.equal(refunded.refundedVnd, '258001');
+  assert.equal(refunded.receivedVnd, '258001');
+  assert.deepEqual(refunded.refundReferences, ['refund-1b', 'refund-1']);
+
+  // Telegram buyers get one refund notice; web buyers see the refund on the order page.
+  const refundNotices = await call('notices', { botId: telegram.botId });
+  if (owner === telegram) {
+    assert.deepEqual(refundNotices.map(item => [item.reference, item.notice]), [[opened.reference, 'refunded']]);
+    assert.equal((await call('noticed', { ...telegram, reference: opened.reference, notice: 'refunded' })).status, 'refunded');
+    assert.deepEqual(await call('notices', { botId: telegram.botId }), []);
+  } else {
+    assert.deepEqual(refundNotices, []);
+  }
+
+  // Admin keeps a searchable refund history with who started and confirmed each refund.
+  const audit = await call('review', { actorId });
+  const last = audit.refunds.find(item => item.transactionId === '1');
+  assert.deepEqual([last.refundBankReference, last.refundClaimedBy, last.refundConfirmedBy, last.orderAmountVnd, last.channel],
+    ['refund-1', 'SePay test operator', 'SePay test operator', '129000', owner.channel]);
+  assert.equal(audit.refunds[0].transactionId, '1');
+  assert.deepEqual(audit.summary, { refundPending: 0, refundPendingVnd: '0', refunded: 4, refundedVnd: '516001' });
+  assert.ok(!audit.transfers.some(item => item.status === 'refunded'));
+});

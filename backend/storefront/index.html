@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Cửa hàng · Shop TNS</title>
+  <link rel="stylesheet" href="/shop/storefront.css">
+  <script src="/shop/storefront.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap"><span class="brand">Shop TNS</span></div>
+  </header>
+
+  <main class="wrap">
+    <section id="catalog" aria-labelledby="catalog-title">
+      <h1 id="catalog-title" tabindex="-1">Chọn gói dịch vụ</h1>
+      <p id="catalog-status" role="status">Đang tải danh sách gói…</p>
+      <button id="retry-catalog" class="secondary" type="button" hidden>Tải lại danh sách</button>
+      <div id="plans" class="plans"></div>
+      <details class="panel recovery">
+        <summary>Tra cứu đơn bằng mã khôi phục</summary>
+        <form id="recover-order" method="post">
+          <label for="recovery-input">Mã khôi phục riêng tư</label>
+          <input id="recovery-input" class="identifier" type="password" maxlength="128"
+            required autocomplete="off" autocapitalize="off" spellcheck="false">
+          <button id="recover-submit" type="submit">Mở đơn hàng</button>
+          <p id="recovery-status" role="status"></p>
+        </form>
+      </details>
+    </section>
+
+    <section id="placement" class="panel" aria-labelledby="placement-title" hidden>
+      <h1 id="placement-title" tabindex="-1">Tạo đơn hàng</h1>
+      <p id="placement-status" role="status"></p>
+      <div class="actions">
+        <button id="retry-placement" type="button" hidden>Thử lại đơn này</button>
+        <button id="return-catalog" class="secondary" type="button" hidden>Quay lại danh sách gói</button>
+      </div>
+    </section>
+
+    <section id="checkout" aria-labelledby="checkout-title" hidden>
+      <div class="order-header">
+        <div>
+          <h1 id="checkout-title" tabindex="-1">Đơn hàng của bạn</h1>
+          <p id="plan-name" hidden></p>
+        </div>
+        <p id="order-state" class="status-badge" role="status"></p>
+      </div>
+
+      <div class="panel order-summary">
+        <dl>
+          <div>
+            <dt>Mã đơn hàng</dt>
+            <dd><span id="reference" class="identifier"></span></dd>
+          </div>
+          <div id="order-amount-row" hidden>
+            <dt>Số tiền</dt>
+            <dd id="order-amount"></dd>
+          </div>
+        </dl>
+        <p id="order-message"></p>
+        <section id="order-notice" class="notice" aria-labelledby="notice-title" hidden>
+          <div class="notice-head">
+            <span id="notice-icon" class="notice-icon" aria-hidden="true"></span>
+            <div>
+              <h2 id="notice-title"></h2>
+              <p id="notice-lead"></p>
+            </div>
+          </div>
+          <ol id="notice-progress" class="notice-progress" aria-label="Tiến trình hoàn tiền"></ol>
+          <dl id="notice-facts" class="notice-facts"></dl>
+          <div class="notice-next">
+            <h3>Bước tiếp theo</h3>
+            <ul id="notice-steps"></ul>
+          </div>
+        </section>
+        <p id="connection-status" role="status" hidden></p>
+        <div class="actions">
+          <button id="refresh-order" class="secondary" type="button">Kiểm tra trạng thái</button>
+          <button id="new-order" class="secondary" type="button" hidden>Chọn gói mới</button>
+        </div>
+      </div>
+
+      <section id="payment" class="panel" aria-labelledby="payment-title" hidden>
+        <h2 id="payment-title">Chuyển khoản qua SePay</h2>
+        <p>Quét mã bằng ứng dụng ngân hàng hoặc nhập đúng số tiền và nội dung chuyển khoản bên dưới.</p>
+        <p id="payment-deadline"></p>
+        <div class="payment-grid">
+          <div id="qr-panel" hidden>
+            <img id="qr" width="240" height="240" alt="Mã QR chuyển khoản cho đơn hàng này" referrerpolicy="no-referrer">
+          </div>
+          <dl class="transfer-details">
+            <div><dt>Ngân hàng</dt><dd id="bank-name"></dd></div>
+            <div><dt>Tên chủ tài khoản</dt><dd id="account-name"></dd></div>
+            <div><dt>Số tài khoản</dt><dd id="account-number" class="identifier"></dd></div>
+            <div>
+              <dt>Số tiền</dt>
+              <dd class="copy-row">
+                <span><span id="transfer-amount"></span> ₫</span>
+                <button id="copy-amount" class="secondary copy" type="button" aria-label="Sao chép số tiền">Sao chép</button>
+              </dd>
+            </div>
+            <div>
+              <dt>Nội dung chuyển khoản</dt>
+              <dd class="copy-row">
+                <span id="transfer-reference" class="identifier"></span>
+                <button id="copy-reference" class="secondary copy" type="button" aria-label="Sao chép nội dung chuyển khoản">Sao chép</button>
+              </dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
+      <section id="delivery" class="panel" aria-labelledby="delivery-title" hidden>
+        <h2 id="delivery-title">Thông tin truy cập</h2>
+        <p>Giữ bí mật khóa API và lưu lại trước khi chọn gói mới.</p>
+        <div class="actions">
+          <button id="toggle-key" class="secondary" type="button" aria-controls="order-key" aria-expanded="false">Hiện khóa API</button>
+          <button id="copy-key" type="button">Sao chép khóa API</button>
+        </div>
+        <label class="key-label" for="order-key" hidden>Khóa API</label>
+        <input id="order-key" class="identifier" type="text" readonly autocomplete="off" spellcheck="false" hidden>
+        <div id="gateway-row" hidden>
+          <h3>Địa chỉ Gateway</h3>
+          <p id="gateway-url" class="identifier"></p>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="receipt-title">
+        <h2 id="receipt-title">Lưu mã khôi phục</h2>
+        <p>Dùng mã này để mở lại đơn trên thiết bị khác hoặc sau khi đóng tab.
+          Hãy giữ mã ở nơi riêng tư. Ai có mã này đều có thể xem đơn và khóa API.</p>
+        <div class="actions">
+          <button id="copy-recovery" class="secondary" type="button">Sao chép mã khôi phục</button>
+        </div>
+        <label id="receipt-label" for="receipt-code" hidden>Mã khôi phục riêng tư</label>
+        <input id="receipt-code" class="identifier" type="text" readonly autocomplete="off" spellcheck="false" hidden>
+      </section>
+
+      <aside id="support" class="panel" aria-labelledby="support-title" hidden>
+        <h2 id="support-title">Hỗ trợ</h2>
+        <p id="support-detail"></p>
+        <a id="support-link" rel="noreferrer" hidden>Liên hệ hỗ trợ</a>
+      </aside>
+
+      <p id="storage-status" role="status" hidden>Phiên này không lưu được đơn hàng. Hãy giữ tab mở để tiếp tục theo dõi.</p>
+      <p id="copy-status" class="copy-status" role="status" aria-atomic="true"></p>
+    </section>
+  </main>
+</body>
+</html>

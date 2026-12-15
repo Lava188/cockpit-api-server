@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { ConfigService } from '@nestjs/config';
 import { databaseOptions } from './database/connection.js';
+import { validateSePay } from './sepay/config.js';
 
 export function validateConfig(env: Record<string, unknown>) {
   const value = { ...env };
@@ -38,11 +39,15 @@ export function validateConfig(env: Record<string, unknown>) {
   value.TELEGRAM_TEST_PAYMENTS_ENABLED = testPayments === 'true';
   if (livePayments !== 'true' && livePayments !== 'false') throw new Error('Invalid TELEGRAM_CONTROLLED_LIVE_ENABLED');
   value.TELEGRAM_CONTROLLED_LIVE_ENABLED = livePayments === 'true';
-  // Task 3.7 controlled multi-Buyer rollout. Default off; requires the controlled live path.
+  // Legacy Stars rollout stays available for the isolated pilot only.
+  // A bot using SePay must not open new Stars invoices for the same catalog.
   const rollout = env.TELEGRAM_ROLLOUT_ENABLED ?? 'false';
   if (rollout !== 'true' && rollout !== 'false') throw new Error('Invalid TELEGRAM_ROLLOUT_ENABLED');
   if (rollout === 'true' && livePayments !== 'true') throw new Error('TELEGRAM_ROLLOUT_ENABLED requires TELEGRAM_CONTROLLED_LIVE_ENABLED');
   value.TELEGRAM_ROLLOUT_ENABLED = rollout === 'true';
+  if (env.SEPAY_TELEGRAM_CHECKOUT_ENABLED === 'true' && (rollout === 'true' || livePayments === 'true' || testPayments === 'true')) {
+    throw new Error('SePay Telegram checkout cannot open alongside Stars checkout');
+  }
   if (value.TELEGRAM_BOT_ENABLED) {
     const token = env.TELEGRAM_BOT_TOKEN;
     if (typeof token !== 'string' || !/^\d+:[A-Za-z0-9_-]{30,}$/.test(token)) {
@@ -113,6 +118,7 @@ export function validateConfig(env: Record<string, unknown>) {
     throw new Error('Operational concurrent response byte budget exceeds 256 MiB');
   }
   value.HOST = env.HOST ?? '127.0.0.1';
+  validateSePay(env, value);
   return value;
 }
 

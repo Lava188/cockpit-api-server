@@ -8,6 +8,7 @@ import { CatalogTable, QueryContent } from "../catalog/shared";
 import { durationLabel } from "../catalog/terms";
 import { label } from "../sources/data";
 import { keyLink, subscriptionLink, useCommercePage, useCommerceRead, useCommerceRefresh, type Allocation, type Fulfillment, type Order, type Payment } from "./data";
+import { SePayReview } from "./SePayReview";
 import { CustomerLink, CustomerPicker, EffectiveAccess, lifecycleLabel, RecordDetails, RecordScope, State, when } from "./shared";
 
 function orderPayment(order: Order) {
@@ -59,7 +60,7 @@ export function CommerceTabs({ customerId, tab, view, changeTab }: {
 }) {
   const [localTab, setLocalTab] = useState("orders");
   const requested = tab ?? localTab;
-  const tabs = ["payments", "fulfillment", "reservations", ...(!customerId ? ["telegram"] : [])];
+  const tabs = ["payments", "fulfillment", "reservations", ...(!customerId ? ["telegram", "sepay"] : [])];
   return <Tabs destroyOnHidden className="commerce-tabs"
     activeKey={tabs.includes(requested) ? requested : "orders"}
     onChange={changeTab ?? setLocalTab} items={[
@@ -67,7 +68,10 @@ export function CommerceTabs({ customerId, tab, view, changeTab }: {
       { key: "payments", label: "Thanh toán", children: <PaymentsTable customerId={customerId} /> },
       { key: "fulfillment", label: "Giao gói", children: <FulfillmentTables customerId={customerId} outstanding={view === "outstanding"} /> },
       { key: "reservations", label: "Giữ chỗ", children: <OrdersTable key="reservations" customerId={customerId} reservations /> },
-      ...(!customerId ? [{ key: "telegram", label: "Telegram", children: <TelegramCommerce /> }] : []),
+      ...(!customerId ? [
+        { key: "telegram", label: "Telegram", children: <TelegramCommerce /> },
+        { key: "sepay", label: "SePay", children: <SePayReview /> },
+      ] : []),
     ]} />;
 }
 

@@ -700,4 +700,20 @@ DO $$ BEGIN
   END IF;
 END $$;
 
+DO $$ BEGIN
+  IF to_regclass('public.sepay_orders') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.sepay_orders, public.sepay_transfers, public.sepay_transfer_dispositions, public.sepay_operator_events FROM PUBLIC, gateway_runtime;
+    REVOKE ALL ON SEQUENCE public.sepay_operator_events_id_seq FROM PUBLIC, gateway_runtime;
+    REVOKE ALL ON FUNCTION public.sepay_order_result(public.sepay_orders,boolean),
+      public.sepay_transfer_result(public.sepay_transfers,public.sepay_transfer_dispositions),
+      public.sepay_release(uuid,timestamptz,boolean),
+      public.sepay_expire(timestamptz),
+      public.sepay_source(uuid,text[],timestamptz,timestamptz,public.commerce_orders,uuid),
+      public.sepay_reserve(public.plan_versions,text,bigint,jsonb,timestamptz,timestamptz),
+      public.sepay_match_reason(public.sepay_orders,public.sepay_transfers),
+      public.sepay_grant(public.sepay_orders,uuid,text,text,text[]),
+      public.sepay_checkout(text,jsonb) FROM PUBLIC, gateway_runtime;
+  END IF;
+END $$;
+
 COMMIT;

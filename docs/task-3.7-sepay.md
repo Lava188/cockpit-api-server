@@ -1,0 +1,32 @@
+# Shop TNS · QR SePay cho web và Telegram
+
+Shop TNS mở đơn bằng VND trên web hoặc trong chat riêng. Backend giữ nguồn trước khi hiện QR, xác minh tiền SePay, cấp đúng một lần rồi giao TNS Key và Gateway URL tại kênh mua. Hai kênh dùng chung kho. Luồng Stars của pilot cũ vẫn có hồ sơ riêng.
+
+## Cấu hình
+
+| Biến | Giá trị |
+| --- | --- |
+| `SEPAY_ENABLED` | Bật xử lý webhook, đối soát và giao đơn đã tồn tại. Mặc định tắt. |
+| `SEPAY_WEB_CHECKOUT_ENABLED`, `SEPAY_TELEGRAM_CHECKOUT_ENABLED` | Bật tạo đơn mới theo từng kênh. Mặc định tắt. Yêu cầu Gateway thương mại. Bot SePay không mở cùng cấu hình Stars. |
+| `SEPAY_PLAN_VERSION_ID`, `SEPAY_PRICE_VND` | Phiên bản gói subscription đã xuất bản và giá nguyên VND. Đơn giữ giá đã xác nhận. |
+| `SEPAY_BANK_CODE`, `SEPAY_BANK_NAME` | Mã ngân hàng dùng để sinh VietQR và tên hiển thị. |
+| `SEPAY_WEBHOOK_GATEWAY` | Tên trường `gateway` của tiền vào do SePay cung cấp, thí dụ `Vietcombank`. |
+| `SEPAY_BANK_ACCOUNT`, `SEPAY_ACCOUNT_NAME` | Số tài khoản tiền vào được webhook báo và tên chủ tài khoản hiển thị. Đối chiếu thông tin nhận tiền trong mã QR với chính kết nối đã chọn. |
+| `SEPAY_SUB_ACCOUNT` | Giá trị `subAccount` nếu giới hạn nhận theo VA đã được kiểm tra. |
+| `SEPAY_WEBHOOK_SECRET` | Khóa HMAC-SHA256 trong SePay, chỉ lưu phía máy chủ. |
+| `SEPAY_CHECKOUT_SECRET` | Khóa độc lập 32 byte mã hóa hex. Sao lưu riêng cùng bí mật vận hành để khôi phục quyền xem đơn và giao key sau khi restart. |
+| `ADMIN_DATABASE_URL`, `CUSTOMER_GATEWAY_BASE_URL` | Pool quản trị hạn chế và Gateway của khách. |
+| `SEPAY_ALERT_CHAT_ID` | Chat riêng hoặc nhóm vận hành để nhận cảnh báo qua bot đã cấu hình. Khi bỏ trống, theo dõi ngoại lệ ở thẻ SePay trong trang Đơn hàng & thanh toán. |
+| `SEPAY_WEB_SUPPORT_CONTACT` | Thông tin hỗ trợ hiện trên đơn web, ví dụ địa chỉ email của cửa hàng. |
+
+SePay gửi JSON qua HTTPS tới `POST /payments/sepay/webhook`. Cấu hình HMAC-SHA256, bật gửi lại khi lỗi, cấu hình nhận diện tiền tố `SE` theo sau bởi 20 ký tự của nội dung thanh toán. Với ngân hàng đã chọn, xác minh webhook thực sự trả `accountNumber`, `gateway` và nếu có `subAccount` tương ứng với tiền vào. Mở `/shop` trên hostname cửa hàng. Ở tầng proxy công khai chỉ định tuyến tài nguyên `/shop`, API cửa hàng và đường webhook cụ thể. Admin tiếp tục dùng ingress đã cấu hình. Cùng một bot cấu hình `TELEGRAM_BOT_ENABLED` nhận lệnh và giao gói qua polling. [Webhook SePay](https://developer.sepay.vn/vi/sepay-webhooks/tich-hop-webhook) · [Xác thực webhook](https://developer.sepay.vn/vi/sepay-webhooks/xac-thuc) · [Cấu hình mã thanh toán](https://developer.sepay.vn/vi/sepay-webhooks/cau-hinh-ma-thanh-toan)
+
+## Vận hành
+
+- Bộ kiểm thử cách ly chạy từ `backend/` bằng `npm run test:sepay`. Trước khi cấu hình môi trường, áp migration `049_sepay_checkout.sql` và chạy bộ cấp quyền runtime hiện có theo quy trình của dự án.
+- Kiểm tra một đơn web và một đơn Telegram với SePay Test Mode, database cách ly, thông tin nhận tiền test và bot Telegram riêng để thử nghiệm. Bot này kết nối Telegram Bot API ở môi trường thông thường. Realm Telegram `test` của pilot Stars yêu cầu Gateway Off và dành cho luồng cũ. Mua lô từ nhà cung cấp, nạp ví admin và tự mua nguồn cho đơn web hoặc Telegram bằng connector thật là các đợt tiếp theo.
+- Khách web nhận gói trên trang đơn và có thể lưu mã khôi phục riêng để tra cứu sau khi đóng tab. Khách Telegram tra cứu trong chat riêng qua nút kiểm tra hoặc `/order MÃ_ĐƠN`.
+- QR có hạn 15 phút. Kiểm tra đúng tổng, mã đơn và thời gian giao dịch. Khi thông báo đến chậm hoặc giao dịch không khớp, tra cứu giao dịch trên SePay và phát lại webhook nếu phù hợp. Đơn khách chưa trả tiền không có quyền truy cập Gateway. [Đối soát SePay](https://developer.sepay.vn/vi/sepay-webhooks/doi-soat-giao-dich)
+- Chuyển thiếu hoặc thừa tiền thì đơn bị hủy và trả nguồn về kho. Không nhận chuyển bù cho cùng đơn. Web và bot báo khách rằng khoản tiền sẽ được hoàn, ẩn QR và đề nghị tạo đơn mới. Bot nhắn chủ động một lần. Khoản chuyển thêm vào đơn đã hủy cũng vào diện hoàn. Đơn chuyển sang chờ hoàn khi admin khóa luồng hoàn, và sang đã hoàn khi mọi khoản của đơn đã được xác nhận hoàn.
+- Admin xem đơn và giao dịch tại **Đơn hàng & thanh toán → SePay**. Rà soát ngay khi biết lỗi, hoặc sau 10 phút nếu đã thu tiền mà chưa cấp. Sau 30 phút, đơn đã thu tiền nhưng vẫn chưa cấp vào diện xử lý hoàn. Admin có thể xử lý nguồn hợp lệ hoặc khóa luồng hoàn trước khi chuyển tiền. Ghi mã đối soát khi ngân hàng xác nhận đã chuyển.
+- Nếu cần tạm dừng, tắt hai cờ checkout và giữ `SEPAY_ENABLED` để tiếp tục ghi nhận, giao đơn cũ và đối soát. Thao tác trên tài khoản ngân hàng thật, cập nhật production và mở bán mỗi kênh cần bằng chứng kiểm thử và xác nhận của Owner.

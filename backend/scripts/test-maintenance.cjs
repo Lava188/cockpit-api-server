@@ -16,7 +16,9 @@ const priorMaintenance=['billing-migration'];
 const remote=['upstream-harness','upstream-direct','upstream-execution','upstream-gateway','upstream-cockpit','upstream-black-box'];
 const transition=['legacy-fulfillment-deactivation','legacy-fulfillment-upgrade','maintenance','subscription-catalog','subscription-migration','subscription-authorization','gateway-transport','protocol-usage','transport-security','source-identity','source-identity-review-safety','commerce','shop-tns-e2e','agent-contract',...remote,'source-operations','upstream-local-real','native-agent-session','operational-gateway','source-allocation-read','operations-monitoring','telegram',
   // Task 3.6/3.7 (B07): every Telegram and procurement file is classified so the classifier cannot stop npm test early.
-  'telegram-stars','telegram-fulfillment','telegram-commercial','procurement','procurement-process','procurement-rollout','procurement-r2','procurement-r3'];
+  'telegram-stars','telegram-fulfillment','telegram-commercial','procurement','procurement-process','procurement-rollout','procurement-r2','procurement-r3',
+  'procurement-r4','procurement-r5','procurement-r5-execution','procurement-r6','procurement-r6-execution','procurement-r7',
+  'sepay-webhook','sepay-telegram','sepay-commerce','sepay-http'];
 const paths=names=>names.map(name=>'test/'+name+'.test.cjs');
 const known=paths([...keep,...legacy,...priorMaintenance,...transition]).sort();
 const files=readdirSync('test').filter(name=>name.endsWith('.test.cjs')).map(name=>'test/'+name).sort();

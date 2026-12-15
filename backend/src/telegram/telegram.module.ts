@@ -9,7 +9,10 @@ import { ShopCatalog } from '../catalog/shop-catalog.js';
 import { telegramPilotDatabase } from '../config.js';
 import { ClientsModule } from '../clients/clients.module.js';
 import { databaseOptions } from '../database/connection.js';
+import { SePayModule } from '../sepay/sepay.module.js';
+import { SePayCheckoutService } from '../sepay/service.js';
 import { SourceConnectionModule } from '../sources/source-connection.module.js';
+import { registerSePayMenu } from './sepay-menu.js';
 import { TelegramCustomers } from './telegram-customers.js';
 import { registerTelegramMenu } from './telegram-menu.js';
 import { TelegramPayments } from './telegram-payments.js';
@@ -31,7 +34,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
   constructor(private readonly config: ConfigService, private readonly customers: TelegramCustomers,
     private readonly catalog: ShopCatalog, private readonly payments: TelegramPayments,
     private readonly fulfillment: TelegramFulfillment, private readonly selfService: TelegramSelfService,
-    private readonly notifications: TelegramNotifications) {}
+    private readonly notifications: TelegramNotifications, private readonly sepay: SePayCheckoutService) {}
 
   onApplicationBootstrap() {
     if (!this.config.get<boolean>('TELEGRAM_BOT_ENABLED') || this.worker) return;
@@ -116,18 +119,22 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
       }
       const scope = environment === 'prod' && telegramPilotDatabase(this.config.get('ADMIN_DATABASE_URL'))
         ? await this.payments.liveScope(String(bot.botInfo.id)) : null;
+      const sepayCheckout = this.config.get<boolean>('SEPAY_TELEGRAM_CHECKOUT_ENABLED') === true;
       const fulfillment = this.fulfillment.bind(bot, signal,scope?.gateway);
-      const live = this.config.get<boolean>('TELEGRAM_CONTROLLED_LIVE_ENABLED') && scope
+      const live = !sepayCheckout && this.config.get<boolean>('TELEGRAM_CONTROLLED_LIVE_ENABLED') && scope
         && fulfillment.gatewayUrl === scope.gateway ? scope : undefined;
       const payments = this.payments.bind(bot, environment, {
-        test: this.config.get<boolean>('TELEGRAM_TEST_PAYMENTS_ENABLED') === true,
+        test: !sepayCheckout && this.config.get<boolean>('TELEGRAM_TEST_PAYMENTS_ENABLED') === true,
         live, settle: !!scope, healthy: () => health.state === 'HEALTHY',
         rollout: this.config.get<boolean>('TELEGRAM_ROLLOUT_ENABLED') === true,
       }, token, signal);
       health.controlledLive = !!live;
       const settle = environment === 'test' || !!scope;
-      registerTelegramMenu(bot, userId => this.customers.lookup(userId), this.catalog,
-        this.config.get<string>('TELEGRAM_BOT_SUPPORT_CONTACT') ?? '', apiSignal, payments,
+      const support = this.config.get<string>('TELEGRAM_BOT_SUPPORT_CONTACT') ?? '';
+      const lookupCustomer = (userId: string) => this.customers.lookup(userId);
+      const deliverSePay = this.config.get<boolean>('SEPAY_ENABLED') === true
+        ? registerSePayMenu(bot, this.sepay, lookupCustomer, support, sepayCheckout, signal, sepayCheckout || !settle) : undefined;
+      registerTelegramMenu(bot, lookupCustomer, this.catalog, support, apiSignal, sepayCheckout ? undefined : payments,
         this.selfService.bind(String(bot.botInfo.id), environment, token, fulfillment,scope?.terms));
       console.info('Telegram long polling started.');
       let navigation = Promise.resolve();
@@ -136,6 +143,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
       let fulfillmentWork: Promise<void> | undefined;
       let notificationWork: Promise<void> | undefined;
       let preparedWork: Promise<void> | undefined;
+      let sepayWork: Promise<void> | undefined;
       let scanAfter = 0;
       const maintain = () => {
         if (maintenance || !settle) return;
@@ -159,12 +167,18 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
       };
       // Checkouts prepared by the separate procurement worker; the Bot only sends their invoices.
       const prepared = () => {
-        if (preparedWork || !payments.enabled) return;
+        if (preparedWork || sepayCheckout || !payments.enabled) return;
         preparedWork = payments.prepared()
           .catch(() => this.logger.warn('Telegram prepared checkout delivery will retry.'))
           .finally(() => { preparedWork = undefined; });
       };
-      const tick = () => { maintain(); fulfill(); notify(); prepared(); };
+      const deliver = () => {
+        if (sepayWork || !deliverSePay) return;
+        sepayWork = deliverSePay()
+          .catch(() => this.logger.warn('SePay Telegram delivery maintenance will retry.'))
+          .finally(() => { sepayWork = undefined; });
+      };
+      const tick = () => { maintain(); fulfill(); notify(); prepared(); deliver(); };
       tick();
       const timer = setInterval(tick,5000);
       let offset: number | undefined;
@@ -238,7 +252,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
         }
       } finally {
         clearInterval(timer);
-        await Promise.all([navigation, maintenance, fulfillmentWork, notificationWork, preparedWork]);
+        await Promise.all([navigation, maintenance, fulfillmentWork, notificationWork, preparedWork, sepayWork]);
       }
     } finally {
       await lock.end();
@@ -247,7 +261,7 @@ export class TelegramPolling implements OnApplicationBootstrap, OnModuleDestroy 
 }
 
 @Module({
-  imports: [AdminModule, ApiKeysModule, ClientsModule, SourceConnectionModule],
+  imports: [AdminModule, ApiKeysModule, ClientsModule, SourceConnectionModule, SePayModule],
   providers: [TelegramCustomers, ShopCatalog, TelegramPayments, TelegramFulfillment, TelegramSelfService, TelegramNotifications, TelegramPolling],
 })
 export class TelegramModule {}

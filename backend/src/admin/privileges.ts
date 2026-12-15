@@ -413,6 +413,19 @@ const procurementFunctions = [
 ] as const;
 const procurementTables = ['procurement_suppliers','procurement_wallets','procurement_accounts','procurement_offers','procurement_policies','procurement_controls','procurement_control_events','procurement_quotes','procurement_intents','procurement_jobs','procurement_job_items','procurement_deliveries','procurement_attempts','procurement_delivery_conflicts','procurement_observations','procurement_holds','procurement_balances','procurement_worker_heartbeats','procurement_outbox','telegram_live_rollouts','source_recheck_settings','source_recheck_targets','source_recheck_attempts','source_recheck_results','source_evidence_renewals'];
 
+const sepayFunctions = [
+  ['public.sepay_order_result(public.sepay_orders,boolean)',null,false],
+  ['public.sepay_transfer_result(public.sepay_transfers,public.sepay_transfer_dispositions)',null,false],
+  ['public.sepay_release(uuid,timestamptz,boolean)',null,false],
+  ['public.sepay_expire(timestamptz)',null,false],
+  ['public.sepay_source(uuid,text[],timestamptz,timestamptz,public.commerce_orders,uuid)',null,false],
+  ['public.sepay_reserve(public.plan_versions,text,bigint,jsonb,timestamptz,timestamptz)',null,false],
+  ['public.sepay_match_reason(public.sepay_orders,public.sepay_transfers)',null,false],
+  ['public.sepay_grant(public.sepay_orders,uuid,text,text,text[])',null,false],
+  ['public.sepay_checkout(text,jsonb)','admin',true],
+] as const;
+const sepayTables = ['sepay_orders', 'sepay_transfers', 'sepay_transfer_dispositions', 'sepay_operator_events'];
+
 export function validateAdminPrivileges(pool: Queryable, requireTelegram = false, requirePayments = false, requireSelfService = false) {
   return validatePrivileges(pool,'admin',adminPolicy,requireTelegram,requirePayments,requireSelfService);
 }
@@ -436,7 +449,9 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
   const pilotMigration='046_telegram_commercial_pilot.sql';
   const settlementMigration='047_telegram_settlement_safety.sql';
   const procurementMigration='048_procurement_core.sql';
-  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9) THEN checksum END AS checksum,
+  const sepayMigration='049_sepay_checkout.sql';
+  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10) THEN checksum END AS checksum,
+    to_regclass('public.sepay_orders') IS NOT NULL OR to_regprocedure('public.sepay_checkout(text,jsonb)') IS NOT NULL AS sepay_schema,
     to_regclass('public.procurement_jobs') IS NOT NULL OR to_regclass('public.telegram_live_rollouts') IS NOT NULL AS procurement_schema,
     current_database()='shop_tns_telegram_pilot' AS pilot_database,
     to_regclass('public.telegram_live_pilot') IS NOT NULL OR to_regclass('public.telegram_refunds') IS NOT NULL AS pilot_schema,
@@ -451,8 +466,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
       OR to_regprocedure('public.telegram_customer_orders(bigint,bigint,text,text,integer)') IS NOT NULL AS self_service_schema
     FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
-      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9)`,
-    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration,pilotMigration,settlementMigration,procurementMigration]);
+      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration,pilotMigration,settlementMigration,procurementMigration,sepayMigration]);
   const identityApplied=migrations.rows.some(row=>row.version===identityMigration);
   if (requireTelegram || identityApplied || migrations.rows.some(row=>row.identity_table)) {
     if (!identityApplied || !migrations.rows[0].identity_table) {
@@ -495,6 +510,11 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
     if (!procurementApplied || !settlementApplied) throw new Error('Procurement requires migration 048');
     sourceMigrations.push(procurementMigration);
   }
+  const sepayApplied=migrations.rows.some(row=>row.version===sepayMigration);
+  if (sepayApplied || migrations.rows.some(row=>row.sepay_schema)) {
+    if (!sepayApplied || !procurementApplied) throw new Error('SePay checkout requires migration 049');
+    sourceMigrations.push(sepayMigration);
+  }
   if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 040');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
@@ -509,6 +529,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
     ...(pilotApplied ? ['telegram_live_pilot','telegram_refunds'] : []),
     ...(settlementApplied ? ['telegram_history_progress','telegram_refund_observations'] : []),
     ...(procurementApplied ? procurementTables : []),
+    ...(sepayApplied ? sepayTables : []),
   ];
   tables.push(...telegramProtectedTables);
   if (identityApplied) {
@@ -571,7 +592,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
     ...(settlementApplied ? telegramSettlementFunctions : []),
   ];
   const ownFunctions: ReadonlyArray<readonly [string, string|null, boolean]> = [
-    ...functions, ...(procurementApplied ? procurementFunctions : [])];
+    ...functions, ...(procurementApplied ? procurementFunctions : []), ...(sepayApplied ? sepayFunctions : [])];
   const result=await pool.query(`
     WITH expected AS (SELECT * FROM unnest($1::text[],$2::boolean[],$3::boolean[]) AS f(signature,allowed,definer))
     SELECT 1 FROM expected e LEFT JOIN pg_proc p ON p.oid=to_regprocedure(e.signature)
@@ -647,6 +668,16 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
         AND t.tgfoid='public.catalog_forbid_history_change()'::regprocedure
     `);
     if (immutable.rowCount!==2) throw new Error('Telegram pilot scope and refund evidence must be immutable');
+  }
+  if (sepayApplied) {
+    const immutable = await pool.query(`SELECT count(*)::integer AS count FROM (VALUES
+      ('public.sepay_transfers','sepay_transfer_immutable'),
+      ('public.sepay_operator_events','sepay_operator_event_immutable')
+    ) expected(relation,name)
+    JOIN pg_trigger t ON t.tgrelid=to_regclass(expected.relation) AND t.tgname=expected.name
+    WHERE t.tgenabled IN ('O','A') AND t.tgtype=27
+      AND t.tgfoid='public.catalog_forbid_history_change()'::regprocedure`);
+    if (immutable.rows[0].count!==2) throw new Error('SePay transfer evidence and operator history must be immutable');
   }
   if (procurementApplied) {
     const immutable = await pool.query(`

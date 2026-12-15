@@ -1,0 +1,362 @@
+import {
+  BadRequestException, ConflictException, Injectable, Logger, NotFoundException, OnApplicationBootstrap,
+  OnModuleDestroy, OnModuleInit, ServiceUnavailableException, UnauthorizedException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
+import { Api } from 'grammy';
+import { AdminDatabase } from '../admin/database.js';
+import { ApiKeysRepository } from '../api-keys/api-keys.module.js';
+import { UpstreamPolicy } from '../sources/upstream-policy.js';
+import { sepayUuid } from './config.js';
+import { normalizeSePayPayment, sepayReference, verifySePayWebhook } from './webhook.js';
+
+type Channel = 'web' | 'telegram';
+export type TelegramBuyer = { botId: string; userId: string; chatId: string };
+type Order = {
+  reference: string; channel: Channel; status: string; planName: string; amountVnd: string | number; expiresAt: string;
+  gatewayUrl: string; keyEnvelope?: string; bankName?: string; bankCode?: string; account?: string;
+  accountName?: string; owner?: string; reason?: string; subscriptionExpiresAt?: string;
+  refundedVnd?: string; refundReferences?: string[]; notice?: 'cancelled' | 'refunded'; receivedVnd?: string;
+};
+type PublicOrder = {
+  reference: string; state: string; planName: string; amountVnd: string; expiresAt: string;
+  gatewayUrl: string; bankName: string; accountName: string; accountNumber: string;
+  qrUrl?: string; key?: string; support?: string; issue?: 'AMOUNT_MISMATCH';
+  refundedVnd?: string; refundReferences?: string[]; receivedVnd?: string;
+};
+type Catalog = { plans: { id: string; name: string; description: string; durationSeconds: number; amountVnd: string }[] };
+type TransferAlert = {
+  account: string; transactionId: string; reference?: string; amountVnd: string;
+  stage: 'review' | 'refund_due'; reason?: string;
+};
+type Due = { fulfill: Pick<Order, 'reference'>[]; delivery: Order[]; review: TransferAlert[] };
+const states: Record<string, string> = {
+  pending: 'AWAITING_PAYMENT', expired: 'EXPIRED', paid: 'PAID', fulfilled: 'FULFILLED',
+  review: 'REVIEW', refund_pending: 'REFUND_PENDING', refunded: 'REFUNDED',
+};
+const recipientId = /^[1-9]\d{0,15}$/;
+const issueStates = new Set(['REVIEW', 'REFUND_PENDING', 'REFUNDED']);
+
+export function sepayWebToken(secret: Buffer, requestId: string) {
+  return createHmac('sha256', secret).update(`shop-tns/web-order/${requestId.toLowerCase()}`).digest('base64url');
+}
+
+@Injectable()
+export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(SePayCheckoutService.name);
+  private timer?: NodeJS.Timeout;
+  private work?: Promise<void>;
+  private alerts?: Api;
+
+  constructor(private readonly db: AdminDatabase, private readonly config: ConfigService,
+    private readonly keys: ApiKeysRepository, private readonly policy: UpstreamPolicy) {}
+
+  async onModuleInit() {
+    if (!this.enabled) return;
+    const { rows } = await this.db.pool.query<{ enabled: boolean }>(`SELECT COALESCE(
+      has_function_privilege(to_regprocedure('public.sepay_checkout(text,jsonb)'), 'EXECUTE'), false) AS enabled`);
+    if (!rows[0]?.enabled) throw new Error('Apply SePay migration and the SePay runtime grants before enabling settlement');
+  }
+
+  onApplicationBootstrap() {
+    if (!this.enabled) return;
+    if (this.config.get('SEPAY_ALERT_CHAT_ID')) {
+      this.alerts = new Api(this.setting('TELEGRAM_BOT_TOKEN'), {
+        timeoutSeconds: 5, sensitiveLogs: false,
+        environment: this.config.get<'prod' | 'test'>('TELEGRAM_BOT_ENVIRONMENT'),
+      });
+    }
+    this.timer = setInterval(() => this.scheduleMaintenance(), 5000);
+    this.timer.unref();
+    this.scheduleMaintenance();
+  }
+
+  async onModuleDestroy() {
+    clearInterval(this.timer);
+    await this.work;
+  }
+
+  get enabled() { return this.config.get<boolean>('SEPAY_ENABLED') === true; }
+
+  intake(channel: Channel) {
+    return this.enabled && this.config.get<boolean>(channel === 'web'
+      ? 'SEPAY_WEB_CHECKOUT_ENABLED' : 'SEPAY_TELEGRAM_CHECKOUT_ENABLED') === true;
+  }
+
+  private requireEnabled() {
+    if (!this.enabled) throw new NotFoundException();
+  }
+
+  private setting(name: string) { return this.config.getOrThrow<string>(name); }
+  private get secret() { return Buffer.from(this.setting('SEPAY_CHECKOUT_SECRET'), 'hex'); }
+  private get encryptionKey() { return createHmac('sha256', this.secret).update('shop-tns/sepay-envelope-v1').digest(); }
+  private digest(value: string) { return createHash('sha256').update(value).digest('hex'); }
+
+  private async call<T>(action: string, data: Record<string, unknown> = {}): Promise<T> {
+    const { rows: [row] } = await this.db.pool.query<{ result: T }>(
+      'SELECT public.sepay_checkout($1,$2::jsonb) AS result', [action, JSON.stringify(data)]);
+    return row.result;
+  }
+
+  async catalog(channel: Channel): Promise<Catalog> {
+    if (!this.intake(channel)) return { plans: [] };
+    const { plans } = await this.call<Catalog>('catalog', {
+      planVersionId: this.setting('SEPAY_PLAN_VERSION_ID'), amountVnd: this.setting('SEPAY_PRICE_VND'),
+    });
+    return { plans: plans.map(plan => ({ ...plan, amountVnd: String(plan.amountVnd) })) };
+  }
+
+  private encrypt(key: string, orderReference: string) {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', this.encryptionKey, iv);
+    cipher.setAAD(Buffer.from(`shop-tns/sepay-key/${orderReference}`));
+    return Buffer.concat([iv, cipher.update(key, 'utf8'), cipher.final(), cipher.getAuthTag()]).toString('base64url');
+  }
+
+  private decrypt(envelope: string, orderReference: string) {
+    const bytes = Buffer.from(envelope, 'base64url');
+    const decipher = createDecipheriv('aes-256-gcm', this.encryptionKey, bytes.subarray(0, 12));
+    decipher.setAAD(Buffer.from(`shop-tns/sepay-key/${orderReference}`));
+    decipher.setAuthTag(bytes.subarray(-16));
+    return Buffer.concat([decipher.update(bytes.subarray(12, -16)), decipher.final()]).toString('utf8');
+  }
+
+  private expose(order: Order | null): PublicOrder {
+    if (order?.status === 'conflict' || order?.status === 'unavailable') throw new ConflictException();
+    if (!order?.reference || order.status === 'not_found') throw new NotFoundException();
+    const state = states[order.status];
+    if (!state) throw new ServiceUnavailableException();
+    const bankCode = order.bankCode ?? this.setting('SEPAY_BANK_CODE');
+    const account = order.account ?? this.setting('SEPAY_BANK_ACCOUNT');
+    const accountName = order.accountName ?? this.setting('SEPAY_ACCOUNT_NAME');
+    const bankName = order.bankName ?? this.setting('SEPAY_BANK_NAME');
+    const qr = new URL('https://vietqr.app/img');
+    qr.search = new URLSearchParams({ acc: account, bank: bankCode, amount: String(order.amountVnd), des: order.reference }).toString();
+    return {
+      reference: order.reference, state, planName: order.planName, amountVnd: String(order.amountVnd),
+      expiresAt: order.expiresAt, gatewayUrl: order.gatewayUrl, bankName, accountName, accountNumber: account,
+      qrUrl: state === 'AWAITING_PAYMENT' ? qr.href : undefined,
+      key: state === 'FULFILLED' && order.keyEnvelope ? this.decrypt(order.keyEnvelope, order.reference) : undefined,
+      support: this.config.get<string>(order.channel === 'web' ? 'SEPAY_WEB_SUPPORT_CONTACT' : 'TELEGRAM_BOT_SUPPORT_CONTACT') || undefined,
+      issue: issueStates.has(state) && order.reason === 'AMOUNT_MISMATCH' ? 'AMOUNT_MISMATCH' : undefined,
+      ...this.refundDetails(order, state),
+      receivedVnd: this.received(order, state),
+    };
+  }
+
+  /** What the buyer transferred, shown only once the order is closed for a wrong amount or refunded. */
+  private received(order: Order, state: string) {
+    if (!issueStates.has(state) || !/^\d+$/.test(order.receivedVnd ?? '')) return undefined;
+    return order.receivedVnd;
+  }
+
+  private refundDetails(order: Order, state: string) {
+    if (state !== 'REFUNDED' || !/^\d+$/.test(order.refundedVnd ?? '')) return {};
+    const references = Array.isArray(order.refundReferences)
+      ? order.refundReferences.filter((value): value is string => typeof value === 'string') : [];
+    return { refundedVnd: order.refundedVnd, refundReferences: references };
+  }
+
+  private identity(buyer: TelegramBuyer) {
+    if (![buyer.botId, buyer.userId, buyer.chatId].every(value => recipientId.test(value)) || buyer.userId !== buyer.chatId) {
+      throw new UnauthorizedException();
+    }
+    return { owner: buyer.userId, botId: buyer.botId, chatId: buyer.chatId };
+  }
+
+  private async create(channel: Channel, planId: string, reference: string, identity: { owner: string; botId?: string; chatId?: string }) {
+    if (!this.intake(channel)) throw new ServiceUnavailableException();
+    if (!sepayUuid.test(planId) || planId.toLowerCase() !== this.setting('SEPAY_PLAN_VERSION_ID').toLowerCase()) {
+      throw new NotFoundException();
+    }
+    return this.expose(await this.call<Order | null>('create', {
+      channel, ...identity, reference, planVersionId: planId, amountVnd: this.setting('SEPAY_PRICE_VND'),
+      gatewayUrl: this.setting('CUSTOMER_GATEWAY_BASE_URL'), approvedEndpoints: this.policy.approvedPublicHttps(),
+      checkoutSeconds: 900, account: this.setting('SEPAY_BANK_ACCOUNT'), bankCode: this.setting('SEPAY_BANK_CODE'),
+      bankName: this.setting('SEPAY_BANK_NAME'), accountName: this.setting('SEPAY_ACCOUNT_NAME'),
+      subAccount: this.config.get<string>('SEPAY_SUB_ACCOUNT') ?? '',
+    }));
+  }
+
+  async createWeb(planId: string, requestId: string) {
+    if (!this.intake('web')) throw new ServiceUnavailableException();
+    if (!sepayUuid.test(requestId)) throw new BadRequestException();
+    const webToken = sepayWebToken(this.secret, requestId);
+    const owner = this.digest(webToken);
+    const reference = 'SE' + owner.slice(0, 20).toUpperCase();
+    return { ...await this.create('web', planId, reference, { owner }), webToken };
+  }
+
+  async createTelegram(planId: string, buyer: TelegramBuyer) {
+    const reference = 'SE' + randomBytes(10).toString('hex').toUpperCase();
+    return this.create('telegram', planId, reference, this.identity(buyer));
+  }
+
+  private lookup(channel: Channel, reference: string, identity: { owner: string; botId?: string; chatId?: string }) {
+    this.requireEnabled();
+    if (!sepayReference.test(reference)) throw new NotFoundException();
+    return this.call<Order | null>('lookup', { channel, reference, ...identity }).then(order => this.expose(order));
+  }
+
+  lookupWeb(reference: string, authorization?: string) {
+    const match = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization ?? '');
+    if (!match) throw new UnauthorizedException();
+    return this.lookup('web', reference, { owner: this.digest(match[1]) });
+  }
+
+  lookupTelegram(reference: string, buyer: TelegramBuyer) {
+    return this.lookup('telegram', reference, this.identity(buyer));
+  }
+
+  async historyTelegram(buyer: TelegramBuyer) {
+    this.requireEnabled();
+    const orders = await this.call<Order[]>('history', { channel: 'telegram', ...this.identity(buyer) });
+    return orders.map(order => ({
+      reference: order.reference, planName: order.planName, state: states[order.status],
+      subscriptionExpiresAt: order.subscriptionExpiresAt,
+      issue: issueStates.has(states[order.status]) && order.reason === 'AMOUNT_MISMATCH' ? 'AMOUNT_MISMATCH' as const : undefined,
+    }));
+  }
+
+  async webhook(raw: unknown, timestamp: unknown, signature: unknown) {
+    this.requireEnabled();
+    const payload = verifySePayWebhook(raw, timestamp, signature, this.setting('SEPAY_WEBHOOK_SECRET'));
+    const payment = normalizeSePayPayment(payload);
+    if (payment && payment.account === this.setting('SEPAY_BANK_ACCOUNT') &&
+      payment.gateway.toLowerCase() === this.setting('SEPAY_WEBHOOK_GATEWAY').toLowerCase() &&
+      (!this.config.get<string>('SEPAY_SUB_ACCOUNT') || payment.subAccount === this.config.get<string>('SEPAY_SUB_ACCOUNT'))) {
+      await this.call('record', { ...payment, approvedEndpoints: this.policy.approvedPublicHttps() });
+      this.scheduleMaintenance();
+    }
+    return { success: true };
+  }
+
+  async pendingTelegram(botId: string) {
+    if (!this.enabled || !recipientId.test(botId)) return [];
+    const { delivery } = await this.call<Due>('due', { botId, limit: 8 });
+    return delivery.flatMap(order => order.owner && order.keyEnvelope && order.status === 'fulfilled' ? [{
+      chatId: order.owner, reference: order.reference, key: this.decrypt(order.keyEnvelope, order.reference),
+      gatewayUrl: order.gatewayUrl, planName: order.planName,
+    }] : []);
+  }
+
+  /** Buyer notices not sent yet: an order closed by a wrong-amount transfer, or a completed refund. */
+  async pendingTelegramNotices(botId: string) {
+    if (!this.enabled || !recipientId.test(botId)) return [];
+    const orders = await this.call<Order[]>('notices', { botId, limit: 8 });
+    return orders.flatMap(order => {
+      const state = states[order.status];
+      const refunded = order.notice === 'refunded' && state === 'REFUNDED';
+      const cancelled = order.notice === 'cancelled' && order.reason === 'AMOUNT_MISMATCH' && issueStates.has(state);
+      if (!order.owner || !(refunded || cancelled)) return [];
+      return [{
+        chatId: order.owner, reference: order.reference, planName: order.planName, amountVnd: String(order.amountVnd),
+        state, notice: refunded ? 'refunded' as const : 'cancelled' as const,
+        issue: order.reason === 'AMOUNT_MISMATCH' ? 'AMOUNT_MISMATCH' as const : undefined,
+        ...this.refundDetails(order, state),
+        receivedVnd: this.received(order, state),
+      }];
+    });
+  }
+
+  async markTelegramNoticed(botId: string, reference: string, owner: string, notice: 'cancelled' | 'refunded' = 'cancelled') {
+    if (!this.enabled || ![botId, owner].every(value => recipientId.test(value)) || !sepayReference.test(reference)) return;
+    await this.call('noticed', { channel: 'telegram', botId, owner, reference, notice });
+  }
+
+  async markTelegramDelivered(botId: string, reference: string, owner: string) {
+    if (!this.enabled || ![botId, owner].every(value => recipientId.test(value)) || !sepayReference.test(reference)) return;
+    await this.call('delivered', { channel: 'telegram', botId, owner, reference });
+  }
+
+  private scheduleMaintenance() {
+    if (this.work) return;
+    this.work = this.maintain().catch(() => this.logger.warn('SePay maintenance will retry.'))
+      .finally(() => { this.work = undefined; });
+  }
+
+  private async maintain() {
+    const due = await this.call<Due>('due', { limit: 16 });
+    for (const { reference } of due.fulfill) {
+      try { await this.fulfill(reference); }
+      catch { this.logger.warn(`SePay fulfillment pending for ${reference}.`); }
+    }
+    if (!this.alerts) return;
+    for (const { account, transactionId, reference, amountVnd, stage, reason } of due.review) {
+      const heading = stage === 'refund_due' ? 'SePay: đến mốc xử lý hoàn' : 'SePay: cần kiểm tra';
+      try {
+        await this.alerts.sendMessage(this.setting('SEPAY_ALERT_CHAT_ID'),
+          `${heading}\nĐơn: ${reference ?? 'chưa khớp'}\nGiao dịch: ${transactionId}\nSố tiền: ${amountVnd} VND${reason ? `\nLý do: ${reason}` : ''}`);
+        await this.call('alerted', { account, transactionId, stage });
+      } catch {
+        this.logger.warn('SePay admin alert will retry.');
+        break;
+      }
+    }
+  }
+
+  private async fulfill(reference: string) {
+    const key = this.keys.generate();
+    return this.call('fulfill', {
+      reference, keyId: key.id, keyHash: key.hash, keyEnvelope: this.encrypt(key.raw, reference),
+      approvedEndpoints: this.policy.approvedPublicHttps(),
+    });
+  }
+
+  review(actorId: string) {
+    this.requireEnabled();
+    return this.call('review', { actorId, limit: 100 });
+  }
+
+  private async adminResult(action: string, data: Record<string, unknown>) {
+    const result = await this.call<{ status: string; claimed?: boolean }>(action, data);
+    if (result.status === 'not_found') throw new NotFoundException();
+    if (result.status === 'unavailable' || result.status === 'conflict') throw new ConflictException();
+    return result;
+  }
+
+  private transferDetails(details: Record<string, unknown>) {
+    const { account, transactionId } = details;
+    if (typeof account !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(account) ||
+      typeof transactionId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(transactionId)) {
+      throw new BadRequestException();
+    }
+    return { account, transactionId };
+  }
+
+  async action(reference: string, operation: string, actorId: string, details: Record<string, unknown>) {
+    this.requireEnabled();
+    if (!sepayReference.test(reference) || !sepayUuid.test(actorId)) throw new BadRequestException();
+    const approvedEndpoints = this.policy.approvedPublicHttps();
+    if (operation === 'assign') {
+      const assigned = await this.adminResult('assign', { ...this.transferDetails(details), reference, actorId, approvedEndpoints });
+      this.scheduleMaintenance();
+      return assigned;
+    }
+    if (operation === 'retry') {
+      const sourceId = details.sourceId;
+      if (sourceId !== undefined && (typeof sourceId !== 'string' || !sepayUuid.test(sourceId))) throw new BadRequestException();
+      const prepared = await this.adminResult('retry', { reference, actorId, sourceId, approvedEndpoints });
+      this.scheduleMaintenance();
+      return prepared;
+    }
+    throw new BadRequestException();
+  }
+
+  async refund(operation: string, actorId: string, details: Record<string, unknown>) {
+    this.requireEnabled();
+    if (!sepayUuid.test(actorId)) throw new BadRequestException();
+    const transfer = this.transferDetails(details);
+    if (operation === 'refund-claim') {
+      const result = await this.adminResult('refund_claim', { ...transfer, actorId });
+      if (result.claimed !== true) throw new ConflictException();
+      return result;
+    }
+    const bankReference = typeof details.providerReference === 'string' ? details.providerReference.trim() : '';
+    if (operation === 'refund-confirm' && bankReference && bankReference.length <= 128 && !/[\p{Cc}\p{Cf}]/u.test(bankReference)) {
+      return this.adminResult('refund_confirm', { ...transfer, actorId, bankReference });
+    }
+    throw new BadRequestException();
+  }
+}

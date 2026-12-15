@@ -1,6 +1,6 @@
 import type { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { json } from 'express';
+import { json, raw } from 'express';
 import { GatewayAccessError, SafeErrorFilter } from './security/error.filter.js';
 
 export const httpLimits = { adminBodyBytes: 32768, requestMs: 60000, headersMs: 15000, keepAliveMs: 5000 } as const;
@@ -33,6 +33,8 @@ export function configureHttpApp(app: INestApplication, { shutdownHooks = true }
       next();
     });
   }
+  app.use('/payments/sepay/webhook', raw({ type: 'application/json', limit: 16384, inflate: false }));
+  app.use('/shop/api', json({ limit: 4096, inflate: false }));
   app.use('/admin', json({ limit: httpLimits.adminBodyBytes }));
   app.use(json({ limit: app.get(ConfigService).getOrThrow<number>('BODY_LIMIT_BYTES') }));
   app.getHttpAdapter().getInstance().disable('x-powered-by');

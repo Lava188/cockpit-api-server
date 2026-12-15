@@ -9,9 +9,9 @@ import { customerPath, useCommercePage, useCommerceRead, type Customer } from ".
 export const when = (value: string | null) => value ? operatorTime(value) : "—";
 
 export function State({ value }: { value: string }) {
-  const color = ["Đang hoạt động", "Đã giao", "Đã thanh toán", "Đã phân bổ", "Đã xác nhận", "Đã giao gói", "Hoàn tất"].includes(value) ? "success"
+  const color = ["Đang hoạt động", "Đã giao", "Đã thanh toán", "Đã phân bổ", "Đã xác nhận", "Đã giao gói", "Hoàn tất", "Đã hoàn tiền"].includes(value) ? "success"
     : ["Thất bại", "Bị chặn"].includes(value) ? "error"
-      : ["Đã thu hồi", "Hết hạn", "Đã tắt", "Cần xử lý", "Đã cách ly", "Quá thời gian chờ", "Chưa hoàn tất"].includes(value) ? "warning" : "default";
+      : ["Đã thu hồi", "Hết hạn", "Đã tắt", "Cần xử lý", "Đã cách ly", "Quá thời gian chờ", "Chưa hoàn tất", "Đang chờ hoàn tiền"].includes(value) ? "warning" : "default";
   return <Tag className="business-state" data-tone={color}>{value}</Tag>;
 }
 export const lifecycleLabel = (value?: string) => value ? label(value) : "Không khả dụng";

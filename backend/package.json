@@ -12,6 +12,7 @@
     "test": "npm run build && node scripts/test-maintenance.cjs",
     "test:integration": "npm run build && node scripts/test-maintenance.cjs --integration",
     "test:telegram": "npm run build && node --test test/telegram.test.cjs test/telegram-stars.test.cjs test/telegram-fulfillment.test.cjs test/telegram-commercial.test.cjs",
+    "test:sepay": "npm run build && node --test --test-concurrency=1 test/sepay-webhook.test.cjs test/sepay-telegram.test.cjs test/sepay-commerce.test.cjs test/sepay-http.test.cjs",
     "test:procurement": "npm run build && node --test --test-concurrency=1 test/procurement.test.cjs test/procurement-process.test.cjs test/procurement-rollout.test.cjs test/procurement-r2.test.cjs test/procurement-r3.test.cjs test/procurement-r4.test.cjs test/procurement-r5.test.cjs test/procurement-r5-execution.test.cjs test/procurement-r6.test.cjs test/procurement-r6-execution.test.cjs test/procurement-r7.test.cjs",
     "procurement:start": "npm run build && node dist/procurement-worker.js",
     "procurement:stop": "node scripts/procurement-stop.cjs",

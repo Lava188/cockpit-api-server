@@ -891,6 +891,7 @@ DO $$ BEGIN
     REVOKE ALL ON FUNCTION public.procurement_offer_drift(uuid),
       public.procurement_clean_text(text,integer,boolean),
       public.procurement_spend_day(date,text),
+      public.procurement_automatic_day_total(date,text,uuid),
       public.procurement_admin_save_supplier(uuid,uuid,jsonb),
       public.procurement_admin_add_account(uuid,uuid,jsonb),
       public.procurement_admin_save_catalog_item(uuid,uuid,jsonb),

@@ -228,15 +228,15 @@ export class ProcurementCatalog {
   }
 
   async recordManualPurchase(actor: string, input: unknown) {
-    const body = v.object(input, ['offerId', 'quantity', 'paidMinor', 'currency', 'paymentRef', 'purchasedAt', 'note', 'overCapReason']);
+    const body = v.object(input, ['offerId', 'quantity', 'paidMinor', 'currency', 'paymentRef', 'purchasedAt', 'note']);
     const fields = {
       offerId: v.uuid(body.offerId), quantity: v.integer(body.quantity, -1, 1, 1000), paidMinor: money(body.paidMinor),
       currency: currency(body.currency), paymentRef: label(body.paymentRef, 120), purchasedAt: v.date(body.purchasedAt),
-      note: optionalLabel(body.note, 500), overCapReason: optionalLabel(body.overCapReason, 200),
+      note: optionalLabel(body.note, 500),
     };
     return this.mutate(actor, 'procurement.manual_purchase.record', 'procurement_manual_purchase', async c => {
       const result = (await c.query('SELECT public.procurement_record_manual_purchase($1,$2) AS result', [actor, fields])).rows[0].result;
-      // Over the daily cap without a reason nothing is written; the Admin sees the day's spend and must add a reason.
+      // Manual purchases have no daily cap (Owner decision 2026-12-15); only fixed refusals come back here.
       if (!result.ok) throw new ProcurementRefusal(result.reason);
       return { id: result.id, result, replayed: result.replayed === true, metadata: { ...fields, reference: result.reference } };
     });

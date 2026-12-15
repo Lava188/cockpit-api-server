@@ -137,20 +137,14 @@ CREATE TABLE public.procurement_manual_purchases (
   payment_ref text NOT NULL CHECK (length(btrim(payment_ref)) BETWEEN 1 AND 120 AND payment_ref !~ '[[:cntrl:]]'),
   purchased_at timestamptz NOT NULL CHECK (isfinite(purchased_at)),
   note text CHECK (note IS NULL OR (length(note) BETWEEN 1 AND 500 AND note !~ '[[:cntrl:]]')),
-  over_cap_reason text CHECK (over_cap_reason IS NULL OR (length(btrim(over_cap_reason)) BETWEEN 1 AND 200 AND over_cap_reason !~ '[[:cntrl:]]')),
+  -- Owner decision 2026-12-15: manual purchases have no daily cap. They are only reported per day.
   period_day date NOT NULL,
   period_timezone text NOT NULL,
-  cap_minor bigint NOT NULL CHECK (cap_minor>0),
-  cap_currency text NOT NULL CHECK (cap_currency ~ '^[A-Z][A-Z0-9]{2,7}$'),
-  cap_minor_scale smallint NOT NULL CHECK (cap_minor_scale BETWEEN 0 AND 8),
-  previous_total_minor numeric NOT NULL CHECK (previous_total_minor>=0),
   recorded_by uuid NOT NULL REFERENCES public.admin_users,
   recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   -- A bank transfer is recorded once per supplier: a double submit replays instead of double counting spend.
   UNIQUE (supplier_id,payment_ref),
-  CHECK (period_day=(purchased_at AT TIME ZONE period_timezone)::date),
-  CHECK ((over_cap_reason IS NOT NULL)=(currency=cap_currency AND minor_scale=cap_minor_scale
-    AND previous_total_minor+paid_minor>cap_minor))
+  CHECK (period_day=(purchased_at AT TIME ZONE period_timezone)::date)
 );
 CREATE INDEX procurement_manual_purchase_day ON public.procurement_manual_purchases(purchased_at);
 
@@ -187,6 +181,23 @@ BEGIN
   RETURN btrim(value);
 END $$;
 
+-- Automatic (supplier API) spend counted against the global daily cap: every hold that is not released,
+-- at its largest possible cost (charge, actual or held amount), in the day its job was prepared for dispatch
+-- (or created, before that). Only wallets in the cap currency and scale count. exclude_job is the job being checked.
+CREATE FUNCTION public.procurement_automatic_day_total(day date, scope text, exclude_job uuid) RETURNS numeric
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT coalesce(sum(CASE WHEN h.state='HELD' THEN greatest(h.amount_minor,coalesce(h.actual_minor,0),coalesce(j.charged_minor,0))
+      ELSE coalesce(j.charged_minor,h.actual_minor,h.amount_minor) END),0)
+  FROM public.procurement_spend_settings st
+  JOIN public.procurement_wallets w ON w.currency=st.currency AND w.minor_scale=st.minor_scale
+  JOIN public.procurement_suppliers s ON s.id=w.supplier_id
+  JOIN public.procurement_holds h ON h.wallet_id=w.id
+  JOIN public.procurement_jobs j ON j.id=h.job_id
+  WHERE st.singleton AND h.state<>'RELEASED' AND j.id IS DISTINCT FROM exclude_job
+    AND (s.environment='LIVE')=(scope='LIVE')
+    AND (coalesce(j.dispatch_prepared_at,j.dispatched_at,j.created_at) AT TIME ZONE st.period_timezone)::date=day;
+$$;
+
 -- Spend uses actual charges. Uncharged reservations remain visible as holds.
 CREATE FUNCTION public.procurement_spend_day(day date, scope text) RETURNS jsonb
 LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS $$
@@ -215,6 +226,7 @@ BEGIN
     )
     SELECT jsonb_build_object('day',day,'scope',scope,'currency',st.currency,'minorScale',st.minor_scale,
       'timezone',st.period_timezone,'capMinor',st.daily_cap_minor::text,'automaticMinor',automatic.charged::text,
+      'automaticCapUsedMinor',public.procurement_automatic_day_total(day,scope,NULL)::text,
       'manualMinor',manual.total::text,'heldUnchargedMinor',automatic.held::text,
       'totalMinor',(automatic.charged+manual.total)::text)
     FROM st,automatic,manual
@@ -484,12 +496,8 @@ DECLARE
   paid bigint := (fields->>'paidMinor')::bigint;
   bought_at timestamptz := (fields->>'purchasedAt')::timestamptz;
   pay_ref text := public.procurement_clean_text(fields->>'paymentRef',120);
-  reason text := public.procurement_clean_text(nullif(btrim(fields->>'overCapReason'),''),200,true);
-  spend jsonb;
   scope text;
   day date;
-  previous_total numeric;
-  over_cap boolean;
 BEGIN
   PERFORM public.procurement_admin_actor(actor);
   SELECT * INTO o FROM public.procurement_offers WHERE id=(fields->>'offerId')::uuid;
@@ -498,7 +506,7 @@ BEGIN
   IF bought_at IS NULL OR bought_at>clock_timestamp()+interval '5 minutes' OR bought_at<clock_timestamp()-interval '30 days' THEN
     RAISE EXCEPTION 'Purchase time out of range' USING ERRCODE='22023';
   END IF;
-  -- One spend lock: two Admins recording at once cannot both pass the cap check.
+  -- Serializes recordings, so a double submit of one payment reference replays instead of failing.
   SELECT * INTO STRICT st FROM public.procurement_spend_settings WHERE singleton FOR UPDATE;
   SELECT * INTO existing FROM public.procurement_manual_purchases WHERE supplier_id=o.supplier_id AND payment_ref=pay_ref;
   IF FOUND THEN
@@ -510,24 +518,15 @@ BEGIN
   SELECT CASE WHEN environment='LIVE' THEN 'LIVE' ELSE 'TEST' END INTO STRICT scope
   FROM public.procurement_suppliers WHERE id=o.supplier_id;
   day := (bought_at AT TIME ZONE st.period_timezone)::date;
-  spend := public.procurement_spend_day(day,scope);
-  previous_total := (spend->>'totalMinor')::numeric;
-  over_cap := o.currency=st.currency AND o.minor_scale=st.minor_scale AND previous_total+paid>st.daily_cap_minor;
-  IF over_cap AND reason IS NULL THEN
-    RETURN jsonb_build_object('ok',false,'reason','DAILY_CAP_EXCEEDED','spend',spend,'paidMinor',paid::text);
-  END IF;
   INSERT INTO public.procurement_manual_purchases(reference,supplier_id,offer_id,quantity,paid_minor,currency,minor_scale,
-    payment_ref,purchased_at,note,over_cap_reason,period_day,period_timezone,cap_minor,cap_currency,cap_minor_scale,
-    previous_total_minor,recorded_by)
+    payment_ref,purchased_at,note,period_day,period_timezone,recorded_by)
   VALUES ('man-'||substr(md5(gen_random_uuid()::text),1,12),o.supplier_id,o.id,qty,paid,o.currency,o.minor_scale,pay_ref,bought_at,
-    public.procurement_clean_text(nullif(fields->>'note',''),500,true),
-    CASE WHEN over_cap THEN reason END,day,st.period_timezone,st.daily_cap_minor,st.currency,st.minor_scale,previous_total,actor)
+    public.procurement_clean_text(nullif(fields->>'note',''),500,true),day,st.period_timezone,actor)
   RETURNING * INTO created;
   INSERT INTO public.procurement_catalog_events(kind,supplier_id,subject_id,detail,actor_id)
   VALUES ('MANUAL_PURCHASE_RECORDED',o.supplier_id,created.id,jsonb_build_object('reference',created.reference,'offerId',o.id,
-    'quantity',qty,'paidMinor',paid::text,'currency',o.currency,'overCap',over_cap,'scope',scope,
-    'periodDay',day,'periodTimezone',st.period_timezone,'capMinor',st.daily_cap_minor::text,'capCurrency',st.currency,
-    'capMinorScale',st.minor_scale,'previousTotalMinor',previous_total::text),actor);
+    'quantity',qty,'paidMinor',paid::text,'currency',o.currency,'scope',scope,
+    'periodDay',day,'periodTimezone',st.period_timezone),actor);
   RETURN jsonb_build_object('ok',true,'id',created.id,'reference',created.reference,'replayed',false,
     'supplierReferencePrefix',(SELECT code FROM public.procurement_suppliers WHERE id=o.supplier_id)||':'||created.reference||':');
 END $$;
@@ -716,9 +715,7 @@ BEGIN
     'manualPurchases',coalesce((SELECT jsonb_agg(jsonb_build_object('id',m.id,'reference',m.reference,'supplierId',m.supplier_id,
       'offerId',m.offer_id,'quantity',m.quantity,'paidMinor',m.paid_minor::text,'currency',m.currency,'minorScale',m.minor_scale,
       'unitCostMinor',(m.paid_minor/m.quantity)::text,'paymentRef',m.payment_ref,'purchasedAt',m.purchased_at,'note',m.note,
-      'overCapReason',m.over_cap_reason,'recordedAt',m.recorded_at,'periodDay',m.period_day,
-      'periodTimezone',m.period_timezone,'capMinor',m.cap_minor::text,'capCurrency',m.cap_currency,
-      'capMinorScale',m.cap_minor_scale,'previousTotalMinor',m.previous_total_minor::text,
+      'recordedAt',m.recorded_at,'periodDay',m.period_day,'periodTimezone',m.period_timezone,
       'supplierReferencePrefix',(SELECT s.code FROM public.procurement_suppliers s WHERE s.id=m.supplier_id)||':'||m.reference||':',
       'sources',coalesce((SELECT jsonb_agg(jsonb_build_object('ordinal',l.ordinal,'sourceId',l.source_id,'status',src.status,
           'name',src.name) ORDER BY l.ordinal) FROM public.procurement_manual_purchase_sources l
@@ -814,11 +811,43 @@ BEGIN
   RETURN public.procurement_open(i,p);
 END $$;
 
+-- Owner decision 2026-12-15: automatic purchases stop when they would take today's automatic spend
+-- (all suppliers, same LIVE/TEST scope, cap currency) past the Admin's daily cap. Same signature as 048, so every
+-- caller (open, send check, dispatch preparation under commerce_lock) applies it. Other currencies keep their
+-- per-account PERIOD_CAP only.
+CREATE OR REPLACE FUNCTION public.procurement_cap_block(p public.procurement_policies, wallet_key uuid, quantity integer,
+  amount bigint, buyer bigint, exclude_job uuid) RETURNS text
+LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  usage jsonb;
+  st public.procurement_spend_settings;
+  scope text;
+BEGIN
+  IF amount>p.max_per_purchase_minor THEN RETURN 'PER_PURCHASE_CAP'; END IF;
+  IF quantity>p.max_batch_quantity THEN RETURN 'BATCH_QUANTITY_CAP'; END IF;
+  usage := public.procurement_wallet_usage(wallet_key,p.period_timezone,buyer,exclude_job);
+  IF (usage->>'periodTotal')::bigint+amount>p.max_period_total_minor THEN RETURN 'PERIOD_CAP'; END IF;
+  SELECT * INTO STRICT st FROM public.procurement_spend_settings WHERE singleton;
+  SELECT CASE WHEN s.environment='LIVE' THEN 'LIVE' ELSE 'TEST' END INTO scope
+  FROM public.procurement_wallets w JOIN public.procurement_suppliers s ON s.id=w.supplier_id
+  WHERE w.id=wallet_key AND w.currency=st.currency AND w.minor_scale=st.minor_scale;
+  IF scope IS NOT NULL AND public.procurement_automatic_day_total(
+      (clock_timestamp() AT TIME ZONE st.period_timezone)::date,scope,exclude_job)+amount>st.daily_cap_minor THEN
+    RETURN 'DAILY_CAP';
+  END IF;
+  IF (usage->>'exposure')::bigint+amount>p.max_exposure_minor THEN RETURN 'EXPOSURE_CAP'; END IF;
+  IF buyer IS NOT NULL AND (usage->>'buyerExposure')::bigint+amount>p.max_buyer_exposure_minor THEN RETURN 'BUYER_EXPOSURE_CAP'; END IF;
+  IF (usage->>'unsoldUnits')::bigint+quantity>p.max_unsold_units THEN RETURN 'UNSOLD_UNITS_CAP'; END IF;
+  RETURN NULL;
+END $$;
+
 REVOKE ALL ON TABLE public.procurement_catalog_items, public.procurement_spend_settings, public.procurement_manual_purchases,
   public.procurement_manual_purchase_sources, public.procurement_catalog_events FROM PUBLIC;
 REVOKE ALL ON SEQUENCE public.procurement_catalog_events_id_seq FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.procurement_offer_drift(uuid), public.procurement_offer_quantity_allowed(uuid,integer), public.procurement_clean_text(text,integer,boolean),
-  public.procurement_spend_day(date,text), public.procurement_admin_save_supplier(uuid,uuid,jsonb),
+  public.procurement_spend_day(date,text), public.procurement_automatic_day_total(date,text,uuid),
+  public.procurement_cap_block(public.procurement_policies,uuid,integer,bigint,bigint,uuid),
+  public.procurement_admin_save_supplier(uuid,uuid,jsonb),
   public.procurement_admin_add_account(uuid,uuid,jsonb), public.procurement_admin_save_catalog_item(uuid,uuid,jsonb),
   public.procurement_sync_catalog(uuid,uuid,jsonb,timestamptz), public.procurement_admin_create_offer(uuid,jsonb),
   public.procurement_admin_update_offer(uuid,uuid,jsonb), public.procurement_admin_set_spend(uuid,jsonb),

@@ -23,10 +23,10 @@ export interface CatalogOffer { id: string; supplierId: string; sku: string; tit
 interface AdapterPolicy { provider: string; realm: string; adapter: string; adapterVersion: number; baseUrl: string }
 interface ProductOption { id: string; name: string; versions: { id: string; planName: string; version: number; status: string }[] }
 interface Spend { day: string; currency: string; minorScale: number; timezone: string; capMinor: string; automaticMinor: string;
-  manualMinor: string; totalMinor: string; heldUnchargedMinor?: string; scope?: "LIVE" | "TEST" }
+  manualMinor: string; totalMinor: string; heldUnchargedMinor?: string; automaticCapUsedMinor?: string; scope?: "LIVE" | "TEST" }
 export interface ManualPurchase { id: string; reference: string; supplierId: string; offerId: string; quantity: number; paidMinor: string;
   currency: string; minorScale: number; unitCostMinor: string; paymentRef: string; purchasedAt: string; note: string | null;
-  overCapReason: string | null; recordedAt: string; supplierReferencePrefix: string;
+  recordedAt: string; supplierReferencePrefix: string;
   sources: { ordinal: number; sourceId: string; status: string; name: string }[] }
 export interface CatalogView { suppliers: Supplier[]; offers: CatalogOffer[]; adapterPolicies: AdapterPolicy[]; products: ProductOption[];
   spend: Spend; spendByScope?: { LIVE: Spend; TEST: Spend }; manualPurchases: ManualPurchase[]; connectors: string[] }
@@ -406,18 +406,19 @@ function ManualPurchases({ data }: { data: CatalogView }) {
   const scopes = data.spendByScope ? [["Bán thật", data.spendByScope.LIVE], ["Thử nghiệm", data.spendByScope.TEST]] as const : [["", s]] as const;
   return <>
     <h3>Chi trong ngày {s.day} ({s.timezone})</h3>
-    {scopes.map(([title, x]) => { const over = BigInt(x.totalMinor) > BigInt(x.capMinor);
+    {scopes.map(([title, x]) => { const used = x.automaticCapUsedMinor ?? x.automaticMinor;
+      const over = BigInt(used) >= BigInt(x.capMinor);
       return <div key={title} style={{ marginBottom: 8 }}>
         <Space wrap size="large" aria-label={`Chi trong ngày ${title}`.trim()}>
           {title && <Tag>{title}</Tag>}
           <span>Chi tự động: <strong>{formatMoney(x.automaticMinor, x.minorScale, x.currency)}</strong></span>
           <span>Chi thủ công: <strong>{formatMoney(x.manualMinor, x.minorScale, x.currency)}</strong></span>
           <span>Tổng đã chi: <strong>{formatMoney(x.totalMinor, x.minorScale, x.currency)}</strong></span>
-          <span>Hạn mức ngày: <strong>{formatMoney(x.capMinor, x.minorScale, x.currency)}</strong></span>
+          <span>Hạn mức chi tự động: <strong>{formatMoney(used, x.minorScale, x.currency)} / {formatMoney(x.capMinor, x.minorScale, x.currency)}</strong></span>
           {x.heldUnchargedMinor !== undefined && x.heldUnchargedMinor !== "0" &&
             <span>Đang giữ chưa trừ: {formatMoney(x.heldUnchargedMinor, x.minorScale, x.currency)}</span>}
         </Space>
-        {over && <Alert type="warning" showIcon style={{ marginTop: 8 }} title={`Tổng chi hôm nay${title ? ` (${title.toLowerCase()})` : ""} đã vượt hạn mức ngày.`} />}
+        {over && <Alert type="warning" showIcon style={{ marginTop: 8 }} title={`Chi tự động hôm nay${title ? ` (${title.toLowerCase()})` : ""} đã chạm hạn mức: các lần mua tự động mới bị chặn.`} />}
       </div>; })}
     <Button size="small" onClick={() => setEditingCap(true)}>Đổi hạn mức</Button>
     <h3>Các lần mua thủ công</h3>
@@ -435,7 +436,7 @@ function ManualPurchases({ data }: { data: CatalogView }) {
         { title: "Số lượng", render: (_, m) => `${m.sources.length}/${m.quantity} đã nhập` },
         { title: "Đã trả", render: (_, m) => <>{formatMoney(m.paidMinor, m.minorScale, m.currency)}
           <div>≈ {formatMoney(m.unitCostMinor, m.minorScale, m.currency)} / mặt hàng</div></> },
-        { title: "Mã giao dịch", render: (_, m) => <>{m.paymentRef}{m.overCapReason && <div><Tag color="orange">Vượt hạn mức</Tag>{m.overCapReason}</div>}</> },
+        { title: "Mã giao dịch", render: (_, m) => <>{m.paymentRef}</> },
         { title: "", render: (_, m) => m.sources.length < m.quantity
           ? <Button size="small" onClick={() => setImporting(m)}>Kiểm tra và nhập nguồn #{m.sources.length + 1}</Button> : <Tag color="green">Đã nhập đủ</Tag> },
       ]} />
@@ -459,22 +460,18 @@ function SpendForm({ spend, close }: { spend: Spend; close: () => void }) {
     okButtonProps={{ disabled: !minor || minor === "0", loading: save.isPending }}>
     {save.isError && <Alert type="error" showIcon title={errorText(save.error)} />}
     <Input aria-label="Hạn mức mỗi ngày" addonAfter={spend.currency} inputMode="numeric" value={value} onChange={e => setValue(e.target.value)} />
-    <p>Áp dụng cho tổng chi tự động và thủ công trong ngày ({spend.timezone}).</p>
+    <p>Chỉ áp dụng cho mua tự động qua API, tính chung mọi nhà cung cấp trong ngày ({spend.timezone}). Vượt hạn mức thì lần mua tự động bị chặn. Mua thủ công không bị giới hạn.</p>
   </Modal>;
 }
 
 function PurchaseForm({ data, close }: { data: CatalogView; close: () => void }) {
   const [form] = Form.useForm();
-  const [needReason, setNeedReason] = useState(false);
   const submitting = useRef(false);
   const supplierId = Form.useWatch("supplierId", form);
   const offerId = Form.useWatch("offerId", form);
   const refresh = useRefresh();
   const offers = data.offers.filter(o => o.supplierId === supplierId);
   const offer = data.offers.find(o => o.id === offerId);
-  const supplierEnv = data.suppliers.find(x => x.id === supplierId)?.environment;
-  // The cap is checked in the scope of the supplier: test suppliers never count against real spend.
-  const spend = (supplierEnv && data.spendByScope?.[supplierEnv === "LIVE" ? "LIVE" : "TEST"]) || data.spend;
   const save = useMutation({
     mutationFn: (values: Record<string, unknown>) => {
       // The offer is resolved from the submitted values, never from a possibly stale render.
@@ -486,23 +483,20 @@ function PurchaseForm({ data, close }: { data: CatalogView; close: () => void })
         paidMinor: toMinor(String(values.paid), chosen.minorScale), paymentRef: String(values.paymentRef).trim(),
         purchasedAt: parseOperatorTime(String(values.purchasedAt)).toISOString(),
         ...(String(values.note ?? "").trim() ? { note: String(values.note).trim() } : {}),
-        ...(needReason && String(values.overCapReason ?? "").trim() ? { overCapReason: String(values.overCapReason).trim() } : {}),
       } });
     },
     onSuccess: () => { void refresh(); close(); },
-    onError: error => { if (error instanceof ApiError && error.code === "procurement_daily_cap_exceeded") setNeedReason(true); },
   });
   const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   return <Drawer open title="Ghi nhận mua thủ công" size={520} onClose={save.isPending ? undefined : close}
     footer={<Space><Button onClick={close} disabled={save.isPending}>Hủy</Button>
       <Button type="primary" loading={save.isPending} onClick={() => form.submit()}>
-        {needReason ? "Ghi nhận khoản đã thanh toán" : "Ghi nhận"}</Button></Space>}>
+Ghi nhận</Button></Space>}>
     <Form form={form} layout="vertical" disabled={save.isPending} initialValues={{ quantity: 1, purchasedAt: now }}
       onFinish={values => { if (submitting.current) return; submitting.current = true;
         save.mutate(values, { onSettled: () => { submitting.current = false; } }); }}
       onValuesChange={changes => { if ("supplierId" in changes) form.setFieldValue("offerId", undefined); }}>
-      {save.isError && <Alert type={needReason ? "warning" : "error"} showIcon title={needReason ? "Vượt hạn mức chi trong ngày" : errorText(save.error)}
-        description={needReason ? `Hôm nay đã chi ${formatMoney(spend.totalMinor, spend.minorScale, spend.currency)} / hạn mức ${formatMoney(spend.capMinor, spend.minorScale, spend.currency)}. Nhập lý do để ghi nhận khoản đã thanh toán.` : undefined} />}
+      {save.isError && <Alert type="error" showIcon title={errorText(save.error)} />}
       <Form.Item name="supplierId" label="Nhà cung cấp" rules={[{ required: true }]}>
         <Select options={data.suppliers.filter(s => data.offers.some(o => o.supplierId === s.id)).map(s => ({ value: s.id, label: s.name }))} />
       </Form.Item>
@@ -518,9 +512,6 @@ function PurchaseForm({ data, close }: { data: CatalogView; close: () => void })
         rules={[{ required: true, whitespace: true }]}><Input maxLength={120} /></Form.Item>
       <Form.Item name="purchasedAt" label="Thời điểm mua" rules={[{ required: true }]}><Input type="datetime-local" /></Form.Item>
       <Form.Item name="note" label="Ghi chú"><Input.TextArea maxLength={500} autoSize /></Form.Item>
-      {needReason && <Form.Item name="overCapReason" label="Lý do vượt hạn mức" rules={[{ required: true, whitespace: true }]}>
-        <Input maxLength={200} />
-      </Form.Item>}
     </Form>
   </Drawer>;
 }

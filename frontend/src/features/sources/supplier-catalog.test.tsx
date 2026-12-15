@@ -93,16 +93,15 @@ it("re-approves a changed price with the price the Admin saw", async () => {
     { approveCurrentPrice: true, expectedUnitMinor: "450000" }]));
 });
 
-it("asks for a reason when a manual purchase crosses the daily cap, then sends it", async () => {
-  let attempt = 0;
+it("records a manual purchase past the daily cap without asking for a reason", async () => {
   const request = mount(path => {
     if (path !== "/admin/procurement/manual-purchases") throw new Error("Unexpected " + path);
-    attempt += 1;
-    if (attempt === 1) throw new ApiError(409, "Vượt hạn mức", "procurement_daily_cap_exceeded");
     return { reference: "man-abc", replayed: false };
   });
   fireEvent.click(await screen.findByRole("tab", { name: "Mua thủ công" }));
-  expect(await screen.findAllByText("300.000 VND", { selector: "strong" })).toHaveLength(2);
+  // The cap line shows automatic spend only; 300.000 VND of manual spend does not use it.
+  expect(await screen.findByText("0 VND / 500.000 VND", { selector: "strong" })).toBeTruthy();
+  expect(screen.getByText(/Chỉ áp dụng cho mua tự động|Hạn mức chi tự động/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Ghi nhận mua thủ công" }));
   const drawer = await screen.findByRole("dialog");
   await choose("Nhà cung cấp", "Kho tài khoản");
@@ -110,14 +109,11 @@ it("asks for a reason when a manual purchase crosses the daily cap, then sends i
   fireEvent.change(within(drawer).getByLabelText(/Số tiền đã trả/), { target: { value: "450000" } });
   fireEvent.change(within(drawer).getByLabelText("Mã giao dịch ngân hàng"), { target: { value: "FT123" } });
   fireEvent.click(within(drawer).getByRole("button", { name: "Ghi nhận" }));
-  expect(await within(drawer).findByText("Vượt hạn mức chi trong ngày")).toBeTruthy();
-  const first = calls(request, "/admin/procurement/manual-purchases")[0] as Record<string, unknown>;
-  expect(first).toMatchObject({ offerId: uuid(30), quantity: 1, paidMinor: "450000", currency: "VND", paymentRef: "FT123" });
-  expect(first.overCapReason).toBeUndefined();
-  fireEvent.change(within(drawer).getByLabelText("Lý do vượt hạn mức"), { target: { value: "Nhóm thử cần gấp" } });
-  fireEvent.click(within(drawer).getByRole("button", { name: "Ghi nhận khoản đã thanh toán" }));
-  await waitFor(() => expect(calls(request, "/admin/procurement/manual-purchases")).toHaveLength(2));
-  expect(calls(request, "/admin/procurement/manual-purchases")[1]).toMatchObject({ paymentRef: "FT123", overCapReason: "Nhóm thử cần gấp" });
+  await waitFor(() => expect(calls(request, "/admin/procurement/manual-purchases")).toHaveLength(1));
+  const sent = calls(request, "/admin/procurement/manual-purchases")[0] as Record<string, unknown>;
+  expect(sent).toEqual({ offerId: uuid(30), quantity: 1, paidMinor: "450000", currency: "VND", paymentRef: "FT123",
+    purchasedAt: expect.any(String) });
+  expect(screen.queryByLabelText("Lý do vượt hạn mức")).toBeNull();
 });
 
 it("shows sync only for API suppliers and reports a failed sync", async () => {
@@ -138,7 +134,7 @@ it("shows sync only for API suppliers and reports a failed sync", async () => {
 it("imports a purchased credential in one request bound to the purchase slot", async () => {
   const purchase = { id: uuid(50), reference: "man-abc123def456", supplierId: uuid(1), offerId: uuid(30), quantity: 2, paidMinor: "900000",
     currency: "VND", minorScale: 0, unitCostMinor: "450000", paymentRef: "FT9", purchasedAt: "2026-12-15T03:00:00Z", note: null,
-    overCapReason: null, recordedAt: "2026-12-15T03:01:00Z", supplierReferencePrefix: "khotk:man-abc123def456:",
+    recordedAt: "2026-12-15T03:01:00Z", supplierReferencePrefix: "khotk:man-abc123def456:",
     sources: [{ ordinal: 1, sourceId: uuid(60), status: "ACTIVE", name: "First" }] };
   const request = vi.spyOn(api, "request").mockImplementation(async (path, options) => {
     if (path.startsWith("/admin/procurement/catalog")) return { ...view(), manualPurchases: [purchase],

@@ -430,6 +430,7 @@ const supplierCatalogFunctions = [
   ['public.procurement_offer_drift(uuid)',null,false],
   ['public.procurement_clean_text(text,integer,boolean)',null,false],
   ['public.procurement_spend_day(date,text)',null,false],
+  ['public.procurement_automatic_day_total(date,text,uuid)',null,false],
   ['public.procurement_admin_save_supplier(uuid,uuid,jsonb)','admin',true],
   ['public.procurement_admin_add_account(uuid,uuid,jsonb)','admin',true],
   ['public.procurement_admin_save_catalog_item(uuid,uuid,jsonb)','admin',true],

@@ -143,28 +143,71 @@ test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
     }
   });
 
-  await t.test('daily spend separates actual charges, uncharged holds and supplier scope', async () => {
+  await t.test('daily cap blocks automatic purchases; manual purchases are uncapped and only reported', async () => {
     await env.approve();
+    const cap = dailyCapMinor => catalog.setSpend(actor, { dailyCapMinor, currency: 'USD', minorScale: 2, periodTimezone: 'UTC' });
     const held = await batch(await quote(env.offer, account, 1), 1);
     const charged = await batch(await quote(env.offer, account, 2), 2);
     await owner.query('UPDATE procurement_jobs SET charged_minor=750 WHERE id=$1', [charged.jobId]);
     await owner.query('UPDATE procurement_holds SET actual_minor=700 WHERE job_id=$1', [charged.jobId]);
-    await catalog.setSpend(actor, { dailyCapMinor: '2000', currency: 'USD', minorScale: 2, periodTimezone: 'UTC' });
+    await cap('1000000');
     const view = await catalog.view({});
     assert.equal(view.spendByScope.TEST.automaticMinor, '750');
     assert.equal(view.spendByScope.TEST.heldUnchargedMinor, '1000');
     assert.equal(view.spendByScope.LIVE.totalMinor, '0');
-    const prev = BigInt(view.spendByScope.TEST.totalMinor);
-    await record(live.offer, 'live-cap', { paidMinor: '2000' });
-    const exact = await record(manual.offer, 'test-exact', { paidMinor: (2000n - prev).toString() });
-    await assert.rejects(record(manual.offer, 'test-cross', { paidMinor: '1' }), { reason: 'DAILY_CAP_EXCEEDED' });
-    const crossed = await record(manual.offer, 'test-cross', { paidMinor: '1', overCapReason: 'Already paid' });
-    const purchases = (await catalog.view({})).manualPurchases;
-    assert.deepEqual(purchases.filter(p => [exact.id, crossed.id].includes(p.id))
-      .sort((a, b) => Number(a.previousTotalMinor) - Number(b.previousTotalMinor))
-      .map(p => [p.periodDay, p.capMinor, p.previousTotalMinor, p.overCapReason]),
-    [[view.spend.day, '2000', prev.toString(), null], [view.spend.day, '2000', '2000', 'Already paid']]);
+    // The cap counts every unreleased hold at its largest possible cost: 1000 held plus the charged job's 2000 hold.
+    const used = BigInt(view.spendByScope.TEST.automaticCapUsedMinor);
+    assert.ok(used >= 3000n, String(used));
+    await cap((used + 1000n).toString());
+    const atCap = await batch(await quote(env.offer, account, 1), 1);
+    assert.equal(atCap.state, 'PREPARING', JSON.stringify(atCap));
+    assert.deepEqual(await batch(await quote(env.offer, account, 1), 1), { state: 'UNAVAILABLE', reason: 'DAILY_CAP' });
+    // Manual purchases far over the cap are recorded without any reason and never use the automatic cap.
+    const big = await record(manual.offer, 'test-big', { paidMinor: '5000000' });
+    const liveBig = await record(live.offer, 'live-big', { paidMinor: '5000000' });
+    const after = await catalog.view({});
+    assert.equal(after.spendByScope.TEST.automaticCapUsedMinor, (used + 1000n).toString());
+    assert.equal(after.spendByScope.LIVE.automaticCapUsedMinor, '0');
+    assert.equal(after.spendByScope.LIVE.manualMinor, '5000000');
+    assert.deepEqual(after.manualPurchases.filter(p => [big.id, liveBig.id].includes(p.id)).map(p => [p.periodDay, p.paidMinor]),
+      [[view.spend.day, '5000000'], [view.spend.day, '5000000']]);
+    assert.equal('overCapReason' in after.manualPurchases[0], false);
+    await assert.rejects(catalog.recordManualPurchase(actor, { offerId: manual.offer, paymentRef: 'x', quantity: 1, paidMinor: '1',
+      currency: 'USD', purchasedAt: at(-1).toISOString(), overCapReason: 'old field' }), /Invalid request/);
     assert.ok(held.jobId);
+  });
+
+  await t.test('automatic purchase stops before dispatch on the daily cap or an insufficient wallet balance', async () => {
+    const { supplier, newWorker, drain } = env;
+    const cap = dailyCapMinor => catalog.setSpend(actor, { dailyCapMinor, currency: 'USD', minorScale: 2, periodTimezone: 'UTC' });
+    const job = async id => (await owner.query('SELECT state,last_reason FROM procurement_jobs WHERE id=$1', [id])).rows[0];
+    await owner.query("UPDATE procurement_holds SET state='RELEASED' WHERE state<>'RELEASED'");
+    await owner.query("UPDATE procurement_jobs SET state='CANCELLED' WHERE state NOT IN ('CANCELLED','CLOSED','ELIGIBLE','FAILED','UNFULFILLED')");
+    await cap('1000000');
+    supplier.wallets['wallet-1'].availableMinor = '100000';
+    const creates = supplier.commands('create').length;
+    // Opened under the cap, then the Admin lowers the cap: the dispatch check refuses and nothing is sent.
+    const capped = await batch(await quote(env.offer, account, 1), 1);
+    assert.equal(capped.state, 'PREPARING', JSON.stringify(capped));
+    await cap('999');
+    const w = newWorker('daily-cap');
+    await drain(w);
+    assert.deepEqual(await job(capped.jobId), { state: 'BUDGET_HELD', last_reason: 'DAILY_CAP' });
+    assert.equal(supplier.commands('create').length, creates);
+    assert.equal(await call('SELECT procurement_cancel_job($1,$2) AS result', [actor, capped.jobId]), true);
+    // Owner decision: when the wallet cannot pay the order, the purchase stops.
+    await cap('1000000');
+    supplier.wallets['wallet-1'].availableMinor = '500';
+    const poor = await batch(await quote(env.offer, account, 1), 1);
+    assert.equal(poor.state, 'PREPARING', JSON.stringify(poor));
+    await drain(w);
+    assert.deepEqual(await job(poor.jobId), { state: 'BUDGET_HELD', last_reason: 'INSUFFICIENT_BALANCE' });
+    assert.equal(supplier.commands('create').length, creates);
+    // Once the cap allows it again the held job is sent: the refusal only waits, it never loses the order.
+    supplier.wallets['wallet-1'].availableMinor = '100000';
+    await drain(w);
+    assert.equal(supplier.commands('create').length, creates + 1);
+    await owner.query("UPDATE procurement_holds SET state='RELEASED' WHERE state<>'RELEASED'");
   });
 
   await t.test('MANUAL supplier cannot enter automatic policy, quote or batch paths', async () => {
@@ -198,7 +241,7 @@ test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
     assert.equal((await batch(priorQuote, 2)).reason, 'QUANTITY_OUT_OF_RANGE');
     await owner.query('UPDATE procurement_catalog_items SET min_quantity=1 WHERE id=$1', [item]);
     assert.equal(await buyerOffer(), offer.id);
-    assert.equal((await batch(priorQuote, 2)).state, 'PREPARING');
+    const lastBatch = await batch(priorQuote, 2); assert.equal(lastBatch.state, 'PREPARING', JSON.stringify(lastBatch));
   });
 });
 
@@ -294,7 +337,7 @@ test('3.8 supplier catalog, offers, spend cap and manual purchases', { timeout: 
   await owner.query('UPDATE procurement_catalog_items SET available=false WHERE id=$1', [fixtureItem]);
   assert.equal(await value(owner, 'SELECT procurement_offer_drift($1) AS result', [preferred]), 'CATALOG_UNAVAILABLE');
 
-  // Daily cap 500,000 VND counts manual purchases in the cap currency; over the cap a reason is required.
+  // The 500,000 VND daily cap is for automatic purchases only: manual purchases past it are recorded without a reason.
   const vndItem = (await call('SELECT procurement_admin_save_catalog_item($1,$2,$3) AS result', [actor, manual.id,
     { category: 'Claude', code: 'PRO-VND', title: 'Claude Pro', unitMinor: '300000', currency: 'VND', minorScale: 0 }])).id;
   await owner.query("INSERT INTO source_adapter_policies VALUES ('catalog',$1,'direct',2,$2,true)", [realm, publicEndpoint]);
@@ -307,12 +350,9 @@ test('3.8 supplier catalog, offers, spend cap and manual purchases', { timeout: 
   assert.equal(first.ok, true);
   assert.equal((await purchase({ paidMinor: '300000', paymentRef: 'FT001' })).replayed, true);
   await rejects(purchase({ paidMinor: '310000', paymentRef: 'FT001' }), /different details/);
-  const over = await purchase({ paidMinor: '300000', paymentRef: 'FT002' });
-  assert.equal(over.ok, false);
-  assert.equal(over.reason, 'DAILY_CAP_EXCEEDED');
-  assert.equal(over.spend.manualMinor, '300000');
-  const forced = await purchase({ paidMinor: '300000', paymentRef: 'FT002', overCapReason: 'Khách nhóm thử cần gấp' });
-  assert.equal(forced.ok, true);
+  const past = await purchase({ paidMinor: '300000', paymentRef: 'FT002' });
+  assert.equal(past.ok, true);
+  assert.equal(past.replayed, false);
   await rejects(purchase({ paidMinor: '1', paymentRef: 'FT003', currency: 'USD' }), /Currency must match/);
   await rejects(purchase({ paidMinor: '1', paymentRef: 'FT004', purchasedAt: at(86400).toISOString() }), /out of range/);
   const spend = (await call('SELECT procurement_catalog_view(50) AS result')).spendByScope.TEST;
@@ -336,7 +376,7 @@ test('3.8 supplier catalog, offers, spend cap and manual purchases', { timeout: 
   await rejects(link(await purchasedSource('khotk:man-000000000000:1')), /does not match/);
   await rejects(link(await purchasedSource(null, 'MANUAL')), /does not match/);
   await rejects(link(await purchasedSource(prefix + '2')), /already linked/);
-  await rejects(call('SELECT procurement_link_manual_source($1,$2,$3) AS result', [actor, forced.id, good]), /another purchase/);
+  await rejects(call('SELECT procurement_link_manual_source($1,$2,$3) AS result', [actor, past.id, good]), /another purchase/);
   const listed = (await call('SELECT procurement_catalog_view(50) AS result')).manualPurchases.find(m => m.id === first.id);
   assert.equal(listed.sources.length, 1);
   assert.equal(listed.unitCostMinor, '300000');
@@ -420,9 +460,9 @@ test('3.8 Admin catalog service: connector sync, refusal codes, validation', { t
   const offer = await service.createOffer(actor, { catalogItemId: vnd.id, productId: product, planVersionIds: [version], ...template, adapterVersion: 3 });
   const now = new Date().toISOString();
   await service.recordManualPurchase(actor, { offerId: offer.id, quantity: 1, paidMinor: '450000', currency: 'VND', paymentRef: 'FT1', purchasedAt: now });
-  assert.deepEqual(await failure(service.recordManualPurchase(actor, { offerId: offer.id, quantity: 1, paidMinor: '450000', currency: 'VND',
-    paymentRef: 'FT2', purchasedAt: now })), [409, 'procurement_daily_cap_exceeded']);
-  assert.equal(await value(owner, "SELECT count(*)::int AS result FROM procurement_manual_purchases"), 1);
+  // 900,000 VND manual spend in one day passes the 500,000 VND cap: manual purchases are not capped.
+  await service.recordManualPurchase(actor, { offerId: offer.id, quantity: 1, paidMinor: '450000', currency: 'VND', paymentRef: 'FT2', purchasedAt: now });
+  assert.equal(await value(owner, "SELECT count(*)::int AS result FROM procurement_manual_purchases"), 2);
   const audit = (await owner.query("SELECT action FROM admin_audit_logs WHERE action LIKE 'procurement.%' ORDER BY created_at")).rows.map(r => r.action);
   for (const action of ['procurement.catalog.sync', 'procurement.supplier.create', 'procurement.catalog.save', 'procurement.offer.create',
     'procurement.manual_purchase.record']) assert.ok(audit.includes(action), action);

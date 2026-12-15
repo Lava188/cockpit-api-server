@@ -306,3 +306,10 @@ Task 3.5 dùng checkpoint 045. Staging bền vững được ghi nhận lần cu
 Pilot chạy trên cơ sở dữ liệu bền vững `shop_tns_telegram_pilot`, dùng bot Telegram thông thường và một Buyer, một Plan Version, một lượt giữ chỗ với mức trần XTR do Owner duyệt. Mặc định tắt tiếp nhận thanh toán. Trong **Orders & Payments → Telegram**, xem **Checkouts**, **Payment evidence** và **Pilot status** để theo dõi thanh toán, giao gói, xử lý lịch sử Stars và hoàn tiền.
 
 Khi đã ghi nhận thanh toán, tắt tiếp nhận thanh toán mới và giữ bot cùng cơ sở dữ liệu để đối soát, giao gói, cấp lại khóa và hỗ trợ. Lưu bản sao đã thử khôi phục. Việc hoàn tiền cần thao tác Admin được ghi Audit và thu hồi quyền truy cập của gói. Chỉ ghi nhận hoàn tiền đã xác minh khi có xác nhận Telegram. Không đưa khóa, token hoặc dữ liệu khách hàng vào báo cáo. [Quy trình pilot và nâng cấp staging riêng](task-3.6-commercial-telegram-pilot.md)
+
+## Task 3.8 — Danh mục nhà cung cấp, hạn mức mua và địa chỉ Gateway
+
+- **Địa chỉ Gateway cho khách:** Owner chọn tên miền gốc `napihub.com`. Đặt `CUSTOMER_GATEWAY_BASE_URL=https://napihub.com/v1` khi tên miền đã trỏ về máy chủ và có HTTPS. Phần `/v1` là bắt buộc: cùng một Backend phục vụ `/v1` (Gateway), `/shop`, `/admin` và `/payments/sepay/webhook`, nên không cần tên miền con `api.`.
+- **Hạn mức mua tự động:** mặc định 500.000 VND mỗi ngày (giờ Việt Nam), tính chung mọi nhà cung cấp mua qua API, tách riêng nguồn bán thật và nguồn thử nghiệm. Một lần mua tự động làm vượt hạn mức sẽ bị chặn (`DAILY_CAP`), kiểm tra cả lúc tạo đơn và ngay trước khi gửi cho nhà cung cấp. Đơn bị chặn được giữ chờ, không gửi đi. Đổi hạn mức ở tab **Mua thủ công → Đổi hạn mức**. Ví bằng tiền tệ khác chỉ chịu trần theo chính sách của từng tài khoản (`PERIOD_CAP`).
+- **Số dư không đủ:** khi số dư ví nhà cung cấp (trừ các khoản đang giữ) không đủ trả đơn, lần mua dừng lại (`INSUFFICIENT_BALANCE`) và không gửi đi.
+- **Mua thủ công:** không bị giới hạn và không cần nhập lý do. Mỗi lần mua vẫn được ghi theo ngày và hiện trong báo cáo chi trong ngày.

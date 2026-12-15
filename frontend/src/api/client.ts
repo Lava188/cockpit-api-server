@@ -61,7 +61,7 @@ export const procurementErrors: Record<string, string> = {
   procurement_source_already_linked: "Nguồn này đã gắn với một lần mua khác.",
   procurement_source_mismatch: "Nguồn không khớp lần mua (sai sản phẩm, loại nguồn hoặc tham chiếu).",
   procurement_purchase_fully_linked: "Lần mua này đã nhập đủ số nguồn.",
-  procurement_daily_cap_exceeded: "Khoản này làm vượt hạn mức chi trong ngày. Hãy nhập lý do để ghi nhận.",
+  procurement_daily_cap: "Mua tự động bị chặn: khoản này làm vượt hạn mức chi tự động trong ngày.",
   procurement_supplier_catalog_unavailable: "Không đọc được danh mục nhà cung cấp. Danh mục hiện tại được giữ nguyên.",
   procurement_quantity_out_of_range: "Số lượng nằm ngoài giới hạn mua của mặt hàng.",
   procurement_catalog_snapshot_stale: "Đã có lần đồng bộ mới hơn. Danh mục hiện tại được giữ nguyên.",

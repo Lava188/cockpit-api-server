@@ -1,0 +1,136 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { App } from "antd";
+import { MemoryRouter } from "react-router";
+import { afterEach, expect, it, vi } from "vitest";
+import { ApiError, api } from "../../api/client";
+import { SupplierCatalog, formatMoney, toMinor, type CatalogView } from "./SupplierCatalog";
+
+const uuid = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
+const policy = { provider: "openai", realm: "prod", adapter: "direct", adapterVersion: 1, baseUrl: "https://api.example.test/v1" };
+const item = (n: number, category: string, code: string, unitMinor: string) => ({ id: uuid(n), category, code, title: code + " title",
+  unitMinor, currency: "VND", minorScale: 0, minQuantity: 1, maxQuantity: 10, available: true, origin: "MANUAL_ENTRY" as const,
+  revision: 1, lastSeenAt: "2026-12-15T03:00:00Z" });
+const view = (): CatalogView => ({
+  connectors: [],
+  suppliers: [
+    { id: uuid(1), code: "khotk", name: "Kho tài khoản", websiteUrl: "https://khotaikhoan.net/", purchaseMode: "MANUAL", connector: "manual",
+      environment: "LIVE", accounts: 0, lastSyncAt: null,
+      items: [item(11, "ChatGPT", "PLUS-1M", "450000"), item(12, "Claude", "PRO-1M", "600000")] },
+    { id: uuid(2), code: "skyw", name: "Sky World", websiteUrl: null, purchaseMode: "API", connector: "skyw", environment: "LIVE",
+      accounts: 1, lastSyncAt: null, items: [item(21, "ChatGPT", "GPT-BIZ", "300000")] },
+  ],
+  offers: [{ id: uuid(30), supplierId: uuid(1), sku: "PLUS-1M", title: "ChatGPT Plus", currency: "VND", minorScale: 0, productId: uuid(40),
+    planVersionIds: [uuid(41)], catalogItemId: uuid(11), approvedUnitMinor: "400000", priority: 5, ...policy,
+    drift: "CATALOG_PRICE_CHANGED", currentUnitMinor: "450000" }],
+  adapterPolicies: [policy],
+  products: [{ id: uuid(40), name: "ChatGPT", versions: [{ id: uuid(41), planName: "Plus 1 tháng", version: 1, status: "PUBLISHED" },
+    { id: uuid(42), planName: "Plus 3 tháng", version: 2, status: "PUBLISHED" }] }],
+  spend: { day: "2026-12-15", currency: "VND", minorScale: 0, timezone: "Asia/Ho_Chi_Minh", capMinor: "500000",
+    automaticMinor: "0", manualMinor: "300000", totalMinor: "300000" },
+  manualPurchases: [],
+});
+
+function mount(handler: (path: string, body: unknown) => unknown) {
+  const request = vi.spyOn(api, "request").mockImplementation(async (path, options) => {
+    if (path.startsWith("/admin/procurement/catalog")) return view();
+    return handler(path, options?.body);
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<MemoryRouter><QueryClientProvider client={client}><App><SupplierCatalog /></App></QueryClientProvider></MemoryRouter>);
+  return request;
+}
+async function choose(label: string, option: string) {
+  const dialog = screen.queryByRole("dialog");
+  const scope = dialog ? within(dialog) : screen;
+  fireEvent.mouseDown((await scope.findAllByLabelText(label))[0]);
+  const matches = await screen.findAllByTitle(option);
+  fireEvent.click(matches[matches.length - 1]);
+}
+const calls = (request: ReturnType<typeof mount>, path: string) =>
+  request.mock.calls.filter(([p]) => p === path).map(([, options]) => options?.body);
+
+afterEach(() => vi.restoreAllMocks());
+
+it("formats VND and parses typed amounts exactly", () => {
+  expect(formatMoney("450000", 0, "VND")).toBe("450.000 VND");
+  expect(formatMoney("1205", 2, "USD")).toBe("12,05 USD");
+  expect(toMinor("450000", 0)).toBe("450000");
+  expect(toMinor("12,5", 2)).toBe("1250");
+  expect(toMinor("12.345", 2)).toBeNull();
+  expect(toMinor("1,5", 0)).toBeNull();
+  expect(toMinor("-1", 0)).toBeNull();
+});
+
+it("creates an offer through Supplier → category → item and clears stale choices", async () => {
+  const request = mount(() => ({ id: uuid(99) }));
+  fireEvent.click(await screen.findByRole("tab", { name: "Gói nguồn" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Tạo gói nguồn" }));
+  const drawer = await screen.findByRole("dialog");
+  await choose("Nhà cung cấp", "Kho tài khoản · Mua thủ công");
+  await choose("Phân loại", "Claude");
+  await choose("Mặt hàng", "PRO-1M – PRO-1M title – 600.000 VND");
+  // Changing the category clears the item picked under the old one.
+  await choose("Phân loại", "ChatGPT");
+  expect(within(drawer).queryByText("PRO-1M – PRO-1M title – 600.000 VND")).toBeNull();
+  await choose("Mặt hàng", "PLUS-1M – PLUS-1M title – 450.000 VND");
+  await choose("Sản phẩm của shop", "ChatGPT");
+  await choose("Gói bán dùng nguồn này", "Plus 3 tháng v2");
+  await choose("Chính sách kết nối nguồn", "openai · prod · direct v1 · https://api.example.test/v1");
+  fireEvent.click(within(drawer).getByRole("button", { name: "Tạo gói nguồn" }));
+  await waitFor(() => expect(calls(request, "/admin/procurement/offers")).toHaveLength(1));
+  expect(calls(request, "/admin/procurement/offers")[0]).toEqual({ catalogItemId: uuid(11), productId: uuid(40),
+    planVersionIds: [uuid(42)], priority: 100, ...policy });
+});
+
+it("re-approves a changed price with the price the Admin saw", async () => {
+  const request = mount(() => ({}));
+  fireEvent.click(await screen.findByRole("tab", { name: "Gói nguồn" }));
+  expect(await screen.findByText("Giá đã thay đổi")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Duyệt lại giá" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Duyệt giá mới" }));
+  await waitFor(() => expect(calls(request, `/admin/procurement/offers/${uuid(30)}`)).toEqual([
+    { approveCurrentPrice: true, expectedUnitMinor: "450000" }]));
+});
+
+it("asks for a reason when a manual purchase crosses the daily cap, then sends it", async () => {
+  let attempt = 0;
+  const request = mount(path => {
+    if (path !== "/admin/procurement/manual-purchases") throw new Error("Unexpected " + path);
+    attempt += 1;
+    if (attempt === 1) throw new ApiError(409, "Vượt hạn mức", "procurement_daily_cap_exceeded");
+    return { reference: "man-abc", replayed: false };
+  });
+  fireEvent.click(await screen.findByRole("tab", { name: "Mua thủ công" }));
+  expect(await screen.findAllByText("300.000 VND", { selector: "strong" })).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Ghi nhận mua thủ công" }));
+  const drawer = await screen.findByRole("dialog");
+  await choose("Nhà cung cấp", "Kho tài khoản");
+  await choose("Gói nguồn đã mua", "PLUS-1M – ChatGPT Plus");
+  fireEvent.change(within(drawer).getByLabelText(/Số tiền đã trả/), { target: { value: "450000" } });
+  fireEvent.change(within(drawer).getByLabelText("Mã giao dịch ngân hàng"), { target: { value: "FT123" } });
+  fireEvent.click(within(drawer).getByRole("button", { name: "Ghi nhận" }));
+  expect(await within(drawer).findByText("Vượt hạn mức chi trong ngày")).toBeTruthy();
+  const first = calls(request, "/admin/procurement/manual-purchases")[0] as Record<string, unknown>;
+  expect(first).toMatchObject({ offerId: uuid(30), quantity: 1, paidMinor: "450000", currency: "VND", paymentRef: "FT123" });
+  expect(first.overCapReason).toBeUndefined();
+  fireEvent.change(within(drawer).getByLabelText("Lý do vượt hạn mức"), { target: { value: "Nhóm thử cần gấp" } });
+  fireEvent.click(within(drawer).getByRole("button", { name: "Ghi nhận khoản đã thanh toán" }));
+  await waitFor(() => expect(calls(request, "/admin/procurement/manual-purchases")).toHaveLength(2));
+  expect(calls(request, "/admin/procurement/manual-purchases")[1]).toMatchObject({ paymentRef: "FT123", overCapReason: "Nhóm thử cần gấp" });
+});
+
+it("shows sync only for API suppliers and reports a failed sync", async () => {
+  mount(path => {
+    if (path === `/admin/procurement/suppliers/${uuid(2)}/sync`)
+      throw new ApiError(503, "Không đọc được danh mục nhà cung cấp. Danh mục hiện tại được giữ nguyên.", "procurement_supplier_catalog_unavailable");
+    throw new Error("Unexpected " + path);
+  });
+  const rows = await screen.findAllByRole("row");
+  const manual = rows.find(row => within(row).queryByText("Kho tài khoản"))!;
+  expect(within(manual).queryByRole("button", { name: "Đồng bộ danh mục" })).toBeNull();
+  expect(within(manual).getByRole("button", { name: "Thêm mặt hàng" })).toBeTruthy();
+  const api = rows.find(row => within(row).queryByText("Sky World"))!;
+  fireEvent.click(within(api).getByRole("button", { name: "Đồng bộ danh mục" }));
+  expect(await screen.findByText("Không đọc được danh mục nhà cung cấp. Danh mục hiện tại được giữ nguyên.")).toBeTruthy();
+});

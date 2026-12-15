@@ -1,0 +1,593 @@
+import { useRef, useState } from "react";
+import { Alert, App, Button, Drawer, Form, Input, InputNumber, Modal, Select, Space, Table, Tabs, Tag } from "antd";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router";
+import { api, ApiError, errorText } from "../../api/client";
+import type { ServiceTier } from "../../api/contracts";
+import { ErrorState } from "../../components/shared";
+import { parseOperatorTime } from "../../time";
+import { useCatalogOptions } from "../catalog/queries";
+import { option } from "../catalog/shared";
+import { when } from "../commerce/shared";
+import { sourceKey, useSourceRefresh } from "./data";
+import { SourceActionError, SourceNameField, SourceValidationModel } from "./Lifecycle";
+
+// Task 3.8: suppliers, their catalog, catalog-backed offers with priority, daily spend and manual purchases.
+// Real Admin API only (/admin/procurement/catalog and friends).
+export interface CatalogItem { id: string; category: string; code: string; title: string; unitMinor: string; currency: string;
+  minorScale: number; minQuantity: number; maxQuantity: number; available: boolean; origin: "MANUAL_ENTRY" | "CONNECTOR_SYNC";
+  revision: number; lastSeenAt: string }
+export interface Supplier { id: string; code: string; name: string; websiteUrl: string | null; purchaseMode: "API" | "MANUAL";
+  connector: string; environment: "FIXTURE" | "SANDBOX" | "LIVE"; accounts: number; lastSyncAt: string | null; items: CatalogItem[] }
+export interface CatalogOffer { id: string; supplierId: string; sku: string; title: string; currency: string; minorScale: number;
+  productId: string; planVersionIds: string[]; catalogItemId: string | null; approvedUnitMinor: string | null; priority: number;
+  provider: string; realm: string; adapter: string; adapterVersion: number; baseUrl: string; drift: string | null;
+  currentUnitMinor: string | null }
+interface AdapterPolicy { provider: string; realm: string; adapter: string; adapterVersion: number; baseUrl: string }
+interface ProductOption { id: string; name: string; versions: { id: string; planName: string; version: number; status: string }[] }
+interface Spend { day: string; currency: string; minorScale: number; timezone: string; capMinor: string; automaticMinor: string;
+  manualMinor: string; totalMinor: string }
+export interface ManualPurchase { id: string; reference: string; supplierId: string; offerId: string; quantity: number; paidMinor: string;
+  currency: string; minorScale: number; unitCostMinor: string; paymentRef: string; purchasedAt: string; note: string | null;
+  overCapReason: string | null; recordedAt: string; supplierReferencePrefix: string;
+  sources: { ordinal: number; sourceId: string; status: string; name: string }[] }
+export interface CatalogView { suppliers: Supplier[]; offers: CatalogOffer[]; adapterPolicies: AdapterPolicy[]; products: ProductOption[];
+  spend: Spend; manualPurchases: ManualPurchase[]; connectors: string[] }
+
+export const catalogKey = [sourceKey, "procurement", "catalog"];
+
+// Minor units as text, grouped by thousands (VND 450000 -> "450.000 VND").
+export function formatMoney(minor: string | null | undefined, scale: number, currency: string) {
+  if (minor === null || minor === undefined) return "—";
+  const value = BigInt(minor);
+  const negative = value < 0n;
+  const digits = (negative ? -value : value).toString().padStart(scale + 1, "0");
+  const whole = (scale ? digits.slice(0, -scale) : digits).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  return `${negative ? "-" : ""}${whole}${scale ? "," + digits.slice(-scale) : ""} ${currency}`;
+}
+// Major units typed by the Admin ("450000", "12,5", "12.50") to minor units; null when not exact at this scale.
+export function toMinor(text: string, scale: number): string | null {
+  const match = /^(\d{1,18})(?:[.,](\d+))?$/.exec(text.trim());
+  if (!match) return null;
+  const fraction = match[2] ?? "";
+  if (fraction.length > scale) return null;
+  return BigInt(match[1] + fraction.padEnd(scale, "0")).toString();
+}
+const modes = { API: "Qua API", MANUAL: "Mua thủ công" } as const;
+const environments = { FIXTURE: "Thử nghiệm (fixture)", SANDBOX: "Sandbox", LIVE: "Bán thật" } as const;
+const drifts: Record<string, string> = {
+  CATALOG_PRICE_CHANGED: "Giá đã thay đổi", CATALOG_UNAVAILABLE: "Không còn bán", CATALOG_TERMS_CHANGED: "Điều khoản đã đổi",
+};
+const itemLabel = (item: CatalogItem) => `${item.code} – ${item.title} – ${formatMoney(item.unitMinor, item.minorScale, item.currency)}`;
+const policyKey = (p: AdapterPolicy) => JSON.stringify([p.provider, p.realm, p.adapter, p.adapterVersion, p.baseUrl]);
+const minorRule = (scale: () => number) => ({ validator: (_: unknown, value?: string) =>
+  value && toMinor(value, scale()) !== null ? Promise.resolve() : Promise.reject(new Error("Nhập số tiền hợp lệ.")) });
+
+function useCatalogData() {
+  const revision = api.sessionRevision();
+  return useQuery({
+    queryKey: [...catalogKey, revision], refetchInterval: 30000,
+    queryFn: ({ signal }) => api.request<CatalogView>("/admin/procurement/catalog?limit=50", { signal }),
+  });
+}
+function useRefresh() {
+  const client = useQueryClient();
+  // The procurement overview shows offers and spend too.
+  return () => client.invalidateQueries({ queryKey: [sourceKey, "procurement"] });
+}
+
+export function SupplierCatalog() {
+  const query = useCatalogData();
+  return <section className="surface commerce-section" aria-label="Nhà cung cấp và danh mục">
+    <h2>Nhà cung cấp và danh mục</h2>
+    {query.isError && <ErrorState error={query.error} retry={() => void query.refetch()} />}
+    {query.data === undefined ? !query.isError && <p role="status">Đang tải…</p> : <Tabs items={[
+      { key: "suppliers", label: "Nhà cung cấp", children: <Suppliers data={query.data} /> },
+      { key: "catalog", label: "Danh mục", children: <Catalog data={query.data} /> },
+      { key: "offers", label: "Gói nguồn", children: <Offers data={query.data} /> },
+      { key: "manual", label: "Mua thủ công", children: <ManualPurchases data={query.data} /> },
+    ]} />}
+  </section>;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Suppliers
+// ---------------------------------------------------------------------------------------------------------------
+type SupplierAction = { kind: "create" } | { kind: "edit"; supplier: Supplier } | { kind: "account"; supplier: Supplier }
+  | { kind: "item"; supplier: Supplier; item?: CatalogItem };
+
+function Suppliers({ data }: { data: CatalogView }) {
+  const [action, setAction] = useState<SupplierAction | null>(null);
+  const { message } = App.useApp();
+  const refresh = useRefresh();
+  const sync = useMutation({
+    mutationFn: (id: string) => api.request<{ items: number; added: number; priceChanged: number; unavailable: number }>(
+      `/admin/procurement/suppliers/${id}/sync`, { method: "POST", body: {} }),
+    onSuccess: result => {
+      void refresh();
+      void message.success(`Đã đồng bộ ${result.items} mặt hàng: ${result.added} mới, ${result.priceChanged} đổi giá, ${result.unavailable} ngừng bán.`);
+    },
+  });
+  return <>
+    <Space style={{ marginBottom: 12 }}>
+      <Button type="primary" onClick={() => setAction({ kind: "create" })}>Thêm nhà cung cấp</Button>
+    </Space>
+    {sync.isError && <Alert type="error" showIcon title={errorText(sync.error)} />}
+    <Table size="small" rowKey="id" pagination={false} dataSource={data.suppliers} scroll={{ x: 900 }}
+      locale={{ emptyText: "Chưa có nhà cung cấp. Bấm “Thêm nhà cung cấp”." }}
+      columns={[
+        { title: "Nhà cung cấp", render: (_, s) => <><strong>{s.name}</strong> <span>({s.code})</span>
+          {s.websiteUrl && <div><a href={s.websiteUrl} target="_blank" rel="noreferrer noopener">{s.websiteUrl}</a></div>}</> },
+        { title: "Hình thức mua", render: (_, s) => <Tag color={s.purchaseMode === "API" ? "blue" : "default"}>{modes[s.purchaseMode]}</Tag> },
+        { title: "Môi trường", render: (_, s) => environments[s.environment] },
+        { title: "Kết nối", render: (_, s) => s.purchaseMode === "MANUAL" ? "—"
+          : data.connectors.includes(s.connector) ? s.connector : <Tag color="orange">{s.connector}: chưa cấu hình</Tag> },
+        { title: "Mặt hàng", render: (_, s) => `${s.items.filter(i => i.available).length} đang bán / ${s.items.length}` },
+        { title: "Đồng bộ gần nhất", render: (_, s) => s.purchaseMode === "API" ? (s.lastSyncAt ? when(s.lastSyncAt) : "Chưa đồng bộ") : "—" },
+        { title: "Thao tác", render: (_, s) => <Space wrap>
+          <Button size="small" onClick={() => setAction({ kind: "edit", supplier: s })}>Sửa</Button>
+          {s.purchaseMode === "API" ? <>
+            <Button size="small" onClick={() => setAction({ kind: "account", supplier: s })}>Thêm tài khoản</Button>
+            <Button size="small" loading={sync.isPending && sync.variables === s.id} disabled={sync.isPending}
+              onClick={() => sync.mutate(s.id)}>Đồng bộ danh mục</Button>
+          </> : <Button size="small" onClick={() => setAction({ kind: "item", supplier: s })}>Thêm mặt hàng</Button>}
+        </Space> },
+      ]} />
+    {action?.kind === "create" && <SupplierForm close={() => setAction(null)} />}
+    {action?.kind === "edit" && <SupplierForm supplier={action.supplier} close={() => setAction(null)} />}
+    {action?.kind === "account" && <AccountForm supplier={action.supplier} close={() => setAction(null)} />}
+    {action?.kind === "item" && <ItemForm supplier={action.supplier} item={action.item} close={() => setAction(null)} />}
+  </>;
+}
+
+function SupplierForm({ supplier, close }: { supplier?: Supplier; close: () => void }) {
+  const [form] = Form.useForm();
+  const mode = Form.useWatch("purchaseMode", form);
+  const refresh = useRefresh();
+  const save = useMutation({
+    mutationFn: (values: Record<string, unknown>) => supplier
+      ? api.request(`/admin/procurement/suppliers/${supplier.id}`, { method: "POST",
+        body: { name: values.name, websiteUrl: (values.websiteUrl as string)?.trim() || null } })
+      : api.request("/admin/procurement/suppliers", { method: "POST", body: {
+        code: values.code, name: values.name, purchaseMode: values.purchaseMode, environment: values.environment,
+        ...((values.websiteUrl as string)?.trim() ? { websiteUrl: (values.websiteUrl as string).trim() } : {}),
+        ...(values.purchaseMode === "API" ? { connector: values.connector } : {}) } }),
+    onSuccess: () => { void refresh(); close(); },
+  });
+  return <Drawer open title={supplier ? "Sửa nhà cung cấp" : "Thêm nhà cung cấp"} size={480} onClose={close}
+    footer={<Space><Button onClick={close}>Hủy</Button>
+      <Button type="primary" loading={save.isPending} onClick={() => form.submit()}>Lưu</Button></Space>}>
+    <Form form={form} layout="vertical" disabled={save.isPending} onFinish={values => save.mutate(values)}
+      initialValues={supplier ? { name: supplier.name, websiteUrl: supplier.websiteUrl ?? "" } : { purchaseMode: "MANUAL", environment: "LIVE" }}>
+      {save.isError && <Alert type="error" showIcon title={errorText(save.error)} />}
+      {!supplier && <Form.Item name="code" label="Mã nhà cung cấp" extra="Chữ thường, số, gạch ngang. Không đổi được sau khi tạo."
+        rules={[{ required: true, pattern: /^[a-z][a-z0-9_-]{0,39}$/, message: "Bắt đầu bằng chữ thường; chỉ chữ thường, số, - và _." }]}>
+        <Input maxLength={40} />
+      </Form.Item>}
+      <Form.Item name="name" label="Tên hiển thị" rules={[{ required: true, whitespace: true }]}><Input maxLength={120} /></Form.Item>
+      <Form.Item name="websiteUrl" label="Trang web" rules={[{ type: "url", message: "Nhập địa chỉ https hợp lệ." },
+        { pattern: /^(|https:\/\/.*)$/, message: "Chỉ chấp nhận địa chỉ https." }]}>
+        <Input maxLength={300} inputMode="url" placeholder="https://khotaikhoan.net/" />
+      </Form.Item>
+      {!supplier && <>
+        <Form.Item name="purchaseMode" label="Hình thức mua" extra="Mua thủ công: admin tự mua rồi nhập nguồn. Qua API: hệ thống mua tự động (cần bộ kết nối).">
+          <Select options={Object.entries(modes).map(([value, label]) => ({ value, label }))} />
+        </Form.Item>
+        {mode === "API" && <Form.Item name="connector" label="Khóa kết nối" extra="Tên bộ kết nối trong cấu hình PROCUREMENT_CONNECTORS của Backend."
+          rules={[{ required: true, pattern: /^[a-z][a-z0-9_-]{0,39}$/, message: "Chữ thường, số, - và _." }]}>
+          <Input maxLength={40} />
+        </Form.Item>}
+        <Form.Item name="environment" label="Môi trường" extra="Không đổi được sau khi tạo. Thử nghiệm chỉ cấp nguồn cho phạm vi test.">
+          <Select options={Object.entries(environments).map(([value, label]) => ({ value, label }))} />
+        </Form.Item>
+      </>}
+    </Form>
+  </Drawer>;
+}
+
+function AccountForm({ supplier, close }: { supplier: Supplier; close: () => void }) {
+  const [form] = Form.useForm();
+  const refresh = useRefresh();
+  const save = useMutation({
+    mutationFn: (values: Record<string, unknown>) => api.request(`/admin/procurement/suppliers/${supplier.id}/accounts`, { method: "POST",
+      body: { ...values, minorScale: Number(values.minorScale) } }),
+    onSuccess: () => { void refresh(); close(); },
+  });
+  return <Drawer open title={`Thêm tài khoản mua hàng · ${supplier.name}`} size={480} onClose={close}
+    footer={<Space><Button onClick={close}>Hủy</Button>
+      <Button type="primary" loading={save.isPending} onClick={() => form.submit()}>Lưu</Button></Space>}>
+    <Form form={form} layout="vertical" disabled={save.isPending} onFinish={values => save.mutate(values)}
+      initialValues={{ currency: "VND", minorScale: 0 }}>
+      {save.isError && <Alert type="error" showIcon title={errorText(save.error)} />}
+      <p>Không nhập mật khẩu hay khóa ở đây. Thông tin đăng nhập nằm trong cấu hình bộ kết nối trên máy chủ.</p>
+      {[["accountRef", "Mã tài khoản"], ["walletRef", "Mã ví nhà cung cấp"]].map(([name, label]) =>
+        <Form.Item key={name} name={name} label={label} rules={[{ required: true, pattern: /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/, message: "Chỉ chữ, số và . _ : / -" }]}>
+          <Input maxLength={128} />
+        </Form.Item>)}
+      <Form.Item name="label" label="Tên gợi nhớ" rules={[{ required: true, whitespace: true }]}><Input maxLength={120} /></Form.Item>
+      <Space>
+        <Form.Item name="currency" label="Tiền tệ của ví" rules={[{ required: true, pattern: /^[A-Z][A-Z0-9]{2,7}$/ }]}><Input maxLength={8} /></Form.Item>
+        <Form.Item name="minorScale" label="Số chữ số thập phân" rules={[{ required: true }]}><InputNumber min={0} max={8} /></Form.Item>
+      </Space>
+    </Form>
+  </Drawer>;
+}
+
+function ItemForm({ supplier, item, close }: { supplier: Supplier; item?: CatalogItem; close: () => void }) {
+  const [form] = Form.useForm();
+  const refresh = useRefresh();
+  const scale = Form.useWatch("minorScale", form) ?? item?.minorScale ?? 0;
+  const save = useMutation({
+    mutationFn: (values: Record<string, unknown>) => api.request(`/admin/procurement/suppliers/${supplier.id}/catalog-items`, { method: "POST",
+      body: { category: values.category, code: values.code, title: values.title, currency: values.currency,
+        minorScale: Number(values.minorScale), unitMinor: toMinor(String(values.price), Number(values.minorScale)),
+        minQuantity: Number(values.minQuantity), maxQuantity: Number(values.maxQuantity), available: values.available } }),
+    onSuccess: () => { void refresh(); close(); },
+  });
+  const categories = [...new Set(supplier.items.map(i => i.category))];
+  return <Drawer open title={`${item ? "Sửa" : "Thêm"} mặt hàng · ${supplier.name}`} size={480} onClose={close}
+    footer={<Space><Button onClick={close}>Hủy</Button>
+      <Button type="primary" loading={save.isPending} onClick={() => form.submit()}>Lưu</Button></Space>}>
+    <Form form={form} layout="vertical" disabled={save.isPending} onFinish={values => save.mutate(values)}
+      initialValues={item ? { ...item, price: formatMoney(item.unitMinor, item.minorScale, "").trim().replaceAll(".", "") }
+        : { currency: "VND", minorScale: 0, minQuantity: 1, maxQuantity: 1000, available: true }}>
+      {save.isError && <Alert type="error" showIcon title={errorText(save.error)} />}
+      <Form.Item name="category" label="Phân loại" rules={[{ required: true, whitespace: true }]}
+        extra={categories.length ? `Đang có: ${categories.join(", ")}` : "Ví dụ: ChatGPT, Claude"}>
+        <Input maxLength={80} />
+      </Form.Item>
+      <Form.Item name="code" label="Mã mặt hàng" extra="Mã của nhà cung cấp; nhập lại mã cũ để sửa mặt hàng đó."
+        rules={[{ required: true, pattern: /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/, message: "Chỉ chữ, số và . _ : / -" }]}>
+        <Input maxLength={128} disabled={!!item} />
+      </Form.Item>
+      <Form.Item name="title" label="Tên mặt hàng" rules={[{ required: true, whitespace: true }]}><Input maxLength={160} /></Form.Item>
+      <Space wrap>
+        <Form.Item name="price" label="Giá mỗi đơn vị" rules={[{ required: true }, minorRule(() => Number(scale))]}><Input inputMode="decimal" /></Form.Item>
+        <Form.Item name="currency" label="Tiền tệ" rules={[{ required: true, pattern: /^[A-Z][A-Z0-9]{2,7}$/ }]}><Input maxLength={8} style={{ width: 90 }} /></Form.Item>
+        <Form.Item name="minorScale" label="Số lẻ" rules={[{ required: true }]}><InputNumber min={0} max={8} /></Form.Item>
+      </Space>
+      <Space wrap>
+        <Form.Item name="minQuantity" label="Mua tối thiểu"><InputNumber min={1} max={1000} /></Form.Item>
+        <Form.Item name="maxQuantity" label="Mua tối đa"><InputNumber min={1} max={1000} /></Form.Item>
+        <Form.Item name="available" label="Tình trạng">
+          <Select style={{ width: 140 }} options={[{ value: true, label: "Đang bán" }, { value: false, label: "Không còn bán" }]} />
+        </Form.Item>
+      </Space>
+    </Form>
+  </Drawer>;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Catalog browser: Supplier -> category -> items
+// ---------------------------------------------------------------------------------------------------------------
+function Catalog({ data }: { data: CatalogView }) {
+  const [supplierId, setSupplierId] = useState<string | undefined>(data.suppliers[0]?.id);
+  const [category, setCategory] = useState<string>();
+  const [editing, setEditing] = useState<CatalogItem | null>(null);
+  const supplier = data.suppliers.find(s => s.id === supplierId);
+  const items = (supplier?.items ?? []).filter(i => !category || i.category === category);
+  return <>
+    <Space wrap style={{ marginBottom: 12 }}>
+      <Select aria-label="Chọn nhà cung cấp" style={{ minWidth: 220 }} placeholder="Nhà cung cấp" value={supplierId}
+        options={data.suppliers.map(s => ({ value: s.id, label: s.name }))} onChange={value => { setSupplierId(value); setCategory(undefined); }} />
+      <Select aria-label="Chọn phân loại" style={{ minWidth: 200 }} allowClear placeholder="Tất cả phân loại" value={category}
+        options={[...new Set(supplier?.items.map(i => i.category))].map(value => ({ value, label: value }))} onChange={setCategory} />
+    </Space>
+    <Table size="small" rowKey="id" pagination={{ pageSize: 20 }} dataSource={items} scroll={{ x: 800 }}
+      locale={{ emptyText: supplier?.purchaseMode === "API" ? "Chưa có mặt hàng. Bấm “Đồng bộ danh mục” ở tab Nhà cung cấp." : "Chưa có mặt hàng." }}
+      columns={[
+        { title: "Phân loại", dataIndex: "category" },
+        { title: "Mã", dataIndex: "code" },
+        { title: "Tên", dataIndex: "title" },
+        { title: "Giá", render: (_, i) => formatMoney(i.unitMinor, i.minorScale, i.currency) },
+        { title: "Mua mỗi lần", render: (_, i) => `${i.minQuantity}–${i.maxQuantity}` },
+        { title: "Tình trạng", render: (_, i) => i.available ? <Tag color="green">Đang bán</Tag> : <Tag>Không còn bán</Tag> },
+        { title: "Cập nhật", render: (_, i) => `${when(i.lastSeenAt)} · ${i.origin === "CONNECTOR_SYNC" ? "đồng bộ" : "nhập tay"}` },
+        ...(supplier?.purchaseMode === "MANUAL" ? [{ title: "", render: (_: unknown, i: CatalogItem) =>
+          <Button size="small" onClick={() => setEditing(i)}>Sửa</Button> }] : []),
+      ]} />
+    {editing && supplier && <ItemForm supplier={supplier} item={editing} close={() => setEditing(null)} />}
+  </>;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Offers: catalog item -> shop package, with priority and price approval
+// ---------------------------------------------------------------------------------------------------------------
+function Offers({ data }: { data: CatalogView }) {
+  const [creating, setCreating] = useState(false);
+  const { modal } = App.useApp();
+  const refresh = useRefresh();
+  const update = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) => api.request(`/admin/procurement/offers/${id}`, { method: "POST", body }),
+    onSuccess: () => void refresh(),
+  });
+  const suppliers = new Map(data.suppliers.map(s => [s.id, s]));
+  const versions = new Map(data.products.flatMap(p => p.versions.map(v => [v.id, `${p.name} · ${v.planName} v${v.version}`] as const)));
+  const approve = (o: CatalogOffer) => modal.confirm({
+    title: "Duyệt lại giá", okText: "Duyệt giá mới", cancelText: "Hủy",
+    content: `Giá đã duyệt ${formatMoney(o.approvedUnitMinor, o.minorScale, o.currency)} → giá hiện tại ${formatMoney(o.currentUnitMinor, o.minorScale, o.currency)}. Gói nguồn sẽ được dùng lại cho mua tự động.`,
+    onOk: () => update.mutateAsync({ id: o.id, body: { approveCurrentPrice: true, expectedUnitMinor: o.currentUnitMinor } }),
+  });
+  return <>
+    <p>Mỗi gói nguồn gắn một mặt hàng của nhà cung cấp với gói bán của shop. Khi hết hàng, hệ thống mua theo thứ tự ưu tiên (số nhỏ trước).</p>
+    <Button type="primary" style={{ marginBottom: 12 }} onClick={() => setCreating(true)}>Tạo gói nguồn</Button>
+    {update.isError && <Alert type="error" showIcon title={errorText(update.error)} />}
+    <Table size="small" rowKey="id" pagination={false} dataSource={data.offers} scroll={{ x: 1000 }}
+      locale={{ emptyText: "Chưa có gói nguồn." }}
+      columns={[
+        { title: "Ưu tiên", width: 110, render: (_, o) => <InputNumber aria-label={`Ưu tiên ${o.sku}`} size="small" min={1} max={1000}
+          defaultValue={o.priority} disabled={update.isPending}
+          onBlur={event => { const value = Number(event.target.value); if (Number.isInteger(value) && value !== o.priority && value >= 1 && value <= 1000)
+            update.mutate({ id: o.id, body: { priority: value } }); }} /> },
+        { title: "Nhà cung cấp", render: (_, o) => suppliers.get(o.supplierId)?.name ?? "—" },
+        { title: "Mặt hàng", render: (_, o) => `${o.sku} – ${o.title}` },
+        { title: "Gói bán", render: (_, o) => o.planVersionIds.map(id => <div key={id}>{versions.get(id) ?? id}</div>) },
+        { title: "Giá đã duyệt", render: (_, o) => o.catalogItemId ? formatMoney(o.approvedUnitMinor, o.minorScale, o.currency) : "Đăng ký cũ" },
+        { title: "Tình trạng", render: (_, o) => o.drift ? <Space direction="vertical" size={2}>
+          <Tag color="orange">{drifts[o.drift] ?? o.drift}</Tag>
+          {o.drift === "CATALOG_PRICE_CHANGED" && <>Hiện tại: {formatMoney(o.currentUnitMinor, o.minorScale, o.currency)}
+            <Button size="small" onClick={() => approve(o)}>Duyệt lại giá</Button></>}
+        </Space> : suppliers.get(o.supplierId)?.purchaseMode === "MANUAL" ? <Tag>Chỉ mua thủ công</Tag> : <Tag color="green">Dùng được</Tag> },
+      ]} />
+    {creating && <OfferForm data={data} close={() => setCreating(false)} />}
+  </>;
+}
+
+function OfferForm({ data, close }: { data: CatalogView; close: () => void }) {
+  const [form] = Form.useForm();
+  const supplierId = Form.useWatch("supplierId", form);
+  const category = Form.useWatch("category", form);
+  const itemId = Form.useWatch("catalogItemId", form);
+  const productId = Form.useWatch("productId", form);
+  const refresh = useRefresh();
+  const supplier = data.suppliers.find(s => s.id === supplierId);
+  const available = (supplier?.items ?? []).filter(i => i.available);
+  const item = available.find(i => i.id === itemId);
+  const product = data.products.find(p => p.id === productId);
+  const save = useMutation({
+    mutationFn: (values: Record<string, unknown>) => {
+      const policy = data.adapterPolicies.find(p => policyKey(p) === values.policy);
+      return api.request("/admin/procurement/offers", { method: "POST", body: {
+        catalogItemId: values.catalogItemId, productId: values.productId, planVersionIds: values.planVersionIds,
+        priority: Number(values.priority), ...(policy ?? {}) } });
+    },
+    onSuccess: () => { void refresh(); close(); },
+  });
+  // Changing an upper selection clears the ones below it, so a stale choice is never submitted.
+  const clearBelow = (field: string) => {
+    const order = ["supplierId", "category", "catalogItemId"];
+    form.setFieldsValue(Object.fromEntries(order.slice(order.indexOf(field) + 1).map(name => [name, undefined])));
+  };
+  return <Drawer open title="Tạo gói nguồn" size={560} onClose={close}
+    footer={<Space><Button onClick={close}>Hủy</Button>
+      <Button type="primary" loading={save.isPending} onClick={() => form.submit()}>Tạo gói nguồn</Button></Space>}>
+    <Form form={form} layout="vertical" disabled={save.isPending} onFinish={values => save.mutate(values)} initialValues={{ priority: 100 }}
+      onValuesChange={changes => {
+        for (const field of ["supplierId", "category"]) if (field in changes) clearBelow(field);
+        if ("productId" in changes) form.setFieldValue("planVersionIds", []);
+      }}>
+      {save.isError && <Alert type="error" showIcon title={errorText(save.error)} />}
+      <Form.Item name="supplierId" label="Nhà cung cấp" rules={[{ required: true }]}>
+        <Select options={data.suppliers.map(s => ({ value: s.id, label: `${s.name} · ${modes[s.purchaseMode]}` }))} />
+      </Form.Item>
+      <Form.Item name="category" label="Phân loại" rules={[{ required: true }]}>
+        <Select disabled={!supplier} options={[...new Set(available.map(i => i.category))].map(value => ({ value, label: value }))} />
+      </Form.Item>
+      <Form.Item name="catalogItemId" label="Mặt hàng" rules={[{ required: true }]}>
+        <Select disabled={!category} showSearch optionFilterProp="label"
+          options={available.filter(i => i.category === category).map(i => ({ value: i.id, label: itemLabel(i) }))} />
+      </Form.Item>
+      <Form.Item name="productId" label="Sản phẩm của shop" rules={[{ required: true }]}>
+        <Select showSearch optionFilterProp="label" options={data.products.map(p => ({ value: p.id, label: p.name }))} />
+      </Form.Item>
+      <Form.Item name="planVersionIds" label="Gói bán dùng nguồn này" rules={[{ required: true, type: "array", min: 1 }]}>
+        <Select mode="multiple" disabled={!product} options={product?.versions.map(v => ({ value: v.id,
+          label: `${v.planName} v${v.version}${v.status === "DRAFT" ? " (nháp)" : ""}` }))} />
+      </Form.Item>
+      <Form.Item name="policy" label="Chính sách kết nối nguồn" rules={[{ required: true }]}
+        extra="Nhà cung cấp nguồn và địa chỉ API đã được duyệt. Nguồn mua về phải dùng đúng địa chỉ này.">
+        <Select options={data.adapterPolicies.map(p => ({ value: policyKey(p), label: `${p.provider} · ${p.realm} · ${p.adapter} v${p.adapterVersion} · ${p.baseUrl}` }))} />
+      </Form.Item>
+      <Form.Item name="priority" label="Thứ tự ưu tiên mua" extra="Số nhỏ được mua trước khi nhiều nguồn cùng phục vụ một gói.">
+        <InputNumber min={1} max={1000} />
+      </Form.Item>
+      {item && <Alert type="info" showIcon title={`Giá duyệt: ${formatMoney(item.unitMinor, item.minorScale, item.currency)}. Nếu nhà cung cấp đổi giá, gói nguồn tạm dừng mua tự động cho đến khi duyệt lại.`} />}
+    </Form>
+  </Drawer>;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Daily spend and manual purchases
+// ---------------------------------------------------------------------------------------------------------------
+function ManualPurchases({ data }: { data: CatalogView }) {
+  const [recording, setRecording] = useState(false);
+  const [editingCap, setEditingCap] = useState(false);
+  const [importing, setImporting] = useState<ManualPurchase | null>(null);
+  const s = data.spend;
+  const over = BigInt(s.totalMinor) > BigInt(s.capMinor);
+  const suppliers = new Map(data.suppliers.map(x => [x.id, x]));
+  const offers = new Map(data.offers.map(o => [o.id, o]));
+  return <>
+    <h3>Chi trong ngày {s.day} ({s.timezone})</h3>
+    <Space wrap size="large" aria-label="Chi trong ngày">
+      <span>Chi tự động: <strong>{formatMoney(s.automaticMinor, s.minorScale, s.currency)}</strong></span>
+      <span>Chi thủ công: <strong>{formatMoney(s.manualMinor, s.minorScale, s.currency)}</strong></span>
+      <span>Tổng đã chi: <strong>{formatMoney(s.totalMinor, s.minorScale, s.currency)}</strong></span>
+      <span>Hạn mức ngày: <strong>{formatMoney(s.capMinor, s.minorScale, s.currency)}</strong></span>
+      <Button size="small" onClick={() => setEditingCap(true)}>Đổi hạn mức</Button>
+    </Space>
+    {over && <Alert type="warning" showIcon style={{ marginTop: 8 }} title="Tổng chi hôm nay đã vượt hạn mức ngày." />}
+    <h3>Các lần mua thủ công</h3>
+    <Button type="primary" style={{ marginBottom: 12 }} onClick={() => setRecording(true)}
+      disabled={!data.offers.length}>Ghi nhận mua thủ công</Button>
+    {!data.offers.length && <p>Hãy tạo gói nguồn trước khi ghi nhận mua thủ công.</p>}
+    <Table size="small" rowKey="id" pagination={false} dataSource={data.manualPurchases} scroll={{ x: 1000 }}
+      locale={{ emptyText: "Chưa có lần mua thủ công." }}
+      expandable={{ rowExpandable: m => m.sources.length > 0, expandedRowRender: m => <ul>{m.sources.map(x =>
+        <li key={x.sourceId}>#{x.ordinal} · <a href={`/sources/${x.sourceId}`}>{x.name}</a> · {x.status}</li>)}</ul> }}
+      columns={[
+        { title: "Thời điểm mua", render: (_, m) => when(m.purchasedAt) },
+        { title: "Nhà cung cấp", render: (_, m) => suppliers.get(m.supplierId)?.name ?? "—" },
+        { title: "Mặt hàng", render: (_, m) => { const o = offers.get(m.offerId); return o ? `${o.sku} – ${o.title}` : "—"; } },
+        { title: "Số lượng", render: (_, m) => `${m.sources.length}/${m.quantity} đã nhập` },
+        { title: "Đã trả", render: (_, m) => <>{formatMoney(m.paidMinor, m.minorScale, m.currency)}
+          <div>≈ {formatMoney(m.unitCostMinor, m.minorScale, m.currency)} / mặt hàng</div></> },
+        { title: "Mã giao dịch", render: (_, m) => <>{m.paymentRef}{m.overCapReason && <div><Tag color="orange">Vượt hạn mức</Tag>{m.overCapReason}</div>}</> },
+        { title: "", render: (_, m) => m.sources.length < m.quantity
+          ? <Button size="small" onClick={() => setImporting(m)}>Kiểm tra và nhập nguồn #{m.sources.length + 1}</Button> : <Tag color="green">Đã nhập đủ</Tag> },
+      ]} />
+    {recording && <PurchaseForm data={data} close={() => setRecording(false)} />}
+    {editingCap && <SpendForm spend={s} close={() => setEditingCap(false)} />}
+    {importing && offers.get(importing.offerId) && <ImportPurchased purchase={importing} offer={offers.get(importing.offerId)!}
+      close={() => setImporting(null)} />}
+  </>;
+}
+
+function SpendForm({ spend, close }: { spend: Spend; close: () => void }) {
+  const [value, setValue] = useState(formatMoney(spend.capMinor, spend.minorScale, "").trim().replaceAll(".", ""));
+  const refresh = useRefresh();
+  const minor = toMinor(value, spend.minorScale);
+  const save = useMutation({
+    mutationFn: (dailyCapMinor: string) => api.request("/admin/procurement/spend", { method: "POST", body: { dailyCapMinor, currency: spend.currency,
+      minorScale: spend.minorScale, periodTimezone: spend.timezone } }),
+    onSuccess: () => { void refresh(); close(); },
+  });
+  return <Modal open title="Đổi hạn mức chi mỗi ngày" okText="Lưu" cancelText="Hủy" onCancel={close} onOk={() => minor && save.mutate(minor)}
+    okButtonProps={{ disabled: !minor || minor === "0", loading: save.isPending }}>
+    {save.isError && <Alert type="error" showIcon title={errorText(save.error)} />}
+    <Input aria-label="Hạn mức mỗi ngày" addonAfter={spend.currency} inputMode="numeric" value={value} onChange={e => setValue(e.target.value)} />
+    <p>Áp dụng cho tổng chi tự động và thủ công trong ngày ({spend.timezone}).</p>
+  </Modal>;
+}
+
+function PurchaseForm({ data, close }: { data: CatalogView; close: () => void }) {
+  const [form] = Form.useForm();
+  const [needReason, setNeedReason] = useState(false);
+  const submitting = useRef(false);
+  const supplierId = Form.useWatch("supplierId", form);
+  const offerId = Form.useWatch("offerId", form);
+  const refresh = useRefresh();
+  const offers = data.offers.filter(o => o.supplierId === supplierId);
+  const offer = data.offers.find(o => o.id === offerId);
+  const save = useMutation({
+    mutationFn: (values: Record<string, unknown>) => {
+      // The offer is resolved from the submitted values, never from a possibly stale render.
+      const chosen = data.offers.find(o => o.id === values.offerId);
+      if (!chosen) throw new Error("Hãy chọn gói nguồn đã mua.");
+      return api.request<{ reference: string; replayed: boolean }>("/admin/procurement/manual-purchases", {
+      method: "POST", body: {
+        offerId: chosen.id, quantity: Number(values.quantity), currency: chosen.currency,
+        paidMinor: toMinor(String(values.paid), chosen.minorScale), paymentRef: String(values.paymentRef).trim(),
+        purchasedAt: parseOperatorTime(String(values.purchasedAt)).toISOString(),
+        ...(String(values.note ?? "").trim() ? { note: String(values.note).trim() } : {}),
+        ...(needReason && String(values.overCapReason ?? "").trim() ? { overCapReason: String(values.overCapReason).trim() } : {}),
+      } });
+    },
+    onSuccess: () => { void refresh(); close(); },
+    onError: error => { if (error instanceof ApiError && error.code === "procurement_daily_cap_exceeded") setNeedReason(true); },
+  });
+  const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  return <Drawer open title="Ghi nhận mua thủ công" size={520} onClose={save.isPending ? undefined : close}
+    footer={<Space><Button onClick={close} disabled={save.isPending}>Hủy</Button>
+      <Button type="primary" loading={save.isPending} onClick={() => form.submit()}>
+        {needReason ? "Ghi nhận khoản đã thanh toán" : "Ghi nhận"}</Button></Space>}>
+    <Form form={form} layout="vertical" disabled={save.isPending} initialValues={{ quantity: 1, purchasedAt: now }}
+      onFinish={values => { if (submitting.current) return; submitting.current = true;
+        save.mutate(values, { onSettled: () => { submitting.current = false; } }); }}
+      onValuesChange={changes => { if ("supplierId" in changes) form.setFieldValue("offerId", undefined); }}>
+      {save.isError && <Alert type={needReason ? "warning" : "error"} showIcon title={needReason ? "Vượt hạn mức chi trong ngày" : errorText(save.error)}
+        description={needReason ? `Hôm nay đã chi ${formatMoney(data.spend.totalMinor, data.spend.minorScale, data.spend.currency)} / hạn mức ${formatMoney(data.spend.capMinor, data.spend.minorScale, data.spend.currency)}. Nhập lý do để ghi nhận khoản đã thanh toán.` : undefined} />}
+      <Form.Item name="supplierId" label="Nhà cung cấp" rules={[{ required: true }]}>
+        <Select options={data.suppliers.filter(s => data.offers.some(o => o.supplierId === s.id)).map(s => ({ value: s.id, label: s.name }))} />
+      </Form.Item>
+      <Form.Item name="offerId" label="Gói nguồn đã mua" rules={[{ required: true }]}>
+        <Select disabled={!supplierId} options={offers.map(o => ({ value: o.id, label: `${o.sku} – ${o.title}` }))} />
+      </Form.Item>
+      <Space wrap>
+        <Form.Item name="quantity" label="Số lượng" rules={[{ required: true }]}><InputNumber min={1} max={1000} /></Form.Item>
+        <Form.Item name="paid" label={`Số tiền đã trả${offer ? ` (${offer.currency})` : ""}`}
+          rules={[{ required: true }, minorRule(() => offer?.minorScale ?? 0)]}><Input inputMode="decimal" disabled={!offer} /></Form.Item>
+      </Space>
+      <Form.Item name="paymentRef" label="Mã giao dịch ngân hàng" extra="Dùng để tránh ghi trùng một khoản chuyển."
+        rules={[{ required: true, whitespace: true }]}><Input maxLength={120} /></Form.Item>
+      <Form.Item name="purchasedAt" label="Thời điểm mua" rules={[{ required: true }]}><Input type="datetime-local" /></Form.Item>
+      <Form.Item name="note" label="Ghi chú"><Input.TextArea maxLength={500} autoSize /></Form.Item>
+      {needReason && <Form.Item name="overCapReason" label="Lý do vượt hạn mức" rules={[{ required: true, whitespace: true }]}>
+        <Input maxLength={200} />
+      </Form.Item>}
+    </Form>
+  </Drawer>;
+}
+
+interface ImportValues { name: string; serviceTierId: string; apiKey: string; expiry?: string; validationModel?: string }
+
+// Imports one purchased credential through the validated Source path, then links it to the purchase.
+function ImportPurchased({ purchase, offer, close }: { purchase: ManualPurchase; offer: CatalogOffer; close: () => void }) {
+  const [form] = Form.useForm<ImportValues>();
+  const [models, setModels] = useState<string[]>([]);
+  const [error, setError] = useState<unknown>();
+  const [saving, setSaving] = useState(false);
+  const [savedSource, setSavedSource] = useState<string | null>(null);
+  const submitting = useRef(false);
+  const refreshCatalog = useRefresh();
+  const refreshSources = useSourceRefresh();
+  const navigate = useNavigate();
+  const tiers = useCatalogOptions<ServiceTier>("service-tiers", { parent: offer.productId, filters: { status: "ACTIVE" } });
+  const ordinal = purchase.sources.length + 1;
+  const reference = purchase.supplierReferencePrefix + ordinal;
+  async function link(sourceId: string) {
+    await api.request(`/admin/procurement/manual-purchases/${purchase.id}/sources`, { method: "POST", body: { sourceId } });
+    void refreshCatalog();
+    void refreshSources();
+    close();
+    navigate(`/sources/${sourceId}?tab=models`);
+  }
+  async function submit(values: ImportValues) {
+    if (submitting.current) return;
+    submitting.current = true;
+    setSaving(true);
+    setError(undefined);
+    try {
+      // A Source saved earlier whose link failed is linked again instead of importing the credential twice.
+      if (savedSource) return await link(savedSource);
+      const source = await api.request<{ status: "SAVED"; id: string } | { status: "MODEL_SELECTION_REQUIRED"; models: string[] }>(
+        "/admin/sources/validate-and-save", { method: "POST", body: {
+          name: values.name, sourceType: "EXTERNAL_PURCHASED", productId: offer.productId, serviceTierId: values.serviceTierId,
+          supplierReference: reference, baseUrl: offer.baseUrl, apiKey: values.apiKey,
+          ...(values.validationModel && { validationModel: values.validationModel }),
+          ...(values.expiry && { expiresAt: parseOperatorTime(values.expiry).toISOString() }) } });
+      if (source.status === "MODEL_SELECTION_REQUIRED") { setModels(source.models); return; }
+      form.setFieldValue("apiKey", "");
+      setSavedSource(source.id);
+      await link(source.id);
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.code === "source_validation_model_missing") {
+        setModels([]);
+        form.setFieldValue("validationModel", undefined);
+      }
+      setError(failure);
+    } finally {
+      submitting.current = false;
+      setSaving(false);
+    }
+  }
+  return <Drawer open title={`Nhập nguồn #${ordinal} · ${offer.title}`} size={500} onClose={saving ? undefined : close} closable={!saving}
+    footer={<Space><Button onClick={close} disabled={saving}>Hủy</Button>
+      <Button type="primary" loading={saving} onClick={() => form.submit()}>{savedSource ? "Gắn lại vào lần mua" : "Kiểm tra và lưu nguồn"}</Button></Space>}>
+    <Form form={form} layout="vertical" disabled={saving} onFinish={submit} initialValues={{ name: `${offer.title} · ${purchase.reference} #${ordinal}` }}>
+      {error ? <SourceActionError error={error} close={close} /> : null}
+      {savedSource && <Alert type="warning" showIcon title="Nguồn đã được lưu nhưng chưa gắn vào lần mua. Bấm “Gắn lại vào lần mua”." />}
+      <Alert type="info" showIcon title={`Tham chiếu: ${reference}. Địa chỉ API: ${offer.baseUrl}. Nguồn được lưu sau khi kiểm thử thành công.`} />
+      <SourceNameField />
+      <Form.Item name="serviceTierId" label="Cấp dịch vụ" rules={[{ required: true }]}>
+        <Select showSearch optionFilterProp="label" options={tiers.data?.map(option)} loading={tiers.isFetching} />
+      </Form.Item>
+      {tiers.isError && <ErrorState error={tiers.error} retry={() => void tiers.refetch()} />}
+      {!savedSource && <Form.Item name="apiKey" label="Khóa API nhận từ nhà cung cấp" rules={[{ required: true }]}>
+        <Input type="password" autoComplete="new-password" maxLength={8192} />
+      </Form.Item>}
+      <SourceValidationModel models={models} />
+      <Form.Item name="expiry" label="Hiệu lực khai báo"><Input type="datetime-local" /></Form.Item>
+    </Form>
+  </Drawer>;
+}

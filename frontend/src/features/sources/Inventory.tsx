@@ -13,6 +13,7 @@ import { useCatalogOptions } from "../catalog/queries";
 import { CatalogTable, option, QueryContent, useDebouncedSearch, operatorTime } from "../catalog/shared";
 import { Allocations } from "./Allocations";
 import { Procurement } from "./Procurement";
+import { SupplierCatalog } from "./SupplierCatalog";
 import { Eligibility } from "./Eligibility";
 import { LifecycleActions, SourceActionError, SourceNameField, SourceValidationModel, sourceOrigins } from "./Lifecycle";
 import { DetailSection, human, rate, time } from "../operations/shared";
@@ -61,6 +62,7 @@ function SourceList({ suppliers, scope }: { suppliers: boolean; scope: URLSearch
       description={suppliers ? "Xem thông tin nhà cung cấp ghi nhận trên các nguồn mua ngoài."
         : "Nhập thông tin truy cập từ nhà cung cấp và kiểm tra hạn mức riêng dành cho các gói đăng ký."}
       action={!suppliers && <Button type="primary" icon={<ImportOutlined aria-hidden="true" />} onClick={() => setOpen(true)}>Nhập nguồn</Button>} />
+    {suppliers && <SupplierCatalog />}
     {suppliers && <Procurement />}
     <CatalogTable query={query} page={page} setPage={setPage} width={suppliers ? 750 : 1090}
       empty={suppliers ? "Không có nguồn mua ngoài phù hợp với bộ lọc." : "Không có nguồn phù hợp với bộ lọc."}

@@ -148,6 +148,8 @@ test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
     await owner.query("UPDATE procurement_spend_settings SET currency='USD',minor_scale=2,period_timezone='UTC'");
     await assert.rejects(catalog.setSpend(actor, { dailyCapMinor: '500000', currency: 'VND', minorScale: 0, periodTimezone: 'UTC' }),
       { reason: 'SPEND_CURRENCY_FIXED' });
+    await assert.rejects(catalog.setSpend(actor, { dailyCapMinor: '500000', currency: 'USD', minorScale: 2, periodTimezone: 'Asia/Ho_Chi_Minh' }),
+      { reason: 'SPEND_CURRENCY_FIXED' });
     const cap = dailyCapMinor => catalog.setSpend(actor, { dailyCapMinor, currency: 'USD', minorScale: 2, periodTimezone: 'UTC' });
     const held = await batch(await quote(env.offer, account, 1), 1);
     const charged = await batch(await quote(env.offer, account, 2), 2);
@@ -250,6 +252,21 @@ test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
     await catalog.updateOffer(actor, drifting.id, { approveCurrentPrice: true, expectedUnitMinor: '1200' });
     const reapproved = await batch(await quote(drifting.id, account, 1), 1);
     assert.equal(reapproved.state, 'PREPARING', JSON.stringify(reapproved));
+    // QA major 2: a price that moves away and back stays in review until the Admin approves it again.
+    const priceSync = (unitMinor, startedOffset) => call('SELECT procurement_sync_catalog($1,$2,$3,$4) AS result', [actor, supplierId,
+      JSON.stringify([{ code: 'SKU-DRIFT', category: 'Seats', title: 'Drift seat', unitMinor, currency: 'USD', minorScale: 2 }]),
+      new Date(Date.now() - startedOffset)]);
+    await priceSync('1300', 2000);
+    await priceSync('1200', 1000);
+    assert.equal(await value(owner, 'SELECT procurement_offer_drift($1) AS result', [drifting.id]), 'CATALOG_PRICE_CHANGED');
+    await catalog.updateOffer(actor, drifting.id, { approveCurrentPrice: true, expectedUnitMinor: '1200' });
+    assert.equal(await value(owner, 'SELECT procurement_offer_drift($1) AS result', [drifting.id]), null);
+    // QA minor 4: an item the snapshot marks unavailable counts as withdrawn.
+    const withdrawn = await call('SELECT procurement_sync_catalog($1,$2,$3,$4) AS result', [actor, supplierId,
+      JSON.stringify([{ code: 'SKU-DRIFT', category: 'Seats', title: 'Drift seat', unitMinor: '1200', currency: 'USD', minorScale: 2,
+        available: false }]), new Date(Date.now() - 500)]);
+    assert.equal(withdrawn.unavailable >= 1, true, JSON.stringify(withdrawn));
+    assert.equal(await value(owner, 'SELECT procurement_offer_drift($1) AS result', [drifting.id]), 'CATALOG_UNAVAILABLE');
     await releaseAll();
 
     // B2: an unresolved hold opened before midnight still counts today; settled spend counts on its send day.

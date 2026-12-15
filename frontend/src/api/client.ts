@@ -56,7 +56,7 @@ export const procurementErrors: Record<string, string> = {
   procurement_offer_template_immutable: "Chỉ đổi được thứ tự ưu tiên và duyệt lại giá của gói nguồn.",
   procurement_catalog_price_changed: "Giá danh mục đã thay đổi. Hãy tải lại và duyệt lại giá ở tab Gói nguồn.",
   procurement_catalog_terms_changed: "Mặt hàng trong danh mục đã đổi mã hoặc tiền tệ. Gói nguồn này không dùng được nữa.",
-  procurement_spend_currency_fixed: "Không đổi được loại tiền của hạn mức. Chỉ đổi được số tiền.",
+  procurement_spend_currency_fixed: "Không đổi được loại tiền hay múi giờ của hạn mức. Chỉ đổi được số tiền.",
   procurement_currency_mismatch: "Tiền tệ phải trùng với gói nguồn.",
   procurement_purchase_time_out_of_range: "Thời điểm mua phải trong 30 ngày gần đây và không ở tương lai.",
   procurement_payment_ref_conflict: "Mã giao dịch này đã được ghi nhận với số liệu khác.",

@@ -494,7 +494,7 @@ function PurchaseForm({ data, close }: { data: CatalogView; close: () => void })
     footer={<Space><Button onClick={close} disabled={save.isPending}>Hủy</Button>
       <Button type="primary" loading={save.isPending} onClick={() => form.submit()}>
 Ghi nhận</Button></Space>}>
-    <Form form={form} layout="vertical" disabled={save.isPending} initialValues={{ quantity: 1, purchasedAt: now }}
+    <Form form={form} name="manual-purchase" layout="vertical" disabled={save.isPending} initialValues={{ quantity: 1, purchasedAt: now }}
       onFinish={values => { if (submitting.current) return; submitting.current = true;
         save.mutate(values, { onSettled: () => { submitting.current = false; } }); }}
       onValuesChange={changes => { if ("supplierId" in changes) form.setFieldValue("offerId", undefined); }}>

@@ -2,6 +2,15 @@
 -- 001–049 are deployed and immutable; everything here is additive or CREATE OR REPLACE with the same signature.
 SELECT pg_advisory_xact_lock(725190133);
 
+-- Review M4 preflight: 'manual' becomes the reserved connector key of MANUAL suppliers. A 049 supplier already
+-- using it must be renamed by the Owner first; the upgrade stops here with its codes instead of a bare CHECK error.
+DO $$ DECLARE codes text; BEGIN
+  SELECT string_agg(code,', ' ORDER BY code) INTO codes FROM public.procurement_suppliers WHERE connector='manual';
+  IF codes IS NOT NULL THEN
+    RAISE EXCEPTION 'Migration 050: suppliers % use the reserved connector key "manual"; rename their connector before upgrading', codes;
+  END IF;
+END $$;
+
 -- ---------------------------------------------------------------------------
 -- Suppliers: website and purchase mode. MANUAL suppliers have no connector ('manual' never resolves to one).
 -- ---------------------------------------------------------------------------
@@ -30,6 +39,9 @@ CREATE TABLE public.procurement_catalog_items (
   available boolean NOT NULL DEFAULT true,
   origin text NOT NULL CHECK (origin IN ('MANUAL_ENTRY','CONNECTOR_SYNC')),
   revision integer NOT NULL DEFAULT 1 CHECK (revision>0),
+  -- Bumped on every unit price change. An offer approved at an older price revision stays in review even when a
+  -- later snapshot returns to the approved amount (QA major 2).
+  price_revision integer NOT NULL DEFAULT 1 CHECK (price_revision>0),
   last_seen_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   updated_by uuid REFERENCES public.admin_users,
@@ -45,13 +57,15 @@ CREATE INDEX procurement_catalog_browse ON public.procurement_catalog_items(supp
 ALTER TABLE public.procurement_offers
   ADD COLUMN catalog_item_id uuid,
   ADD COLUMN approved_unit_minor bigint CHECK (approved_unit_minor>=0),
+  ADD COLUMN approved_price_revision integer CHECK (approved_price_revision>0),
   ADD COLUMN priority integer NOT NULL DEFAULT 100 CHECK (priority BETWEEN 1 AND 1000),
   ADD COLUMN created_by uuid REFERENCES public.admin_users,
   ADD COLUMN price_approved_at timestamptz,
   ADD COLUMN price_approved_by uuid REFERENCES public.admin_users,
   ADD CONSTRAINT procurement_offer_catalog FOREIGN KEY (catalog_item_id,supplier_id)
     REFERENCES public.procurement_catalog_items(id,supplier_id),
-  ADD CONSTRAINT procurement_offer_catalog_price CHECK ((catalog_item_id IS NULL)=(approved_unit_minor IS NULL));
+  ADD CONSTRAINT procurement_offer_catalog_price CHECK ((catalog_item_id IS NULL)=(approved_unit_minor IS NULL)
+    AND (catalog_item_id IS NULL)=(approved_price_revision IS NULL));
 CREATE UNIQUE INDEX procurement_offer_one_per_item ON public.procurement_offers(catalog_item_id) WHERE catalog_item_id IS NOT NULL;
 
 -- NULL when the offer still matches its catalog item; otherwise why it must not feed automatic Buyer demand.
@@ -61,7 +75,7 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
     WHEN o.catalog_item_id IS NULL THEN NULL
     WHEN NOT c.available THEN 'CATALOG_UNAVAILABLE'
     WHEN c.currency<>o.currency OR c.minor_scale<>o.minor_scale OR c.code<>o.sku THEN 'CATALOG_TERMS_CHANGED'
-    WHEN c.unit_minor<>o.approved_unit_minor THEN 'CATALOG_PRICE_CHANGED'
+    WHEN c.unit_minor<>o.approved_unit_minor OR c.price_revision<>o.approved_price_revision THEN 'CATALOG_PRICE_CHANGED'
   END
   FROM public.procurement_offers o LEFT JOIN public.procurement_catalog_items c ON c.id=o.catalog_item_id
   WHERE o.id=offer_key;
@@ -325,6 +339,7 @@ BEGIN
   ON CONFLICT (supplier_id,code) DO UPDATE SET category=excluded.category,title=excluded.title,unit_minor=excluded.unit_minor,
     currency=excluded.currency,minor_scale=excluded.minor_scale,min_quantity=excluded.min_quantity,
     max_quantity=excluded.max_quantity,available=excluded.available,revision=c.revision+1,
+    price_revision=c.price_revision+CASE WHEN c.unit_minor IS DISTINCT FROM excluded.unit_minor THEN 1 ELSE 0 END,
     last_seen_at=clock_timestamp(),updated_at=clock_timestamp(),updated_by=actor
   RETURNING * INTO item;
   INSERT INTO public.procurement_catalog_events(kind,supplier_id,subject_id,detail,actor_id)
@@ -344,6 +359,7 @@ DECLARE
   changed integer := 0;
   added integer := 0;
   removed integer := 0;
+  withdrawn integer := 0;
   before public.procurement_catalog_items;
   observed timestamptz;
   stopped boolean;
@@ -378,17 +394,20 @@ BEGIN
         minor_scale=(x->>'minorScale')::smallint,min_quantity=coalesce((x->>'minQuantity')::integer,1),
         max_quantity=coalesce((x->>'maxQuantity')::integer,1000),available=coalesce((x->>'available')::boolean,true),
         origin='CONNECTOR_SYNC',last_seen_at=observed,updated_at=clock_timestamp(),updated_by=NULL,
+        price_revision=c.price_revision+CASE WHEN c.unit_minor IS DISTINCT FROM (x->>'unitMinor')::bigint THEN 1 ELSE 0 END,
         revision=c.revision+CASE WHEN (c.category,c.title,c.unit_minor,c.currency,c.minor_scale,c.min_quantity,c.max_quantity,c.available)
           IS DISTINCT FROM (public.procurement_clean_text(x->>'category',80),public.procurement_clean_text(x->>'title',160),
             (x->>'unitMinor')::bigint,x->>'currency',(x->>'minorScale')::smallint,coalesce((x->>'minQuantity')::integer,1),
             coalesce((x->>'maxQuantity')::integer,1000),coalesce((x->>'available')::boolean,true)) THEN 1 ELSE 0 END
       WHERE c.id=before.id;
       IF FOUND AND before.unit_minor IS DISTINCT FROM (x->>'unitMinor')::bigint THEN changed := changed+1; END IF;
+      IF FOUND AND before.available AND NOT coalesce((x->>'available')::boolean,true) THEN withdrawn := withdrawn+1; END IF;
     END IF;
   END LOOP;
   UPDATE public.procurement_catalog_items SET available=false,revision=revision+1,updated_at=clock_timestamp(),updated_by=NULL
   WHERE supplier_id=s.id AND available AND NOT (code=ANY(seen));
   GET DIAGNOSTICS removed = ROW_COUNT;
+  removed := removed+withdrawn;
   UPDATE public.procurement_suppliers SET catalog_snapshot_started_at=started WHERE id=s.id;
   INSERT INTO public.procurement_catalog_events(kind,supplier_id,subject_id,detail,actor_id)
   VALUES ('CATALOG_SYNCED',s.id,s.id,jsonb_build_object('items',cardinality(seen),'added',added,'priceChanged',changed,
@@ -429,10 +448,11 @@ BEGIN
     models := ARRAY(SELECT jsonb_array_elements_text(fields->'models'));
   ELSE models := '{}'; END IF;
   INSERT INTO public.procurement_offers(supplier_id,sku,title,currency,minor_scale,product_id,plan_version_ids,provider,realm,
-    adapter,adapter_version,base_url,models,catalog_item_id,approved_unit_minor,priority,created_by,price_approved_at,price_approved_by)
+    adapter,adapter_version,base_url,models,catalog_item_id,approved_unit_minor,approved_price_revision,priority,created_by,
+    price_approved_at,price_approved_by)
   VALUES (item.supplier_id,item.code,coalesce(public.procurement_clean_text(fields->>'title',160,true),item.title),item.currency,
     item.minor_scale,(fields->>'productId')::uuid,versions,fields->>'provider',fields->>'realm',fields->>'adapter',
-    (fields->>'adapterVersion')::integer,fields->>'baseUrl',models,item.id,item.unit_minor,
+    (fields->>'adapterVersion')::integer,fields->>'baseUrl',models,item.id,item.unit_minor,item.price_revision,
     coalesce((fields->>'priority')::integer,100),actor,clock_timestamp(),actor)
   ON CONFLICT DO NOTHING RETURNING * INTO created;
   IF created.id IS NULL THEN RAISE EXCEPTION 'An offer already exists for this catalog item' USING ERRCODE='23505'; END IF;
@@ -468,6 +488,7 @@ BEGIN
   END IF;
   UPDATE public.procurement_offers SET priority=coalesce((fields->>'priority')::integer,priority),
     approved_unit_minor=CASE WHEN reapprove THEN item.unit_minor ELSE approved_unit_minor END,
+    approved_price_revision=CASE WHEN reapprove THEN item.price_revision ELSE approved_price_revision END,
     price_approved_at=CASE WHEN reapprove THEN clock_timestamp() ELSE price_approved_at END,
     price_approved_by=CASE WHEN reapprove THEN actor ELSE price_approved_by END
   WHERE id=o.id RETURNING * INTO o;
@@ -486,13 +507,15 @@ BEGIN
   END IF;
   -- Same lock as every automatic admission, so a cap edit never interleaves with a cap check.
   PERFORM public.commerce_lock();
-  -- Review B3: the cap denomination (VND, scale 0 by default) is fixed; only the amount and timezone change.
+  -- Review B3 and re-review: the cap denomination (VND, scale 0) and the cap day (Asia/Ho_Chi_Minh) are fixed, so
+  -- an edit can never rebucket spend already made today. Only the amount changes.
   IF EXISTS (SELECT 1 FROM public.procurement_spend_settings WHERE singleton
-      AND (currency IS DISTINCT FROM fields->>'currency' OR minor_scale IS DISTINCT FROM (fields->>'minorScale')::smallint)) THEN
+      AND (currency IS DISTINCT FROM fields->>'currency' OR minor_scale IS DISTINCT FROM (fields->>'minorScale')::smallint
+        OR period_timezone IS DISTINCT FROM fields->>'periodTimezone')) THEN
     RAISE EXCEPTION 'Spend currency is fixed' USING ERRCODE='23514';
   END IF;
   UPDATE public.procurement_spend_settings SET daily_cap_minor=(fields->>'dailyCapMinor')::bigint,
-    period_timezone=fields->>'periodTimezone',updated_by=actor,updated_at=clock_timestamp()
+    updated_by=actor,updated_at=clock_timestamp()
   WHERE singleton;
   INSERT INTO public.procurement_catalog_events(kind,detail,actor_id) VALUES ('SPEND_SETTINGS_UPDATED',fields,actor);
   RETURN public.procurement_spend_day((clock_timestamp() AT TIME ZONE (fields->>'periodTimezone'))::date,'LIVE');

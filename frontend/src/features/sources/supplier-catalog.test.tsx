@@ -134,3 +134,30 @@ it("shows sync only for API suppliers and reports a failed sync", async () => {
   fireEvent.click(within(api).getByRole("button", { name: "Đồng bộ danh mục" }));
   expect(await screen.findByText("Không đọc được danh mục nhà cung cấp. Danh mục hiện tại được giữ nguyên.")).toBeTruthy();
 });
+
+it("imports a purchased credential in one request bound to the purchase slot", async () => {
+  const purchase = { id: uuid(50), reference: "man-abc123def456", supplierId: uuid(1), offerId: uuid(30), quantity: 2, paidMinor: "900000",
+    currency: "VND", minorScale: 0, unitCostMinor: "450000", paymentRef: "FT9", purchasedAt: "2026-12-15T03:00:00Z", note: null,
+    overCapReason: null, recordedAt: "2026-12-15T03:01:00Z", supplierReferencePrefix: "khotk:man-abc123def456:",
+    sources: [{ ordinal: 1, sourceId: uuid(60), status: "ACTIVE", name: "First" }] };
+  const request = vi.spyOn(api, "request").mockImplementation(async (path, options) => {
+    if (path.startsWith("/admin/procurement/catalog")) return { ...view(), manualPurchases: [purchase],
+      spendByScope: { LIVE: view().spend, TEST: { ...view().spend, manualMinor: "0", totalMinor: "0" } } };
+    if (path === "/admin/sources/validate-and-save") return { status: "SAVED", id: uuid(61) };
+    throw new Error("Unexpected " + path + JSON.stringify(options?.body));
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<MemoryRouter><QueryClientProvider client={client}><App><SupplierCatalog /></App></QueryClientProvider></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("tab", { name: "Mua thủ công" }));
+  expect(await screen.findByLabelText("Chi trong ngày Bán thật")).toBeTruthy();
+  expect(screen.getByLabelText("Chi trong ngày Thử nghiệm")).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "Kiểm tra và nhập nguồn #2" }));
+  const drawer = await screen.findByRole("dialog");
+  fireEvent.change(within(drawer).getByLabelText("Khóa API nhận từ nhà cung cấp"), { target: { value: "sk-test-secret" } });
+  fireEvent.click(within(drawer).getByRole("button", { name: "Kiểm tra và lưu nguồn" }));
+  await waitFor(() => expect(calls(request as never, "/admin/sources/validate-and-save")).toHaveLength(1));
+  // Endpoint, product, origin and supplier reference are derived by the server, never sent by the browser.
+  expect(calls(request as never, "/admin/sources/validate-and-save")[0]).toEqual({ manualPurchaseId: uuid(50), itemOrdinal: 2,
+    name: "ChatGPT Plus · man-abc123def456 #2", apiKey: "sk-test-secret" });
+  expect(calls(request as never, `/admin/procurement/manual-purchases/${uuid(50)}/sources`)).toHaveLength(0);
+});

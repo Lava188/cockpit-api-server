@@ -64,6 +64,8 @@ export const procurementErrors: Record<string, string> = {
   procurement_daily_cap_exceeded: "Khoản này làm vượt hạn mức chi trong ngày. Hãy nhập lý do để ghi nhận.",
   procurement_supplier_catalog_unavailable: "Không đọc được danh mục nhà cung cấp. Danh mục hiện tại được giữ nguyên.",
   procurement_quantity_out_of_range: "Số lượng nằm ngoài giới hạn mua của mặt hàng.",
+  procurement_catalog_snapshot_stale: "Đã có lần đồng bộ mới hơn. Danh mục hiện tại được giữ nguyên.",
+  procurement_purchase_ordinal_occupied: "Vị trí này của lần mua đã có nguồn khác. Hãy tải lại danh sách.",
 };
 export function sourceValidationMessage(code: unknown): string | undefined {
   return typeof code === "string" && Object.hasOwn(sourceValidationErrors, code) ? sourceValidationErrors[code] : undefined;
@@ -219,7 +221,9 @@ export class ApiClient {
       if (path.startsWith("/admin/sources/") && ["POST", "PATCH"].includes(options.method ?? "")) {
         const body = await response.json().catch(() => null);
         const code = body?.error?.code;
-        const message = sourceValidationMessage(code);
+        // Task 3.8: a manual purchase import refused by procurement rules keeps its fixed reason.
+        const message = sourceValidationMessage(code) ?? (typeof code === "string" && Object.hasOwn(procurementErrors, code)
+          ? procurementErrors[code] : undefined);
         if (typeof code === "string" && message) {
           const source = body.error.source;
           const existing = code === "source_already_imported" && typeof source?.id === "string" &&

@@ -368,7 +368,11 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
       if (result.claimed !== true) throw new ConflictException();
       return result;
     }
-    if (operation === 'conflict-ack') return this.adminResult('conflict_ack', { ...transfer, actorId });
+    if (operation === 'conflict-ack') {
+      const conflictDigest = details.conflictDigest;
+      if (typeof conflictDigest !== 'string' || !/^[a-f0-9]{64}$/.test(conflictDigest)) throw new BadRequestException();
+      return this.adminResult('conflict_ack', { ...transfer, actorId, conflictDigest });
+    }
     if (operation === 'refund-handover') {
       // The takeover names the claim it replaces, so a stale view cannot take over twice.
       const expectedClaimedAt = details.expectedClaimedAt;
@@ -380,9 +384,13 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
     const bankReference = typeof details.providerReference === 'string' ? details.providerReference.trim() : '';
     // The operator types the amount the bank actually paid out; only the whole transfer completes a refund.
     const refundedVnd = typeof details.refundedVnd === 'string' ? details.refundedVnd.trim() : '';
-    if (operation === 'refund-confirm' && bankReference && bankReference.length <= 128 && !/[\p{Cc}\p{Cf}]/u.test(bankReference)
-      && /^[1-9]\d{0,15}$/.test(refundedVnd)) {
+    const validReference = bankReference && bankReference.length <= 128 && !/[\p{Cc}\p{Cf}]/u.test(bankReference);
+    if (operation === 'refund-confirm' && validReference && /^[1-9]\d{0,15}$/.test(refundedVnd)) {
       return this.adminResult('refund_confirm', { ...transfer, actorId, bankReference, refundedVnd });
+    }
+    // A correction re-states an already recorded payout; 0 means the reference was not a payout.
+    if (operation === 'refund-correct' && validReference && /^(0|[1-9]\d{0,15})$/.test(refundedVnd)) {
+      return this.adminResult('refund_correct', { ...transfer, actorId, bankReference, refundedVnd });
     }
     throw new BadRequestException();
   }

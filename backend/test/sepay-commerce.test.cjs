@@ -150,9 +150,22 @@ test('SePay shares Commerce reservations and grants through committed transfers'
   assert.equal((await call('refund_confirm', { ...short1, actorId, bankReference: 'tg-r1', refundedVnd: '100000' })).reason,
     'REFUND_CLAIMED_BY_OTHER');
   // Payouts are recorded one by one; the transfer is refunded once they add up, never beyond.
-  const partial = await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r1', refundedVnd: '90000' });
-  assert.deepEqual([partial.status, partial.refundPaidVnd], ['refund_pending', '90000']);
-  assert.equal((await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r1', refundedVnd: '90000' })).status,
+  // The operator mistypes the first payout (9000 instead of 90000) and corrects it; both entries are kept.
+  const typo = await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r1', refundedVnd: '9000' });
+  assert.deepEqual([typo.status, typo.refundPaidVnd], ['refund_pending', '9000']);
+  assert.equal((await call('review', { actorId })).summary.refundPendingVnd, '91000');
+  assert.equal((await call('refund_correct', { ...short1, actorId, bankReference: 'tg-r1', refundedVnd: '90000' })).reason,
+    'REFUND_CLAIMED_BY_OTHER');
+  assert.equal((await call('refund_correct', { ...short1, actorId: otherActor, bankReference: 'nope', refundedVnd: '90000' })).reason,
+    'PAYOUT_NOT_FOUND');
+  assert.equal((await call('refund_correct', { ...short1, actorId: otherActor, bankReference: 'tg-r1', refundedVnd: '100001' })).reason,
+    'REFUND_AMOUNT_EXCEEDED');
+  const partial = await call('refund_correct', { ...short1, actorId: otherActor, bankReference: 'tg-r1', refundedVnd: '90000' });
+  assert.deepEqual([partial.status, partial.refundPaidVnd, partial.refundPayouts],
+    ['refund_pending', '90000', [{ reference: 'tg-r1', amountVnd: '90000', corrected: true }]]);
+  assert.equal((await call('review', { actorId })).summary.refundPendingVnd, '10000');
+  assert.equal((await db.pool.query("SELECT count(*)::integer AS count FROM sepay_refund_payouts WHERE bank_reference='tg-r1'")).rows[0].count, 2);
+  assert.equal((await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r1', refundedVnd: '9000' })).status,
     'refund_pending');
   assert.equal((await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r1', refundedVnd: '1000' })).reason,
     'REFUND_REFERENCE_USED');
@@ -329,6 +342,18 @@ test('SePay shares Commerce reservations and grants through committed transfers'
     assert.deepEqual(refundNotices, []);
   }
 
+  // A changed payload for a fulfilled transfer is acknowledged only for the exact payload reviewed.
+  assert.equal((await call('record', record(order, '2', { amountVnd: '129999' }))).reason, 'TRANSFER_ID_CONFLICT');
+  const conflicted = (await call('review', { actorId })).transfers.find(item => item.transactionId === '2');
+  assert.equal(conflicted.conflict, true);
+  assert.equal((await call('conflict_ack', { actorId, account, transactionId: '2', conflictDigest: 'f'.repeat(64) })).reason,
+    'CONFLICT_CHANGED');
+  assert.equal((await call('conflict_ack', { actorId, account, transactionId: '2', conflictDigest: conflicted.conflictDigest })).status,
+    'accepted');
+  assert.ok(!(await call('review', { actorId })).transfers.some(item => item.transactionId === '2'));
+  assert.equal((await db.pool.query("SELECT conflict_digest FROM sepay_operator_events WHERE action='conflict_ack'")).rows[0].conflict_digest,
+    conflicted.conflictDigest);
+
   // Admin keeps a searchable refund history with who started and confirmed each refund.
   const audit = await call('review', { actorId });
   const last = audit.refunds.find(item => item.transactionId === '1');
@@ -345,6 +370,14 @@ test('SePay shares Commerce reservations and grants through committed transfers'
   assert.equal(second.refunds[0].transactionId, audit.refunds[1].transactionId);
   const found = await call('review', { actorId, refundSearch: 'TG-R1B' });
   assert.deepEqual([found.summary.refundedMatches, found.refunds.map(item => item.transactionId)], [1, ['tg-short']]);
+  // Search is a literal, case-insensitive substring on every field; LIKE metacharacters match themselves.
+  const partialOrder = await call('review', { actorId, refundSearch: tg.reference.slice(2, 12).toLowerCase() });
+  assert.deepEqual(partialOrder.refunds.map(item => item.transactionId).sort(), ['tg-late', 'tg-rest', 'tg-short']);
+  for (const literal of ['%', '_', '\\']) assert.equal((await call('review', { actorId, refundSearch: literal })).summary.refundedMatches, 0);
+  const attention = (await call('review', { actorId })).transfers.filter(item => item.status === 'review');
+  assert.ok(attention.length >= 2);
+  const page2 = (await call('review', { actorId, limit: 1, attentionOffset: 1 })).transfers.filter(item => item.status === 'review');
+  assert.deepEqual(page2.map(item => item.transactionId), [attention[1].transactionId]);
   assert.ok(audit.transfers.some(item => item.transactionId === '4b'));
   assert.ok(!audit.transfers.some(item => item.status === 'refunded'));
 });

@@ -1,5 +1,5 @@
 import { App, AutoComplete, Button, Form, Input, Segmented, Select, Space, Table, Tag } from "antd";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { TablePaginationConfig } from "antd";
 import { api } from "../../api/client";
 import type { Page } from "../../api/contracts";
@@ -40,6 +40,8 @@ type ReviewTransfer = {
   refundReferences?: string[] | null;
   refundable?: boolean | null;
   conflict?: boolean | null;
+  conflictDigest?: string | null;
+  refundPayouts?: { reference: string; amountVnd: string; corrected?: boolean }[] | null;
   channel?: string | null;
   planName?: string | null;
   orderAmountVnd?: string | number | null;
@@ -53,7 +55,7 @@ type Summary = {
 };
 type Review = { orders: ReviewOrder[]; transfers: ReviewTransfer[]; refunds?: ReviewTransfer[]; summary?: Summary };
 type ReviewAction = { kind: "retry"; order: ReviewOrder } |
-  { kind: "assign" | "refund-claim" | "refund-handover" | "refund-confirm" | "conflict-ack"; transfer: ReviewTransfer };
+  { kind: "assign" | "refund-claim" | "refund-handover" | "refund-confirm" | "refund-correct" | "conflict-ack"; transfer: ReviewTransfer };
 type View = "attention" | "refunding" | "refunded" | "orders";
 
 const root = "/admin/sepay";
@@ -90,12 +92,13 @@ const reasonText = (reason?: string | null) => reason ? reasonLabels[reason] ?? 
 const statusText = (status: string) => statusLabels[status.toLowerCase()] ?? label(status);
 const channelText = (channel?: string | null) => channel
   ? ({ web: "Web", telegram: "Telegram" })[channel.toLowerCase()] ?? label(channel) : undefined;
-// Whole VND only: digits, optionally grouped in threes. "12900.0" or "129.00" are refused, not reinterpreted.
-function parseVnd(value?: string) {
+// Whole VND as plain digits only. Separators are refused rather than guessed: "129,000" or "12900.0"
+// could mean different amounts depending on the bank's display format.
+function parseVnd(value?: string, allowZero = false) {
   const text = value?.trim() ?? "";
-  if (!/^(?:\d{1,3}(?:[.,\s]\d{3})+|\d+)$/.test(text)) return undefined;
-  const digits = text.replace(/\D/g, "").replace(/^0+(?=\d)/, "");
-  return /^[1-9]\d{0,15}$/.test(digits) ? BigInt(digits) : undefined;
+  if (!/^\d{1,16}$/.test(text)) return undefined;
+  const parsed = BigInt(text);
+  return parsed > 0n || (allowZero && parsed === 0n) ? parsed : undefined;
 }
 const remaining = (row: ReviewTransfer) =>
   BigInt(String(row.amountVnd)) - BigInt(/^\d+$/.test(row.refundPaidVnd ?? "") ? row.refundPaidVnd! : "0");
@@ -215,6 +218,20 @@ export function SePayReview() {
     onChange: page => setOffsets(value => ({ ...value, [lane]: (page - 1) * pageSize })),
   });
   const refundedMatches = review?.summary?.refundedMatches ?? refundedCount;
+  // When a lane shrinks (for example the last row of a page is resolved), move back to its last valid page.
+  const attentionTotal = review?.summary?.attention;
+  const refundingRows = review?.summary?.refundPending;
+  const refundedTotalMatches = review?.summary?.refundedMatches;
+  useEffect(() => {
+    const last = (total?: number) => total === undefined ? undefined : Math.max(0, Math.ceil(total / pageSize) - 1) * pageSize;
+    setOffsets(value => {
+      const next = { ...value };
+      const limits: [keyof Offsets, number | undefined][] = [["attentionOffset", last(attentionTotal)],
+        ["refundingOffset", last(refundingRows)], ["refundedOffset", last(refundedTotalMatches)]];
+      for (const [lane, max] of limits) if (max !== undefined && next[lane] > max) next[lane] = max;
+      return limits.some(([lane]) => next[lane] !== value[lane]) ? next : value;
+    });
+  }, [attentionTotal, refundingRows, refundedTotalMatches, pageSize]);
 
   const actions = (row: ReviewTransfer) => <Space wrap>
     {needsReview(row) && row.reason !== "AMOUNT_MISMATCH" && row.reason !== "ADDITIONAL_PAYMENT" &&
@@ -224,6 +241,8 @@ export function SePayReview() {
     {mineToPay(row) && <Button size="small" type="primary" onClick={() => setAction({ kind: "refund-confirm", transfer: row })}>
       Xác nhận đã hoàn tiền
     </Button>}
+    {mineToPay(row) && Boolean(row.refundPayouts?.length) && <Button size="small"
+      onClick={() => setAction({ kind: "refund-correct", transfer: row })}>Sửa lần hoàn</Button>}
     {row.conflict && !canClaimRefund(row, orders) && <Button size="small"
       onClick={() => setAction({ kind: "conflict-ack", transfer: row })}>Đã kiểm tra</Button>}
     {awaitingRefund(row) && !mineToPay(row) && <>
@@ -240,7 +259,13 @@ export function SePayReview() {
       <h2>Đối soát SePay</h2>
       <Button loading={query.isFetching} onClick={() => void query.refetch()}>Làm mới</Button>
     </div>
-    {query.isError ? <ErrorState error={query.error} retry={() => void query.refetch()} />
+    {query.isError ? <>
+      <ErrorState error={query.error} retry={() => void query.refetch()} />
+      {(refundSearch || Object.values(offsets).some(Boolean)) && <Button onClick={() => {
+        setSearch("");
+        setOffsets({ attentionOffset: 0, refundingOffset: 0, refundedOffset: 0 });
+      }}>Xóa tìm kiếm và về trang đầu</Button>}
+    </>
       : query.isPending ? <p role="status">Đang tải các đơn và giao dịch SePay…</p>
       : !available ? <p role="alert">Dữ liệu đối soát SePay không khả dụng.</p>
       : <>
@@ -299,6 +324,9 @@ export function SePayReview() {
               { title: "Cần hoàn", render: (_, row) => <div className="sepay-stack">
                 <AmountCell row={row} />
                 {row.refundPaidVnd && <span className="sepay-muted">Đã hoàn {amount(row.refundPaidVnd)} · còn {amount(String(remaining(row)))}</span>}
+                {row.refundPayouts?.map(payout => <span key={payout.reference} className="sepay-muted">
+                  {payout.reference}: {amount(payout.amountVnd)}{payout.corrected ? " (đã sửa)" : ""}
+                </span>)}
               </div> },
               { title: "Đơn hàng", render: (_, row) => <OrderCell row={row} /> },
               { title: "Lý do", render: (_, row) => reasonText(row.reason) ?? "—" },
@@ -311,8 +339,8 @@ export function SePayReview() {
         {current === "refunded" && <>
           <div className="sepay-search">
             <Input.Search allowClear placeholder="Tìm theo mã đơn, mã giao dịch, mã hoàn tiền hoặc số tiền"
-              aria-label="Tìm khoản đã hoàn" value={search} onChange={event => {
-                setSearch(event.target.value);
+              aria-label="Tìm khoản đã hoàn" value={search} maxLength={128} onChange={event => {
+                setSearch(event.target.value.replace(/[\p{Cc}\p{Cf}]/gu, ""));
                 setOffsets(value => ({ ...value, refundedOffset: 0 }));
               }} />
           </div>
@@ -422,22 +450,27 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
   const assigning = kind === "assign";
   const handover = kind === "refund-handover";
   const acknowledging = kind === "conflict-ack";
+  const correcting = kind === "refund-correct";
   const eligible = current && (assigning ? needsReview(current) : confirming ? mineToPay(current)
+    : correcting ? mineToPay(current) && Boolean(current.refundPayouts?.length)
     : handover ? awaitingRefund(current) && !mineToPay(current)
     : acknowledging ? Boolean(current.conflict) : canClaimRefund(current, review.orders));
   const title = assigning ? "Gắn giao dịch với đơn hàng" : confirming ? "Ghi nhận khoản đã hoàn"
-    : handover ? "Nhận bàn giao hoàn tiền" : acknowledging ? "Đánh dấu đã kiểm tra" : "Bắt đầu hoàn tiền thủ công";
+    : handover ? "Nhận bàn giao hoàn tiền" : acknowledging ? "Đánh dấu đã kiểm tra"
+    : correcting ? "Sửa số tiền một lần hoàn" : "Bắt đầu hoàn tiền thủ công";
   const left = remaining(current ?? transfer);
 
   return <ActionDrawer<ActionFields> title={title} action={title} close={close} danger={!assigning}
     ready={Boolean(eligible)}
     submit={({ reference, providerReference, refundedVnd }) => assigning
       ? submit(orderPath(reference!.trim()) + "/assign", identity, "Đã ghi nhận yêu cầu đối soát giao dịch.")
-      : submit(`${root}/transfers/${kind}`, confirming
-        ? { ...identity, providerReference: providerReference!.trim(), refundedVnd: String(parseVnd(refundedVnd)) }
-        : handover ? { ...identity, expectedClaimedAt: transfer.refundClaimedAt } : identity,
+      : submit(`${root}/transfers/${kind}`, confirming || correcting
+        ? { ...identity, providerReference: providerReference!.trim(), refundedVnd: String(parseVnd(refundedVnd, correcting)) }
+        : handover ? { ...identity, expectedClaimedAt: transfer.refundClaimedAt }
+        : acknowledging ? { ...identity, conflictDigest: transfer.conflictDigest } : identity,
         confirming ? (parseVnd(refundedVnd) === left ? "Đã hoàn đủ. Khách sẽ được báo."
           : `Đã ghi nhận. Còn ${amount(String(left - parseVnd(refundedVnd)!))} cần hoàn.`)
+          : correcting ? "Đã sửa số tiền của lần hoàn. Bản ghi trước vẫn được lưu lại."
           : handover ? "Bạn đã nhận bàn giao khoản hoàn này." : acknowledging ? "Đã đánh dấu đã kiểm tra."
           : "Bạn đã nhận xử lý khoản hoàn này. Chỉ bạn được xác nhận hoàn tiền.")}>
     <p>Giao dịch {transfer.transactionId} · Tài khoản {transfer.account} · {amount(transfer.amountVnd)}</p>
@@ -453,20 +486,41 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
       <p>Ghi nhận từng lần chuyển hoàn tại ngân hàng với đúng số tiền và mã tham chiếu của lần đó. Khoản này được tính là đã hoàn khi tổng các lần chuyển đủ {amount(String(transfer.amountVnd))}.</p>
       {current?.refundPaidVnd && <p>Đã ghi nhận {amount(current.refundPaidVnd)}. Còn lại <strong>{amount(String(left))}</strong>.</p>}
       <Form.Item name="refundedVnd" label="Số tiền của lần chuyển hoàn này (VND)"
-        extra={`Tối đa ${amount(String(left))}. Chỉ nhập số nguyên, ví dụ ${amountFormatter.format(left > 0n ? left : 0n)}.`}
+        extra={<AmountHint max={left} />}
         rules={[{ required: true, whitespace: true, message: "Nhập số tiền đã hoàn." }, {
           validator: (_, value?: string) => {
             if (!value?.trim()) return Promise.resolve();
             const parsed = parseVnd(value);
-            if (parsed === undefined) return Promise.reject(new Error("Số tiền không hợp lệ. Chỉ nhập số nguyên VND, không có phần thập phân."));
+            if (parsed === undefined) return Promise.reject(new Error("Chỉ nhập chữ số, không dấu chấm hay dấu phẩy. Ví dụ: 129000."));
             return parsed <= left ? Promise.resolve() : Promise.reject(new Error(`Không được vượt quá ${amount(String(left))}.`));
           },
         }]}>
-        <Input inputMode="numeric" autoComplete="off" placeholder={amountFormatter.format(left > 0n ? left : 0n)} />
+        <Input inputMode="numeric" autoComplete="off" maxLength={16} placeholder={String(left > 0n ? left : 0n)} />
       </Form.Item>
       <Form.Item name="providerReference" label="Mã tham chiếu giao dịch hoàn tiền"
         rules={[{ required: true, whitespace: true, message: "Nhập mã tham chiếu giao dịch hoàn tiền." }]}>
         <Input maxLength={128} autoComplete="off" />
+      </Form.Item>
+    </> : correcting ? <>
+      <p>Chọn lần hoàn bị ghi sai và nhập lại đúng số tiền ngân hàng đã chuyển. Nhập 0 nếu mã đó không phải là một lần hoàn. Bản ghi cũ vẫn được giữ để đối chiếu.</p>
+      <Form.Item name="providerReference" label="Mã tham chiếu của lần hoàn cần sửa" rules={[{ required: true, message: "Chọn lần hoàn." }]}>
+        <Select options={(current?.refundPayouts ?? []).map(payout => ({ value: payout.reference,
+          label: `${payout.reference} · ${amount(payout.amountVnd)}` }))} />
+      </Form.Item>
+      <Form.Item name="refundedVnd" label="Số tiền đúng (VND)" dependencies={["providerReference"]}
+        extra={<AmountHint allowZero />}
+        rules={[{ required: true, whitespace: true, message: "Nhập số tiền đúng." }, ({ getFieldValue }) => ({
+          validator: (_, value?: string) => {
+            if (!value?.trim()) return Promise.resolve();
+            const parsed = parseVnd(value, true);
+            if (parsed === undefined) return Promise.reject(new Error("Chỉ nhập chữ số, không dấu chấm hay dấu phẩy. Ví dụ: 90000."));
+            const old = current?.refundPayouts?.find(payout => payout.reference === getFieldValue("providerReference"));
+            const paid = current ? BigInt(String(current.amountVnd)) - remaining(current) : 0n;
+            return paid - BigInt(old?.amountVnd ?? "0") + parsed <= BigInt(String(transfer.amountVnd)) ? Promise.resolve()
+              : Promise.reject(new Error(`Tổng các lần hoàn không được vượt quá ${amount(String(transfer.amountVnd))}.`));
+          },
+        })]}>
+        <Input inputMode="numeric" autoComplete="off" maxLength={16} />
       </Form.Item>
     </> : acknowledging ? <>
       <p>Ngân hàng đã gửi lại mã giao dịch này với nội dung khác. Đối chiếu sao kê ngân hàng; nếu giao dịch gốc là đúng, đánh dấu đã kiểm tra để bỏ khỏi danh sách cần xử lý. Thao tác được ghi lại.</p>
@@ -475,4 +529,13 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
       <p>Chỉ nhận bàn giao sau khi đã hỏi người đó và kiểm tra lịch sử ngân hàng để chắc chắn <strong>chưa có khoản hoàn nào được chuyển</strong>. Việc bàn giao được ghi lại.</p>
     </> : <p>Sau khi bấm, chỉ bạn được chuyển trả và xác nhận khoản này. Kiểm tra lịch sử ngân hàng trước khi chuyển tiền hoàn. Khi ngân hàng xác nhận, nhập số tiền và mã tham chiếu của giao dịch hoàn.</p>}
   </ActionDrawer>;
+}
+
+/** Echo the typed amount back formatted, so the operator can catch a misplaced digit before attesting it. */
+function AmountHint({ max, allowZero = false }: { max?: bigint; allowZero?: boolean }) {
+  const typed = parseVnd(Form.useWatch<string | undefined>("refundedVnd"), allowZero);
+  return <span>
+    {max !== undefined && <>Tối đa {amount(String(max))}. </>}Chỉ nhập chữ số.
+    {typed !== undefined && <> Bạn đang nhập: <strong>{amount(String(typed))}</strong>.</>}
+  </span>;
 }

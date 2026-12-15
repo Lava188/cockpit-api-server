@@ -426,6 +426,28 @@ const sepayFunctions = [
   ['public.sepay_checkout(text,jsonb)','admin',true],
 ] as const;
 const sepayTables = ['sepay_orders', 'sepay_transfers', 'sepay_transfer_dispositions', 'sepay_operator_events', 'sepay_refund_payouts'];
+const supplierCatalogFunctions = [
+  ['public.procurement_offer_drift(uuid)',null,false],
+  ['public.procurement_clean_text(text,integer,boolean)',null,false],
+  ['public.procurement_spend_day(date,text)',null,false],
+  ['public.procurement_admin_save_supplier(uuid,uuid,jsonb)','admin',true],
+  ['public.procurement_admin_add_account(uuid,uuid,jsonb)','admin',true],
+  ['public.procurement_admin_save_catalog_item(uuid,uuid,jsonb)','admin',true],
+  ['public.procurement_sync_catalog(uuid,uuid,jsonb,timestamptz)','admin',true],
+  ['public.procurement_admin_create_offer(uuid,jsonb)','admin',true],
+  ['public.procurement_admin_update_offer(uuid,uuid,jsonb)','admin',true],
+  ['public.procurement_admin_set_spend(uuid,jsonb)','admin',true],
+  ['public.procurement_record_manual_purchase(uuid,jsonb)','admin',true],
+  ['public.procurement_link_manual_source(uuid,uuid,uuid)','admin',true],
+  ['public.procurement_catalog_view(integer)','admin',true],
+  ['public.procurement_catalog_target(uuid)','admin',true],
+  ['public.procurement_manual_source_target(uuid,uuid,integer,text)','admin',true],
+  ['public.procurement_import_manual_source(uuid,uuid,integer,uuid,text,text,timestamptz,integer,bytea,bytea,bytea,text,text,text[],text)','admin',true],
+  ['public.procurement_guard_manual_source()',null,true],
+  ['public.procurement_offer_quantity_allowed(uuid,integer)',null,false],
+] as const;
+const supplierCatalogTables = ['procurement_catalog_items','procurement_spend_settings','procurement_manual_purchases',
+  'procurement_manual_purchase_sources','procurement_catalog_events'];
 
 export function validateAdminPrivileges(pool: Queryable, requireTelegram = false, requirePayments = false, requireSelfService = false) {
   return validatePrivileges(pool,'admin',adminPolicy,requireTelegram,requirePayments,requireSelfService);
@@ -451,7 +473,9 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
   const settlementMigration='047_telegram_settlement_safety.sql';
   const procurementMigration='048_procurement_core.sql';
   const sepayMigration='049_sepay_checkout.sql';
-  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10) THEN checksum END AS checksum,
+  const supplierCatalogMigration='050_supplier_catalog.sql';
+  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11) THEN checksum END AS checksum,
+    to_regclass('public.procurement_catalog_items') IS NOT NULL AS supplier_catalog_schema,
     to_regclass('public.sepay_orders') IS NOT NULL OR to_regprocedure('public.sepay_checkout(text,jsonb)') IS NOT NULL AS sepay_schema,
     to_regclass('public.procurement_jobs') IS NOT NULL OR to_regclass('public.telegram_live_rollouts') IS NOT NULL AS procurement_schema,
     current_database()='shop_tns_telegram_pilot' AS pilot_database,
@@ -467,8 +491,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
       OR to_regprocedure('public.telegram_customer_orders(bigint,bigint,text,text,integer)') IS NOT NULL AS self_service_schema
     FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
-      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration,pilotMigration,settlementMigration,procurementMigration,sepayMigration]);
+      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration,pilotMigration,settlementMigration,procurementMigration,sepayMigration,supplierCatalogMigration]);
   const identityApplied=migrations.rows.some(row=>row.version===identityMigration);
   if (requireTelegram || identityApplied || migrations.rows.some(row=>row.identity_table)) {
     if (!identityApplied || !migrations.rows[0].identity_table) {
@@ -516,6 +540,11 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
     if (!sepayApplied || !procurementApplied) throw new Error('SePay checkout requires migration 049');
     sourceMigrations.push(sepayMigration);
   }
+  const supplierCatalogApplied=migrations.rows.some(row=>row.version===supplierCatalogMigration);
+  if (supplierCatalogApplied || migrations.rows.some(row=>row.supplier_catalog_schema)) {
+    if (!supplierCatalogApplied || !sepayApplied) throw new Error('Supplier catalog requires migration 050');
+    sourceMigrations.push(supplierCatalogMigration);
+  }
   if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 040');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
@@ -531,6 +560,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
     ...(settlementApplied ? ['telegram_history_progress','telegram_refund_observations'] : []),
     ...(procurementApplied ? procurementTables : []),
     ...(sepayApplied ? sepayTables : []),
+    ...(supplierCatalogApplied ? supplierCatalogTables : []),
   ];
   tables.push(...telegramProtectedTables);
   if (identityApplied) {
@@ -593,7 +623,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
     ...(settlementApplied ? telegramSettlementFunctions : []),
   ];
   const ownFunctions: ReadonlyArray<readonly [string, string|null, boolean]> = [
-    ...functions, ...(procurementApplied ? procurementFunctions : []), ...(sepayApplied ? sepayFunctions : [])];
+    ...functions, ...(procurementApplied ? procurementFunctions : []), ...(sepayApplied ? sepayFunctions : []),
+    ...(supplierCatalogApplied ? supplierCatalogFunctions : [])];
   const result=await pool.query(`
     WITH expected AS (SELECT * FROM unnest($1::text[],$2::boolean[],$3::boolean[]) AS f(signature,allowed,definer))
     SELECT 1 FROM expected e LEFT JOIN pg_proc p ON p.oid=to_regprocedure(e.signature)
@@ -645,12 +676,16 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
       ('public.source_profile_models','source_profile_model_at_declaration','public.source_guard_profile_shape()'),
       ('public.source_profile_models','source_profile_model_immutable','public.catalog_forbid_history_change()'),
       ('public.source_profile_evidence','source_profile_evidence_immutable','public.catalog_forbid_history_change()'),
-      ('public.source_profile_reviews','source_profile_review_immutable','public.catalog_forbid_history_change()'))
+      ('public.source_profile_reviews','source_profile_review_immutable','public.catalog_forbid_history_change()')
+      UNION ALL SELECT * FROM (VALUES
+        ('public.source_intake','procurement_manual_source_intake_guard','public.procurement_guard_manual_source()'),
+        ('public.sources','procurement_manual_source_origin_guard','public.procurement_guard_manual_source()')
+      ) AS manual_guards WHERE $1)
     SELECT 1 FROM expected e
     LEFT JOIN pg_trigger t ON t.tgrelid=to_regclass(e.relation) AND t.tgname=e.trigger_name
     WHERE t.oid IS NULL OR t.tgenabled NOT IN ('O','A') OR t.tgfoid<>to_regprocedure(e.signature)
     LIMIT 1
-  `);
+  `,[supplierCatalogApplied]);
   if (triggers.rowCount) throw new Error('Application privilege validation requires active Source identity and commerce guards');
   if (paymentApplied) {
     const evidenceGuard=await pool.query(`SELECT 1 FROM pg_trigger WHERE tgrelid='public.telegram_payment_observations'::regclass

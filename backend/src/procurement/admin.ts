@@ -55,10 +55,14 @@ export class ProcurementAdmin {
     const quantity = v.integer(body.quantity, 0, 1, 1000);
     const { rows } = await this.db.pool.query('SELECT public.procurement_quote_target($1,$2) AS result', [account, offer])
       .catch(businessError);
-    const target = rows[0]?.result as (SupplierTarget & { emergencyStop: boolean; sku: string }) | null;
+    const target = rows[0]?.result as (SupplierTarget & { emergencyStop: boolean; sku: string;
+      purchaseMode?: string; minQuantity?: number | null; maxQuantity?: number | null }) | null;
     const sku = target?.sku;
     if (!target || !sku) throw new NotFoundException();
     if (target.emergencyStop) throw new ProcurementRefusal('EMERGENCY_CONNECTION_STOP');
+    if (target.purchaseMode === 'MANUAL') throw new ProcurementRefusal('MANUAL_SUPPLIER');
+    if (quantity < (target.minQuantity ?? 1) || quantity > (target.maxQuantity ?? 1000))
+      throw new ProcurementRefusal('QUANTITY_OUT_OF_RANGE');
     // QA-01: the Backend reads quotes, so it needs PROCUREMENT_CONNECTORS too. A missing entry is reported as such.
     if (!this.connectors().configured.includes(target.connector)) throw new ProcurementRefusal('CONNECTOR_NOT_CONFIGURED', 503);
     let quote;
@@ -67,7 +71,12 @@ export class ProcurementAdmin {
     return auditedMutation(this.db, actor, 'procurement.quote.record', 'procurement_quote', async c => {
       const id = (await c.query('SELECT public.procurement_record_quote($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) AS result',
         [actor, offer, account, quantity, quote.unitMinor.toString(), quote.feeMinor.toString(), quote.discountMinor.toString(),
-          quote.totalMinor.toString(), quote.currency, quote.quoteRef, quote.observedAt, quote.expiresAt])).rows[0].result;
+          quote.totalMinor.toString(), quote.currency, quote.quoteRef, quote.observedAt, quote.expiresAt])
+        .catch(error => {
+          if (error.code === '23514' && ['MANUAL_SUPPLIER', 'QUANTITY_OUT_OF_RANGE'].includes(error.message))
+            throw new ProcurementRefusal(error.message);
+          businessError(error);
+        })).rows[0].result;
       const result = { id, offerId: offer, accountId: account, quantity, unitMinor: quote.unitMinor.toString(),
         feeMinor: quote.feeMinor.toString(), discountMinor: quote.discountMinor.toString(), totalMinor: quote.totalMinor.toString(),
         currency: quote.currency, supplierQuoteRef: quote.quoteRef, observedAt: quote.observedAt.toISOString(),

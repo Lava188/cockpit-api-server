@@ -19,6 +19,17 @@ import { SourceOperations } from './source-operations.js';
 import { SourceLifecycle } from './source-lifecycle.js';
 import * as v from './validation.js';
 import { auditColumns, auditJoin, auditOutcome } from './audit-reads.js';
+import { ProcurementRefusal } from '../procurement/errors.js';
+type SavedSource = {id:string;status:'SAVED';validation:{testedModel:string;validatedAt:string}|null};
+type ManualSourceTarget = {baseUrl:string;provider:string;productId:string;supplierReference:string;saved:SavedSource|null};
+
+function manualSourceError(error: unknown): never {
+  if (error instanceof Error && error.message === 'Manual purchase slot is occupied')
+    throw new ProcurementRefusal('PURCHASE_ORDINAL_OCCUPIED');
+  if (error instanceof Error && error.message === 'Adapter policy unavailable')
+    throw new ProcurementRefusal('ADAPTER_POLICY_UNAVAILABLE');
+  businessError(error);
+}
 const customerColumns="id,name,active,created_at,updated_at,CASE WHEN active THEN 'ACTIVE' ELSE 'DISABLED' END AS lifecycle_condition";
 const keyCondition='public.admin_key_lifecycle(k.active,k.revoked_at,k.expires_at,statement_timestamp())';
 const sourceColumns=`s.id,s.name,s.provider,s.base_url,s.source_type,s.assignment_mode,s.supported_models,s.status,s.expires_at,s.created_at,s.updated_at,
@@ -47,7 +58,7 @@ export class AdminManagement {
     return row;
   }
 
-  private async mutate<T>(adminId:string,action:string,targetType:string,run:(c:PoolClient)=>Promise<{id:string;result:T;metadata?:v.Input}>) {
+  private async mutate<T>(adminId:string,action:string,targetType:string,run:(c:PoolClient)=>Promise<{id:string;result:T;metadata?:v.Input;replayed?:boolean}>) {
     try {
       return await auditedMutation(this.db,adminId,action,targetType,run);
     } catch(error) {
@@ -169,12 +180,32 @@ export class AdminManagement {
   }
 
   async validateAndSaveSource(admin:string,body:unknown) {
-    const input=v.source(body,true),id=randomUUID();
+    const manual=body && typeof body==='object' && ('manualPurchaseId' in body || 'itemOrdinal' in body)
+      ? v.object(body,['manualPurchaseId','itemOrdinal','apiKey','name','expiresAt','validationModel','inventoryPriority'])
+      : undefined;
+    const purchase=manual ? {id:v.uuid(manual.manualPurchaseId),ordinal:v.integer(manual.itemOrdinal,0,1,1000)} : undefined;
+    if (manual && typeof manual.itemOrdinal!=='number') return v.invalid();
+    const ordinary=manual ? undefined : v.source(body,true);
+    const apiKey=manual ? manual.apiKey : ordinary?.apiKey;
+    if (typeof apiKey!=='string' || Buffer.byteLength(apiKey)>8192) return v.invalid();
+    const id=randomUUID();
     let encrypted:ReturnType<SourceCredentials['encrypt']>;
-    try { encrypted=this.credentials.encrypt(input.apiKey,id); }
+    try { encrypted=this.credentials.encrypt(apiKey,id); }
     catch { throw new BadRequestException(); }
+    const readTarget=async ():Promise<ManualSourceTarget|undefined> => {
+      if (!purchase) return;
+      const {rows:[row]}=await this.db.pool.query('SELECT public.procurement_manual_source_target($1,$2,$3,$4) AS result',
+        [admin,purchase.id,purchase.ordinal,encrypted.fingerprint]).catch(manualSourceError);
+      return row.result;
+    };
+    const target=await readTarget();
+    const input=ordinary ?? v.source({apiKey,name:manual?.name,expiresAt:manual?.expiresAt,
+      validationModel:manual?.validationModel,inventoryPriority:manual?.inventoryPriority,
+      baseUrl:target?.baseUrl,provider:target?.provider,productId:target?.productId,
+      supplierReference:target?.supplierReference,sourceType:'EXTERNAL_PURCHASED'},true);
     if ([input.baseUrl,input.name,input.provider,input.supplierReference].some(value=>value?.includes(input.apiKey)) ||
         (input.supplierReference && input.sourceType!=='EXTERNAL_PURCHASED')) throw new BadRequestException();
+    if (target?.saved) return target.saved;
     if (this.activeImports.has(encrypted.fingerprint) || this.activeImports.size>=4) throw new HttpException('Validation is busy',429);
     this.activeImports.add(encrypted.fingerprint);
     try {
@@ -187,6 +218,17 @@ export class AdminManagement {
       if (discovery.status==='MODEL_SELECTION_REQUIRED') return discovery;
       const {testedModel}=discovery;
       return await this.mutate(admin,'source.import','source',async c=>{
+        if (purchase) {
+          const {rows:[row]}=await c.query(`SELECT public.procurement_import_manual_source(
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) AS outcome`,[
+            admin,purchase.id,purchase.ordinal,id,input.name,endpoint,input.expiresAt,input.inventoryPriority,
+            encrypted.credential,encrypted.nonce,encrypted.auth_tag,encrypted.key_version,encrypted.fingerprint,
+            discovery.models,testedModel,
+          ]).catch(manualSourceError);
+          const {result,replayed}=row.outcome;
+          return {id:result.id,result,replayed,metadata:{validation:result.validation,modelCount:discovery.models.length,
+            manualPurchaseId:purchase.id,itemOrdinal:purchase.ordinal}};
+        }
         const {rows:[row]}=await c.query(`SELECT public.source_import_validated(
           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) AS validated_at`,[
           id,input.name,input.provider,endpoint,input.sourceType,input.expiresAt,input.inventoryPriority,
@@ -197,6 +239,10 @@ export class AdminManagement {
         return {id,result:{id,status:'SAVED',validation},metadata:{validation,modelCount:discovery.models.length}};
       });
     } catch (error) {
+      if (purchase && (error instanceof ConflictException || error instanceof SourceImportError && error.code==='source_already_imported')) {
+        const replay=await readTarget();
+        if (replay?.saved) return replay.saved;
+      }
       if (error instanceof ConflictException) await this.lifecycle.assertUnique(encrypted.fingerprint);
       throw error;
     } finally { this.activeImports.delete(encrypted.fingerprint); }

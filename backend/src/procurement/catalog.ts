@@ -53,6 +53,8 @@ const refusals: [RegExp, string][] = [
   [/^Catalog is synchronized from the supplier$/, 'CATALOG_SYNC_OWNED'],
   [/^Manual suppliers are not synchronized$/, 'MANUAL_SUPPLIER'],
   [/^Duplicate catalog code$/, 'CATALOG_DUPLICATE_CODE'],
+  [/^Stale catalog snapshot$/, 'CATALOG_SNAPSHOT_STALE'],
+  [/^Emergency connection stop$/, 'EMERGENCY_CONNECTION_STOP'],
   [/^Catalog item is not available$/, 'CATALOG_UNAVAILABLE'],
   [/^Plan versions must belong to the product$/, 'PLAN_VERSION_MISMATCH'],
   [/^Adapter policy unavailable$/, 'ADAPTER_POLICY_UNAVAILABLE'],
@@ -66,6 +68,7 @@ const refusals: [RegExp, string][] = [
   [/^Source already linked to another purchase$/, 'SOURCE_ALREADY_LINKED'],
   [/^Source does not match the purchase$/, 'SOURCE_MISMATCH'],
   [/^All purchased items are already linked$/, 'PURCHASE_FULLY_LINKED'],
+  [/^Manual purchase slot is occupied$/, 'PURCHASE_ORDINAL_OCCUPIED'],
 ];
 function refuse(error: unknown): never {
   const message = error instanceof Error ? error.message : '';
@@ -163,7 +166,7 @@ export class ProcurementCatalog {
   async syncCatalog(actor: string, id: string) {
     const supplier = v.uuid(id);
     const { rows } = await this.db.pool.query('SELECT public.procurement_catalog_target($1) AS result', [supplier]).catch(businessError);
-    const target = rows[0]?.result as (CatalogTarget & { emergencyStop: boolean; purchaseMode: string }) | null;
+    const target = rows[0]?.result as (CatalogTarget & { emergencyStop: boolean; purchaseMode: string; startedAt: string }) | null;
     if (!target) throw new NotFoundException();
     if (target.purchaseMode !== 'API') throw new ProcurementRefusal('MANUAL_SUPPLIER');
     if (target.emergencyStop) throw new ProcurementRefusal('EMERGENCY_CONNECTION_STOP');
@@ -174,7 +177,7 @@ export class ProcurementCatalog {
     const items = listing.items.map(item => ({ ...item, unitMinor: item.unitMinor.toString() }));
     return this.mutate(actor, 'procurement.catalog.sync', 'procurement_supplier', async c => {
       const result = (await c.query('SELECT public.procurement_sync_catalog($1,$2,$3,$4) AS result',
-        [actor, supplier, JSON.stringify(items), listing.observedAt])).rows[0].result;
+        [actor, supplier, JSON.stringify(items), target.startedAt])).rows[0].result;
       return { id: supplier, result, metadata: { supplierId: supplier, ...result } };
     });
   }

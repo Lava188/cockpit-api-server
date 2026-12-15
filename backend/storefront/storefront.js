@@ -352,6 +352,7 @@ function noticeFor(state, mismatch, amount) {
   const refunded = state === "REFUNDED";
   const received = formatAmount(order?.receivedVnd);
   const refundedAmount = formatAmount(order?.refundedVnd);
+  const paidSoFar = formatAmount(order?.refundPaidVnd);
   const references = Array.isArray(order?.refundReferences)
     ? order.refundReferences.filter(value => typeof value === "string" && value) : [];
   const step = refunded ? 3 : state === "REFUND_PENDING" ? 2 : 1;
@@ -367,8 +368,8 @@ function noticeFor(state, mismatch, amount) {
     facts: [
       ["Cần thanh toán", amount],
       mismatch ? ["Bạn đã chuyển", received, "bad"] : null,
-      refunded ? ["Đã hoàn lại", refundedAmount, "good"] : null,
-      refunded ? ["Mã giao dịch hoàn tiền", references.join(", "), "", true] : null,
+      refunded ? ["Đã hoàn lại", refundedAmount, "good"] : ["Đã hoàn một phần", paidSoFar, "good"],
+      ["Mã giao dịch hoàn tiền", references.join(", "), "", true],
       mismatch ? ["Lý do", "Số tiền chuyển khoản không khớp"] : null,
     ].filter(fact => fact && fact[1]),
     steps: refunded ? [["Kiểm tra lịch sử giao dịch ngân hàng của bạn."], ["Để mua gói, bấm ", "Chọn gói mới", "."]] : [

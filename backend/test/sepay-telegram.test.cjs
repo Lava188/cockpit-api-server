@@ -210,11 +210,13 @@ test('A wrong-amount order tells the buyer once, hides payment and offers a new 
   assert.deepEqual(service.markTelegramNoticed.mock.calls.map(call => call.arguments),
     [[identity.botId, pending.reference, identity.userId, undefined, undefined]]);
 
-  order({ ...pending, state: 'REFUND_PENDING', issue: 'AMOUNT_MISMATCH', qrUrl: undefined });
+  order({ ...pending, state: 'REFUND_PENDING', issue: 'AMOUNT_MISMATCH', qrUrl: undefined, refundPaidVnd: '50000', refundReferences: ['HOAN-P'] });
   await callback(checkAction);
   const reply = lastCall(calls, 'sendMessage');
   assert.equal(reply.parse_mode, 'HTML');
   assert.match(reply.text, /ĐANG HOÀN TIỀN/);
+  assert.match(reply.text, /Đã hoàn một phần: <b>50\.000 VND<\/b>/);
+  assert.match(reply.text, /<code>HOAN-P<\/code>/);
   assert.equal(calls.some(call => call.method === 'sendPhoto'), false);
   assert.ok(reply.reply_markup.inline_keyboard.flat().some(button => button.text === 'Tạo đơn mới'));
 });

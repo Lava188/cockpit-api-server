@@ -22,7 +22,7 @@ const localTime = new Intl.DateTimeFormat('vi-VN', {
 const amountText = (amount: string | number | bigint) => `${price.format(BigInt(amount))} VND`;
 type IssueCard = {
   reference: string; state: string; planName?: string; amountVnd: string | number; issue?: string;
-  refundedVnd?: string; refundReferences?: string[]; receivedVnd?: string;
+  refundedVnd?: string; refundReferences?: string[]; receivedVnd?: string; refundPaidVnd?: string;
 };
 const digits = (value?: string) => value && /^\d+$/.test(value) ? value : undefined;
 // A wrong-amount transfer closes the order; the buyer is refunded and starts a new order.
@@ -34,6 +34,7 @@ const issueCard = (order: IssueCard, help: string, kind?: 'cancelled' | 'refunde
   const mismatch = order.issue === 'AMOUNT_MISMATCH';
   const received = digits(order.receivedVnd);
   const refundedVnd = digits(order.refundedVnd);
+  const paidSoFar = digits(order.refundPaidVnd);
   const references = order.refundReferences?.map(value => html(shorten(value, 64))) ?? [];
   const row = (label: string, value: string) => `• ${label}: ${value}`;
   const title = headline === 'refunded' ? '✅ <b>ĐÃ HOÀN TIỀN</b>'
@@ -46,7 +47,8 @@ const issueCard = (order: IssueCard, help: string, kind?: 'cancelled' | 'refunde
     row('Cần thanh toán', `<b>${amountText(order.amountVnd)}</b>`),
     mismatch && received ? row('Bạn đã chuyển', `<b>${amountText(received)}</b>`) : '',
     refunded && refundedVnd ? row('Đã hoàn lại', `<b>${amountText(refundedVnd)}</b>`) : '',
-    refunded && references.length ? row('Mã GD hoàn tiền', references.map(value => `<code>${value}</code>`).join(', ')) : '',
+    !refunded && paidSoFar ? row('Đã hoàn một phần', `<b>${amountText(paidSoFar)}</b>`) : '',
+    references.length ? row('Mã GD hoàn tiền', references.map(value => `<code>${value}</code>`).join(', ')) : '',
     row('Trạng thái', status),
     mismatch ? row('Lý do', 'Số tiền chuyển khoản không khớp') : '',
   ].filter(Boolean);

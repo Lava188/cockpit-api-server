@@ -18,13 +18,13 @@ type Order = {
   gatewayUrl: string; keyEnvelope?: string; bankName?: string; bankCode?: string; account?: string;
   accountName?: string; owner?: string; reason?: string; subscriptionExpiresAt?: string;
   refundedVnd?: string; refundReferences?: string[]; notice?: 'cancelled' | 'refunded'; receivedVnd?: string;
-  refundCycle?: number;
+  refundCycle?: number; refundPaidVnd?: string;
 };
 type PublicOrder = {
   reference: string; state: string; planName: string; amountVnd: string; expiresAt: string;
   gatewayUrl: string; bankName: string; accountName: string; accountNumber: string;
   qrUrl?: string; key?: string; support?: string; issue?: 'AMOUNT_MISMATCH';
-  refundedVnd?: string; refundReferences?: string[]; receivedVnd?: string;
+  refundedVnd?: string; refundReferences?: string[]; receivedVnd?: string; refundPaidVnd?: string;
 };
 type Catalog = { plans: { id: string; name: string; description: string; durationSeconds: number; amountVnd: string }[] };
 type TransferAlert = {
@@ -152,11 +152,17 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
     return order.receivedVnd;
   }
 
+  /** Completed refunds show the refunded total; refunds in progress show what has been paid out so far. */
   private refundDetails(order: Order, state: string) {
-    if (state !== 'REFUNDED' || !/^\d+$/.test(order.refundedVnd ?? '')) return {};
     const references = Array.isArray(order.refundReferences)
       ? order.refundReferences.filter((value): value is string => typeof value === 'string') : [];
-    return { refundedVnd: order.refundedVnd, refundReferences: references };
+    if (state === 'REFUNDED' && /^\d+$/.test(order.refundedVnd ?? '')) {
+      return { refundedVnd: order.refundedVnd, refundReferences: references };
+    }
+    if (state === 'REFUND_PENDING' && /^\d+$/.test(order.refundPaidVnd ?? '')) {
+      return { refundPaidVnd: order.refundPaidVnd, refundReferences: references };
+    }
+    return {};
   }
 
   private identity(buyer: TelegramBuyer) {
@@ -389,8 +395,11 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
       return this.adminResult('refund_confirm', { ...transfer, actorId, bankReference, refundedVnd });
     }
     // A correction re-states an already recorded payout; 0 means the reference was not a payout.
-    if (operation === 'refund-correct' && validReference && /^(0|[1-9]\d{0,15})$/.test(refundedVnd)) {
-      return this.adminResult('refund_correct', { ...transfer, actorId, bankReference, refundedVnd });
+    // A correction names the payout revision it replaces, so a stale drawer cannot overwrite a newer one.
+    const expectedRevision = details.expectedRevision;
+    if (operation === 'refund-correct' && validReference && /^(0|[1-9]\d{0,15})$/.test(refundedVnd)
+      && Number.isSafeInteger(expectedRevision) && (expectedRevision as number) >= 0) {
+      return this.adminResult('refund_correct', { ...transfer, actorId, bankReference, refundedVnd, expectedRevision });
     }
     throw new BadRequestException();
   }

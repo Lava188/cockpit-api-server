@@ -154,18 +154,24 @@ test('SePay shares Commerce reservations and grants through committed transfers'
   const typo = await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r1', refundedVnd: '9000' });
   assert.deepEqual([typo.status, typo.refundPaidVnd], ['refund_pending', '9000']);
   assert.equal((await call('review', { actorId })).summary.refundPendingVnd, '91000');
-  assert.equal((await call('refund_correct', { ...short1, actorId, bankReference: 'tg-r1', refundedVnd: '90000' })).reason,
-    'REFUND_CLAIMED_BY_OTHER');
-  assert.equal((await call('refund_correct', { ...short1, actorId: otherActor, bankReference: 'nope', refundedVnd: '90000' })).reason,
-    'PAYOUT_NOT_FOUND');
-  assert.equal((await call('refund_correct', { ...short1, actorId: otherActor, bankReference: 'tg-r1', refundedVnd: '100001' })).reason,
-    'REFUND_AMOUNT_EXCEEDED');
-  const partial = await call('refund_correct', { ...short1, actorId: otherActor, bankReference: 'tg-r1', refundedVnd: '90000' });
+  const fix = { ...short1, actorId: otherActor, bankReference: 'tg-r1', expectedRevision: 0 };
+  assert.equal((await call('refund_correct', { ...fix, actorId, refundedVnd: '90000' })).reason, 'REFUND_CLAIMED_BY_OTHER');
+  assert.equal((await call('refund_correct', { ...fix, bankReference: 'nope', refundedVnd: '90000' })).reason, 'PAYOUT_NOT_FOUND');
+  assert.equal((await call('refund_correct', { ...fix, refundedVnd: '100001' })).reason, 'REFUND_AMOUNT_EXCEEDED');
+  assert.equal((await call('refund_correct', { ...fix, expectedRevision: undefined, refundedVnd: '90000' })).reason, 'PAYOUT_CHANGED');
+  const partial = await call('refund_correct', { ...fix, refundedVnd: '90000' });
   assert.deepEqual([partial.status, partial.refundPaidVnd, partial.refundPayouts],
-    ['refund_pending', '90000', [{ reference: 'tg-r1', amountVnd: '90000', corrected: true }]]);
+    ['refund_pending', '90000', [{ reference: 'tg-r1', amountVnd: '90000', corrected: true, revision: 1 }]]);
+  // A retry of the applied correction is harmless; a stale one based on revision 0 is refused.
+  assert.equal((await call('refund_correct', { ...fix, refundedVnd: '90000' })).refundPaidVnd, '90000');
+  assert.equal((await call('refund_correct', { ...fix, refundedVnd: '80000' })).reason, 'PAYOUT_CHANGED');
+  // The buyer sees what has been paid out so far while the refund is in progress.
+  assert.equal((await call('lookup', { ...tgBuyer, reference: tg.reference })).refundPaidVnd, '90000');
   assert.equal((await call('review', { actorId })).summary.refundPendingVnd, '10000');
   assert.equal((await db.pool.query("SELECT count(*)::integer AS count FROM sepay_refund_payouts WHERE bank_reference='tg-r1'")).rows[0].count, 2);
-  assert.equal((await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r1', refundedVnd: '9000' })).status,
+  assert.equal((await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r1', refundedVnd: '9000' })).reason,
+    'REFUND_REFERENCE_USED');
+  assert.equal((await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r1', refundedVnd: '90000' })).status,
     'refund_pending');
   assert.equal((await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r1', refundedVnd: '1000' })).reason,
     'REFUND_REFERENCE_USED');
@@ -173,13 +179,27 @@ test('SePay shares Commerce reservations and grants through committed transfers'
     'REFUND_AMOUNT_EXCEEDED');
   const full = await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r1b', refundedVnd: '10000' });
   assert.deepEqual([full.status, full.refundReferences], ['refunded', ['tg-r1', 'tg-r1b']]);
+  // The last payout was really 5000: correcting it reopens the completed refund.
+  const reopenedShort = await call('refund_correct', { ...short1, actorId: otherActor, bankReference: 'tg-r1b', expectedRevision: 0,
+    refundedVnd: '5000' });
+  assert.deepEqual([reopenedShort.status, reopenedShort.refundPaidVnd], ['refund_pending', '95000']);
+  // A reference recorded on the wrong transfer is voided there and then recorded on the right one.
+  assert.equal((await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r2', refundedVnd: '2000' })).refundPaidVnd,
+    '97000');
+  assert.equal((await call('refund_correct', { ...short1, actorId: otherActor, bankReference: 'tg-r2', expectedRevision: 0,
+    refundedVnd: '0' })).refundPaidVnd, '95000');
+  assert.equal((await call('refund_confirm', { ...short1, actorId: otherActor, bankReference: 'tg-r1c', refundedVnd: '5000' })).status,
+    'refunded');
   assert.equal((await call('lookup', { ...tgBuyer, reference: tg.reference })).status, 'refund_pending');
   const rest = { account, transactionId: 'tg-rest', actorId };
   assert.equal((await call('refund_claim', rest)).claimed, true);
   assert.equal((await call('refund_confirm', { ...rest, bankReference: 'tg-r2', refundedVnd: '29000' })).status, 'refunded');
   const tgRefunded = await call('lookup', { ...tgBuyer, reference: tg.reference });
   assert.deepEqual([tgRefunded.status, tgRefunded.refundedVnd, tgRefunded.receivedVnd], ['refunded', '129000', '129000']);
-  assert.deepEqual(tgRefunded.refundReferences, ['tg-r1', 'tg-r1b', 'tg-r2']);
+  assert.deepEqual(tgRefunded.refundReferences, ['tg-r1', 'tg-r1b', 'tg-r1c', 'tg-r2']);
+  // The voided entry can no longer be revived on the wrong transfer.
+  assert.equal((await call('refund_correct', { ...short1, actorId: otherActor, bankReference: 'tg-r2', expectedRevision: 1,
+    refundedVnd: '5000' })).reason, 'PAYOUT_NOT_FOUND');
   // Refunded before the cancellation was acknowledged: the cancellation still goes first, then the refund.
   assert.deepEqual(await tgNotices(), []);
   assert.equal((await call('noticed', { ...tgBuyer, reference: tg.reference })).status, 'refunded');

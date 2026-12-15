@@ -41,7 +41,7 @@ type ReviewTransfer = {
   refundable?: boolean | null;
   conflict?: boolean | null;
   conflictDigest?: string | null;
-  refundPayouts?: { reference: string; amountVnd: string; corrected?: boolean }[] | null;
+  refundPayouts?: { reference: string; amountVnd: string; corrected?: boolean; revision?: number }[] | null;
   channel?: string | null;
   planName?: string | null;
   orderAmountVnd?: string | number | null;
@@ -111,6 +111,9 @@ const needsReview = (row: ReviewTransfer) => ["review", "unmatched"].includes(ro
 const awaitingRefund = (row: ReviewTransfer) => row.status.toLowerCase() === "refund_pending";
 // Only the admin who started a refund pays it out; anyone else must take it over explicitly.
 const mineToPay = (row: ReviewTransfer) => awaitingRefund(row) && row.refundClaimedByMe === true;
+// The claimant may correct a recorded payout, including one that wrongly completed the refund.
+const canCorrect = (row: ReviewTransfer) => row.refundClaimedByMe === true && Boolean(row.refundPayouts?.length)
+  && ["refund_pending", "refunded"].includes(row.status.toLowerCase());
 
 function canClaimRefund(row: ReviewTransfer, orders: ReviewOrder[]) {
   // The server decides refund eligibility per transfer; older responses fall back to the local rule.
@@ -241,7 +244,7 @@ export function SePayReview() {
     {mineToPay(row) && <Button size="small" type="primary" onClick={() => setAction({ kind: "refund-confirm", transfer: row })}>
       Xác nhận đã hoàn tiền
     </Button>}
-    {mineToPay(row) && Boolean(row.refundPayouts?.length) && <Button size="small"
+    {canCorrect(row) && <Button size="small"
       onClick={() => setAction({ kind: "refund-correct", transfer: row })}>Sửa lần hoàn</Button>}
     {row.conflict && !canClaimRefund(row, orders) && <Button size="small"
       onClick={() => setAction({ kind: "conflict-ack", transfer: row })}>Đã kiểm tra</Button>}
@@ -363,6 +366,8 @@ export function SePayReview() {
               { title: "Lý do", render: (_, row) => reasonText(row.reason) ?? "—" },
               { title: "Tiến trình", render: (_, row) => <RefundTimeline row={row} /> },
               { title: "Giao dịch gốc", render: (_, row) => <TransferCell row={row} refund /> },
+              { title: "Thao tác", render: (_, row) => canCorrect(row) && <Button size="small"
+                onClick={() => setAction({ kind: "refund-correct", transfer: row })}>Sửa lần hoàn</Button> },
             ]} />
         </>}
 
@@ -444,7 +449,7 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
   }
 
   const { transfer, kind } = action;
-  const current = review.transfers.find(row => sameTransfer(row, transfer));
+  const current = [...review.transfers, ...(review.refunds ?? [])].find(row => sameTransfer(row, transfer));
   const identity = { account: transfer.account, transactionId: transfer.transactionId };
   const confirming = kind === "refund-confirm";
   const assigning = kind === "assign";
@@ -452,7 +457,7 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
   const acknowledging = kind === "conflict-ack";
   const correcting = kind === "refund-correct";
   const eligible = current && (assigning ? needsReview(current) : confirming ? mineToPay(current)
-    : correcting ? mineToPay(current) && Boolean(current.refundPayouts?.length)
+    : correcting ? canCorrect(current)
     : handover ? awaitingRefund(current) && !mineToPay(current)
     : acknowledging ? Boolean(current.conflict) : canClaimRefund(current, review.orders));
   const title = assigning ? "Gắn giao dịch với đơn hàng" : confirming ? "Ghi nhận khoản đã hoàn"
@@ -465,7 +470,8 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
     submit={({ reference, providerReference, refundedVnd }) => assigning
       ? submit(orderPath(reference!.trim()) + "/assign", identity, "Đã ghi nhận yêu cầu đối soát giao dịch.")
       : submit(`${root}/transfers/${kind}`, confirming || correcting
-        ? { ...identity, providerReference: providerReference!.trim(), refundedVnd: String(parseVnd(refundedVnd, correcting)) }
+        ? { ...identity, providerReference: providerReference!.trim(), refundedVnd: String(parseVnd(refundedVnd, correcting)),
+          ...(correcting ? { expectedRevision: current?.refundPayouts?.find(payout => payout.reference === providerReference)?.revision } : {}) }
         : handover ? { ...identity, expectedClaimedAt: transfer.refundClaimedAt }
         : acknowledging ? { ...identity, conflictDigest: transfer.conflictDigest } : identity,
         confirming ? (parseVnd(refundedVnd) === left ? "Đã hoàn đủ. Khách sẽ được báo."
@@ -502,7 +508,8 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
         <Input maxLength={128} autoComplete="off" />
       </Form.Item>
     </> : correcting ? <>
-      <p>Chọn lần hoàn bị ghi sai và nhập lại đúng số tiền ngân hàng đã chuyển. Nhập 0 nếu mã đó không phải là một lần hoàn. Bản ghi cũ vẫn được giữ để đối chiếu.</p>
+      <p>Chọn lần hoàn bị ghi sai và nhập lại đúng số tiền ngân hàng đã chuyển. Nhập 0 nếu mã đó không phải là một lần hoàn hoặc bị ghi nhầm sang giao dịch khác; sau đó có thể ghi mã đó cho đúng giao dịch. Bản ghi cũ vẫn được giữ để đối chiếu.</p>
+      {awaitingRefund(transfer) || <p><strong>Khoản này đang ở trạng thái đã hoàn.</strong> Nếu số tiền đúng nhỏ hơn số đã nhận, khoản sẽ mở lại thành "Đang hoàn tiền" và khách được báo lại khi hoàn đủ.</p>}
       <Form.Item name="providerReference" label="Mã tham chiếu của lần hoàn cần sửa" rules={[{ required: true, message: "Chọn lần hoàn." }]}>
         <Select options={(current?.refundPayouts ?? []).map(payout => ({ value: payout.reference,
           label: `${payout.reference} · ${amount(payout.amountVnd)}` }))} />

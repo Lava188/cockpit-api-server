@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { App } from "antd";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
-import { api } from "../../api/client";
+import { api, ApiError } from "../../api/client";
 import { SePayReview } from "./SePayReview";
 
 const transfer = (revision: number) => ({
@@ -20,7 +20,7 @@ function review(revision: number) {
   };
 }
 
-type State = { revision: number; voids?: Record<string, number> };
+type State = { revision: number; voids?: Record<string, number>; failLookups?: number; lookupDelay?: number };
 
 function show(state: State, reply: object = { status: "refund_pending" }) {
   const posts: { path: string; body: unknown }[] = [];
@@ -30,6 +30,11 @@ function show(state: State, reply: object = { status: "refund_pending" }) {
       return reply;
     }
     if (path.startsWith("/admin/sepay/payouts?")) {
+      if (state.failLookups) {
+        state.failLookups -= 1;
+        throw new ApiError(503, "Service unavailable");
+      }
+      if (state.lookupDelay) await new Promise(resolve => setTimeout(resolve, state.lookupDelay));
       const reference = new URLSearchParams(path.split("?")[1]).get("reference");
       const voids = state.voids ?? { "FT-MOVED": 3 };
       return reference && reference in voids
@@ -150,4 +155,45 @@ it("never sends one reference's revision with another reference", async () => {
   fireEvent.click(within(drawer).getByRole("button", { name: "Ghi nhận khoản đã hoàn" }));
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0].body).toMatchObject({ providerReference: "FT-OTHER", expectedRevision: 7 });
+}, 20_000);
+
+it("lets the admin retry a failed reference lookup without retyping", async () => {
+  const state: State = { revision: 0, voids: { "FT-MOVED": 3 }, failLookups: 1 };
+  const { posts } = show(state);
+  const drawer = await openConfirm();
+  fireEvent.change(within(drawer).getByLabelText("Mã tham chiếu giao dịch hoàn tiền"), { target: { value: "FT-MOVED" } });
+  expect(await within(drawer).findByRole("button", { name: "Thử tra lại" })).toBeTruthy();
+  fireEvent.click(within(drawer).getByRole("button", { name: "Ghi nhận khoản đã hoàn" }));
+  expect(await within(drawer).findByText("Chưa tra được mã này. Bấm \"Thử tra lại\" bên dưới.")).toBeTruthy();
+  expect(posts).toHaveLength(0);
+  fireEvent.click(within(drawer).getByRole("button", { name: "Thử tra lại" }));
+  await within(drawer).findByText(/ghi nhầm cho giao dịch fixture-other/);
+  fireEvent.click(within(drawer).getByRole("button", { name: "Ghi nhận khoản đã hoàn" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body).toMatchObject({ providerReference: "FT-MOVED", expectedRevision: 3 });
+}, 20_000);
+
+it("does not trust a cached answer while a reopened drawer looks the reference up again", async () => {
+  const state: State = { revision: 0, voids: {} };
+  const { posts } = show(state);
+  let drawer = await openConfirm();
+  fireEvent.change(within(drawer).getByLabelText("Mã tham chiếu giao dịch hoàn tiền"), { target: { value: "FT-NEW" } });
+  await lookedUp("FT-NEW");
+  fireEvent.click(within(drawer).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  // Meanwhile another admin records and voids the reference elsewhere; the fresh lookup is slow.
+  state.voids = { "FT-NEW": 4 };
+  state.lookupDelay = 600;
+  fireEvent.click(screen.getByRole("button", { name: "Xác nhận đã hoàn tiền" }));
+  drawer = await screen.findByRole("dialog");
+  fireEvent.change(within(drawer).getByLabelText("Số tiền của lần chuyển hoàn này (VND)"), { target: { value: "120000" } });
+  fireEvent.change(within(drawer).getByLabelText("Mã tham chiếu giao dịch hoàn tiền"), { target: { value: "FT-NEW" } });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });
+  fireEvent.click(within(drawer).getByRole("button", { name: "Ghi nhận khoản đã hoàn" }));
+  expect(await within(drawer).findByText("Đang kiểm tra mã tham chiếu, bấm lại sau giây lát.")).toBeTruthy();
+  expect(posts).toHaveLength(0);
+  await within(drawer).findByText(/ghi nhầm cho giao dịch fixture-other/);
+  fireEvent.click(within(drawer).getByRole("button", { name: "Ghi nhận khoản đã hoàn" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body).toMatchObject({ providerReference: "FT-NEW", expectedRevision: 4 });
 }, 20_000);

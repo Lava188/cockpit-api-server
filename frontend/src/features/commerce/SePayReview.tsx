@@ -429,7 +429,7 @@ type PayoutLookup = { status: string; revision?: number; transactionId?: string;
  * The lookup result the admin saw for one exact reference: `revision` is set when it is a void on another
  * transfer; `changed` means the server later reported something else, so the admin must re-enter the reference.
  */
-type VoidCheck = { reference: string; key: string; revision?: number; transactionId?: string; changed?: boolean };
+type VoidCheck = { reference: string; key: string; revision?: number; transactionId?: string; changed?: boolean; failed?: boolean };
 type RefundResult = { status?: string; amountVnd?: string | number | null; refundPaidVnd?: string | null };
 type Payout = NonNullable<ReviewTransfer["refundPayouts"]>[number];
 
@@ -534,6 +534,7 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
           validator: (_, value?: string) => {
             if (!value?.trim()) return Promise.resolve();
             if (voidCheck?.reference !== value.trim()) return Promise.reject(new Error("Đang kiểm tra mã tham chiếu, bấm lại sau giây lát."));
+            if (voidCheck.failed) return Promise.reject(new Error("Chưa tra được mã này. Bấm \"Thử tra lại\" bên dưới."));
             return voidCheck.changed
               ? Promise.reject(new Error("Mã này vừa thay đổi trên hệ thống. Bấm \"Kiểm tra lại\" để xem thông tin mới."))
               : Promise.resolve();
@@ -593,22 +594,42 @@ function VoidedLookup({ account, transactionId, check, onCheck }: {
   const typed = useDebouncedSearch(raw);
   const settled = typed === raw && raw.length > 0 && raw.length <= 128;
   const lookup = useCommerceRead<PayoutLookup>(`${root}/payouts?${new URLSearchParams({ account, reference: typed })}`, settled);
-  useEffect(() => { onCheck(current => current?.reference === raw ? current : undefined); }, [raw, onCheck]);
-  const data = settled && lookup.isSuccess ? lookup.data : undefined;
+  // The first result for a reference must come from a request made after it was entered (or re-checked),
+  // never from an older cached answer shown while the fresh request is in flight.
+  const [startedAt, setStartedAt] = useState(() => Date.now());
   useEffect(() => {
+    setStartedAt(Date.now());
+    onCheck(current => current?.reference === raw ? current : undefined);
+  }, [raw, onCheck]);
+  const fresh = lookup.isSuccess && !lookup.isFetching && lookup.dataUpdatedAt >= startedAt;
+  const data = settled && lookup.isSuccess ? lookup.data : undefined;
+  const failed = settled && lookup.isError && !lookup.isFetching;
+  useEffect(() => {
+    if (failed) {
+      // A failed check blocks submit until retried; an already pinned answer stays as it is.
+      onCheck(current => current?.reference === raw ? current : { reference: raw, key: "error", failed: true });
+      return;
+    }
     if (!data) return;
     const foreignVoid = Boolean(data.voided) && data.transactionId !== transactionId && data.revision !== undefined;
     const key = foreignVoid ? `void:${data.revision}:${data.transactionId}` : `none:${data.status}:${data.transactionId ?? ""}`;
     onCheck(current => {
-      if (current?.reference !== raw) {
+      if (current?.reference !== raw || current.failed) {
+        if (!fresh) return current?.reference === raw ? current : undefined;
         return foreignVoid ? { reference: raw, key, revision: data.revision, transactionId: data.transactionId } : { reference: raw, key };
       }
       // Keep the same object once decided, so this effect settles.
       return current.key === key || current.changed ? current : { ...current, changed: true };
     });
-  }, [data, raw, transactionId, onCheck, check]);
-  if (settled && lookup.isError) return <p className="sepay-muted">Chưa kiểm tra được mã này. Thử lại sau giây lát.</p>;
+  }, [data, fresh, failed, raw, transactionId, onCheck, check]);
+  const recheck = () => {
+    setStartedAt(Date.now());
+    onCheck(() => undefined);
+    void lookup.refetch();
+  };
   if (check?.reference !== raw) return null;
+  if (check.failed) return <p className="sepay-muted">Chưa tra được mã này. Kiểm tra kết nối rồi thử lại.{" "}
+    <Button size="small" onClick={recheck}>Thử tra lại</Button></p>;
   if (check.changed) return <p className="sepay-muted"><strong>Mã này vừa thay đổi trên hệ thống.</strong> Kiểm tra lại thông tin mới trước khi ghi nhận.{" "}
     <Button size="small" onClick={() => onCheck(() => undefined)}>Kiểm tra lại</Button></p>;
   return check.revision !== undefined

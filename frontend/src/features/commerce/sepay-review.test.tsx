@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "antd";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
@@ -20,7 +20,9 @@ function review(revision: number) {
   };
 }
 
-function show(state: { revision: number }, reply: object = { status: "refund_pending" }) {
+type State = { revision: number; voids?: Record<string, number> };
+
+function show(state: State, reply: object = { status: "refund_pending" }) {
   const posts: { path: string; body: unknown }[] = [];
   vi.spyOn(api, "request").mockImplementation(async (path, options) => {
     if (options?.method === "POST") {
@@ -29,8 +31,9 @@ function show(state: { revision: number }, reply: object = { status: "refund_pen
     }
     if (path.startsWith("/admin/sepay/payouts?")) {
       const reference = new URLSearchParams(path.split("?")[1]).get("reference");
-      return reference === "FT-MOVED"
-        ? { status: "ok", reference, revision: 3, transactionId: "fixture-other", amountVnd: "0", voided: true }
+      const voids = state.voids ?? { "FT-MOVED": 3 };
+      return reference && reference in voids
+        ? { status: "ok", reference, revision: voids[reference], transactionId: "fixture-other", amountVnd: "0", voided: true }
         : { status: "not_found" };
     }
     return review(state.revision);
@@ -46,6 +49,20 @@ async function openRefunding() {
 }
 
 afterEach(() => vi.restoreAllMocks());
+
+/** Waits until the drawer has looked up this exact reference and applied the answer. */
+async function lookedUp(reference: string) {
+  await waitFor(() => expect(vi.mocked(api.request).mock.calls.some(([path]) => path.includes(`reference=${reference}`))).toBe(true));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+}
+
+async function openConfirm() {
+  await openRefunding();
+  fireEvent.click(screen.getByRole("button", { name: "Xác nhận đã hoàn tiền" }));
+  const drawer = await screen.findByRole("dialog");
+  fireEvent.change(within(drawer).getByLabelText("Số tiền của lần chuyển hoàn này (VND)"), { target: { value: "120000" } });
+  return drawer;
+}
 
 it("corrects the payout revision chosen, even when a refetch brings a newer one", async () => {
   const state = { revision: 0 };
@@ -89,9 +106,48 @@ it("reports what the server recorded, so a replayed confirmation never claims a 
   const drawer = await screen.findByRole("dialog");
   fireEvent.change(within(drawer).getByLabelText("Số tiền của lần chuyển hoàn này (VND)"), { target: { value: "120000" } });
   fireEvent.change(within(drawer).getByLabelText("Mã tham chiếu giao dịch hoàn tiền"), { target: { value: "FT-SAME" } });
+  await lookedUp("FT-SAME");
   fireEvent.click(within(drawer).getByRole("button", { name: "Ghi nhận khoản đã hoàn" }));
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0].body).not.toHaveProperty("expectedRevision");
   expect(await screen.findByText("Đã ghi nhận. Còn 120.000 ₫ cần hoàn.")).toBeTruthy();
   expect(screen.queryByText("Đã hoàn đủ. Khách sẽ được báo.")).toBeNull();
+}, 20_000);
+
+it("does not move the pinned void when a refetch reports a newer one", async () => {
+  const state: State = { revision: 0, voids: { "FT-MOVED": 3 } };
+  const { client, posts } = show(state);
+  const drawer = await openConfirm();
+  fireEvent.change(within(drawer).getByLabelText("Mã tham chiếu giao dịch hoàn tiền"), { target: { value: "FT-MOVED" } });
+  expect(await within(drawer).findByText(/ghi nhầm cho giao dịch fixture-other/)).toBeTruthy();
+  // Another admin takes the reference over and voids it again while this drawer stays open.
+  state.voids = { "FT-MOVED": 5 };
+  await act(async () => { await client.invalidateQueries(); });
+  expect(await within(drawer).findByText("Mã này vừa thay đổi trên hệ thống.")).toBeTruthy();
+  fireEvent.click(within(drawer).getByRole("button", { name: "Ghi nhận khoản đã hoàn" }));
+  expect(await within(drawer).findByText("Mã này vừa thay đổi trên hệ thống. Bấm \"Kiểm tra lại\" để xem thông tin mới.")).toBeTruthy();
+  expect(posts).toHaveLength(0);
+  // Re-checking accepts the new void deliberately.
+  fireEvent.click(within(drawer).getByRole("button", { name: "Kiểm tra lại" }));
+  await waitFor(() => expect(within(drawer).queryByText("Mã này vừa thay đổi trên hệ thống.")).toBeNull());
+  await within(drawer).findByText(/ghi nhầm cho giao dịch fixture-other/);
+  fireEvent.click(within(drawer).getByRole("button", { name: "Ghi nhận khoản đã hoàn" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body).toMatchObject({ providerReference: "FT-MOVED", expectedRevision: 5 });
+}, 20_000);
+
+it("never sends one reference's revision with another reference", async () => {
+  const { posts } = show({ revision: 0, voids: { "FT-MOVED": 3, "FT-OTHER": 7 } });
+  const drawer = await openConfirm();
+  fireEvent.change(within(drawer).getByLabelText("Mã tham chiếu giao dịch hoàn tiền"), { target: { value: "FT-MOVED" } });
+  await within(drawer).findByText(/ghi nhầm cho giao dịch fixture-other/);
+  // Edited and submitted before the new reference is looked up: blocked, not sent with revision 3.
+  fireEvent.change(within(drawer).getByLabelText("Mã tham chiếu giao dịch hoàn tiền"), { target: { value: "FT-OTHER" } });
+  fireEvent.click(within(drawer).getByRole("button", { name: "Ghi nhận khoản đã hoàn" }));
+  expect(await within(drawer).findByText("Đang kiểm tra mã tham chiếu, bấm lại sau giây lát.")).toBeTruthy();
+  expect(posts).toHaveLength(0);
+  await lookedUp("FT-OTHER");
+  fireEvent.click(within(drawer).getByRole("button", { name: "Ghi nhận khoản đã hoàn" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body).toMatchObject({ providerReference: "FT-OTHER", expectedRevision: 7 });
 }, 20_000);

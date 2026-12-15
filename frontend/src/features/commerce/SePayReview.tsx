@@ -423,9 +423,13 @@ function SourcePicker() {
 
 type ActionFields = {
   sourceId?: string; reference?: string; providerReference?: string; refundedVnd?: string; payoutRevision?: number;
-  voidRevision?: number;
 };
 type PayoutLookup = { status: string; revision?: number; transactionId?: string; voided?: boolean };
+/**
+ * The lookup result the admin saw for one exact reference: `revision` is set when it is a void on another
+ * transfer; `changed` means the server later reported something else, so the admin must re-enter the reference.
+ */
+type VoidCheck = { reference: string; key: string; revision?: number; transactionId?: string; changed?: boolean };
 type RefundResult = { status?: string; amountVnd?: string | number | null; refundPaidVnd?: string | null };
 type Payout = NonNullable<ReviewTransfer["refundPayouts"]>[number];
 
@@ -443,6 +447,7 @@ function PayoutPicker({ payouts, value, onChange }: { payouts: Payout[]; value?:
 function ReconciliationAction({ action, review, close }: { action: ReviewAction; review: Review; close: () => void }) {
   const refresh = useCommerceRefresh();
   const { message } = App.useApp();
+  const [voidCheck, setVoidCheck] = useState<VoidCheck>();
 
   async function submit(path: string, body: object, success: string | ((result: RefundResult) => string)) {
     try {
@@ -484,12 +489,13 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
 
   return <ActionDrawer<ActionFields> title={title} action={title} close={close} danger={!assigning}
     ready={Boolean(eligible)}
-    submit={({ reference, providerReference, refundedVnd, payoutRevision, voidRevision }) => assigning
+    submit={({ reference, providerReference, refundedVnd, payoutRevision }) => assigning
       ? submit(orderPath(reference!.trim()) + "/assign", identity, "Đã ghi nhận yêu cầu đối soát giao dịch.")
       : submit(`${root}/transfers/${kind}`, confirming || correcting
         ? { ...identity, providerReference: providerReference!.trim(), refundedVnd: String(parseVnd(refundedVnd, correcting)),
           ...(correcting ? { expectedRevision: payoutRevision }
-            : voidRevision !== undefined ? { expectedRevision: voidRevision } : {}) }
+            : voidCheck?.reference === providerReference?.trim() && voidCheck?.revision !== undefined
+              ? { expectedRevision: voidCheck.revision } : {}) }
         : handover ? { ...identity, expectedClaimedAt: transfer.refundClaimedAt }
         : acknowledging ? { ...identity, conflictDigest: transfer.conflictDigest } : identity,
         // The toast follows what the server recorded, so a replayed request never claims a refund it did not complete.
@@ -522,11 +528,20 @@ function ReconciliationAction({ action, review, close }: { action: ReviewAction;
         <Input inputMode="numeric" autoComplete="off" maxLength={16} placeholder={String(left > 0n ? left : 0n)} />
       </Form.Item>
       <Form.Item name="providerReference" label="Mã tham chiếu giao dịch hoàn tiền"
-        rules={[{ required: true, whitespace: true, message: "Nhập mã tham chiếu giao dịch hoàn tiền." }]}>
+        rules={[{ required: true, whitespace: true, message: "Nhập mã tham chiếu giao dịch hoàn tiền." }, {
+          // Checked on submit only: the reference must have been looked up as typed, and not have changed since.
+          validateTrigger: [],
+          validator: (_, value?: string) => {
+            if (!value?.trim()) return Promise.resolve();
+            if (voidCheck?.reference !== value.trim()) return Promise.reject(new Error("Đang kiểm tra mã tham chiếu, bấm lại sau giây lát."));
+            return voidCheck.changed
+              ? Promise.reject(new Error("Mã này vừa thay đổi trên hệ thống. Bấm \"Kiểm tra lại\" để xem thông tin mới."))
+              : Promise.resolve();
+          },
+        }]}>
         <Input maxLength={128} autoComplete="off" />
       </Form.Item>
-      <VoidedLookup account={transfer.account} transactionId={transfer.transactionId} />
-      <Form.Item name="voidRevision" hidden><Input /></Form.Item>
+      <VoidedLookup account={transfer.account} transactionId={transfer.transactionId} check={voidCheck} onCheck={setVoidCheck} />
     </> : correcting ? <>
       <p>Chọn lần hoàn bị ghi sai và nhập lại đúng số tiền ngân hàng đã chuyển. Nhập 0 nếu mã đó không phải là một lần hoàn hoặc bị ghi nhầm sang giao dịch khác; sau đó có thể ghi mã đó cho đúng giao dịch. Bản ghi cũ vẫn được giữ để đối chiếu.</p>
       {awaitingRefund(transfer) || <p><strong>Khoản này đang ở trạng thái đã hoàn.</strong> Nếu số tiền đúng nhỏ hơn số đã nhận, khoản sẽ mở lại thành "Đang hoàn tiền" và khách được báo lại khi hoàn đủ.</p>}
@@ -566,17 +581,39 @@ function confirmedText(result: RefundResult) {
 }
 
 /**
- * Looks up the typed reference. If it was voided on another transfer, pins that void's revision so the
- * reference is recorded here only while it is still that same void.
+ * Looks up the reference exactly as typed. The first result for that reference is kept: if it is a void on
+ * another transfer, its revision is sent, so the reference is taken over only while it is still that void.
+ * Editing the reference drops the result at once; a later, different server answer marks it changed until the
+ * admin explicitly re-checks it.
  */
-function VoidedLookup({ account, transactionId }: { account: string; transactionId: string }) {
-  const form = Form.useFormInstance<ActionFields>();
-  const typed = useDebouncedSearch(Form.useWatch<string | undefined>("providerReference", form) ?? "").trim();
-  const lookup = useCommerceRead<PayoutLookup>(`${root}/payouts?${new URLSearchParams({ account, reference: typed })}`,
-    typed.length > 0 && typed.length <= 128);
-  const entry = typed && lookup.data?.voided && lookup.data.transactionId !== transactionId ? lookup.data : undefined;
-  useEffect(() => { form.setFieldValue("voidRevision", entry?.revision); }, [form, entry?.revision]);
-  return entry ? <p className="sepay-muted">Mã này trước đây bị ghi nhầm cho giao dịch {entry.transactionId} và đã được huỷ ở đó. Lần này sẽ ghi mã cho giao dịch hiện tại.</p> : null;
+function VoidedLookup({ account, transactionId, check, onCheck }: {
+  account: string; transactionId: string; check?: VoidCheck; onCheck: (update: (current?: VoidCheck) => VoidCheck | undefined) => void;
+}) {
+  const raw = (Form.useWatch<string | undefined>("providerReference") ?? "").trim();
+  const typed = useDebouncedSearch(raw);
+  const settled = typed === raw && raw.length > 0 && raw.length <= 128;
+  const lookup = useCommerceRead<PayoutLookup>(`${root}/payouts?${new URLSearchParams({ account, reference: typed })}`, settled);
+  useEffect(() => { onCheck(current => current?.reference === raw ? current : undefined); }, [raw, onCheck]);
+  const data = settled && lookup.isSuccess ? lookup.data : undefined;
+  useEffect(() => {
+    if (!data) return;
+    const foreignVoid = Boolean(data.voided) && data.transactionId !== transactionId && data.revision !== undefined;
+    const key = foreignVoid ? `void:${data.revision}:${data.transactionId}` : `none:${data.status}:${data.transactionId ?? ""}`;
+    onCheck(current => {
+      if (current?.reference !== raw) {
+        return foreignVoid ? { reference: raw, key, revision: data.revision, transactionId: data.transactionId } : { reference: raw, key };
+      }
+      // Keep the same object once decided, so this effect settles.
+      return current.key === key || current.changed ? current : { ...current, changed: true };
+    });
+  }, [data, raw, transactionId, onCheck, check]);
+  if (settled && lookup.isError) return <p className="sepay-muted">Chưa kiểm tra được mã này. Thử lại sau giây lát.</p>;
+  if (check?.reference !== raw) return null;
+  if (check.changed) return <p className="sepay-muted"><strong>Mã này vừa thay đổi trên hệ thống.</strong> Kiểm tra lại thông tin mới trước khi ghi nhận.{" "}
+    <Button size="small" onClick={() => onCheck(() => undefined)}>Kiểm tra lại</Button></p>;
+  return check.revision !== undefined
+    ? <p className="sepay-muted">Mã này trước đây bị ghi nhầm cho giao dịch {check.transactionId} và đã được huỷ ở đó. Lần này sẽ ghi mã cho giao dịch hiện tại.</p>
+    : null;
 }
 
 /** Echo the typed amount back formatted, so the operator can catch a misplaced digit before attesting it. */

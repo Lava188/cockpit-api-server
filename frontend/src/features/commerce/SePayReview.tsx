@@ -632,9 +632,13 @@ function VoidedLookup({ account, transactionId, check, onCheck }: {
     <Button size="small" onClick={recheck}>Thử tra lại</Button></p>;
   if (check.changed) return <p className="sepay-muted"><strong>Mã này vừa thay đổi trên hệ thống.</strong> Kiểm tra lại thông tin mới trước khi ghi nhận.{" "}
     <Button size="small" onClick={() => onCheck(() => undefined)}>Kiểm tra lại</Button></p>;
-  return check.revision !== undefined
-    ? <p className="sepay-muted">Mã này trước đây bị ghi nhầm cho giao dịch {check.transactionId} và đã được huỷ ở đó. Lần này sẽ ghi mã cho giao dịch hiện tại.</p>
-    : null;
+  // A later background check failed: keep the pinned answer (the server re-checks it), but say so and offer a retry.
+  const stale = failed && <p className="sepay-muted">Lần kiểm tra lại mã gần nhất bị lỗi; thông tin dưới đây là của lần tra trước.{" "}
+    <Button size="small" onClick={() => void lookup.refetch()}>Thử tra lại</Button></p>;
+  return <>
+    {stale}
+    {check.revision !== undefined && <p className="sepay-muted">Mã này trước đây bị ghi nhầm cho giao dịch {check.transactionId} và đã được huỷ ở đó. Lần này sẽ ghi mã cho giao dịch hiện tại.</p>}
+  </>;
 }
 
 /** Echo the typed amount back formatted, so the operator can catch a misplaced digit before attesting it. */

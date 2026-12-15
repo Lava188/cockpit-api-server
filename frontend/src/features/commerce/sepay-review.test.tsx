@@ -197,3 +197,19 @@ it("does not trust a cached answer while a reopened drawer looks the reference u
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0].body).toMatchObject({ providerReference: "FT-NEW", expectedRevision: 4 });
 }, 20_000);
+
+it("shows a failed background re-check without dropping the pinned answer", async () => {
+  const state: State = { revision: 0, voids: { "FT-MOVED": 3 } };
+  const { client, posts } = show(state);
+  const drawer = await openConfirm();
+  fireEvent.change(within(drawer).getByLabelText("Mã tham chiếu giao dịch hoàn tiền"), { target: { value: "FT-MOVED" } });
+  await within(drawer).findByText(/ghi nhầm cho giao dịch fixture-other/);
+  state.failLookups = 1;
+  await act(async () => { await client.invalidateQueries(); });
+  expect(await within(drawer).findByText(/Lần kiểm tra lại mã gần nhất bị lỗi/)).toBeTruthy();
+  fireEvent.click(within(drawer).getByRole("button", { name: "Thử tra lại" }));
+  await waitFor(() => expect(within(drawer).queryByText(/Lần kiểm tra lại mã gần nhất bị lỗi/)).toBeNull());
+  fireEvent.click(within(drawer).getByRole("button", { name: "Ghi nhận khoản đã hoàn" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body).toMatchObject({ providerReference: "FT-MOVED", expectedRevision: 3 });
+}, 20_000);

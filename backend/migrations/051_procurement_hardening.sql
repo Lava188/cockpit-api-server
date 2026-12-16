@@ -863,8 +863,9 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'Procurement job not found' USING ERRCODE='P0002'; END IF;
   block := public.procurement_resolution_block(j);
   RETURN jsonb_build_object('job',public.procurement_resolution_row(j),'outcome',j.resolution_outcome,
-    'eligibleActions',CASE WHEN block IS NULL THEN jsonb_build_array('RELOOKUP','GOODS_RECEIVED','CHARGED_NO_GOODS','NOT_CHARGED')
-      ELSE '[]'::jsonb END,
+    'eligibleActions',CASE WHEN block IS NOT NULL THEN '[]'::jsonb
+      WHEN EXISTS (SELECT 1 FROM public.procurement_job_sources l WHERE l.job_id=j.id) THEN jsonb_build_array('GOODS_RECEIVED')
+      ELSE jsonb_build_array('RELOOKUP','GOODS_RECEIVED','CHARGED_NO_GOODS','NOT_CHARGED') END,
     'eligibleOrdinals',coalesce((SELECT jsonb_agg(n ORDER BY n) FROM generate_series(1,j.quantity) n
       WHERE block IS NULL AND NOT EXISTS (SELECT 1 FROM public.procurement_job_sources l WHERE l.job_id=j.id AND l.ordinal=n)
         AND NOT EXISTS (SELECT 1 FROM public.procurement_job_items i WHERE i.job_id=j.id AND i.ordinal=n AND i.source_id IS NOT NULL)),'[]'),
@@ -1245,6 +1246,14 @@ BEGIN
     UPDATE public.procurement_jobs SET state='RECONCILE_REVIEW',review_required=true,lease_owner=NULL,lease_expires_at=NULL,
       relookup_until=NULL,relookup_left=NULL,
       last_reason=left(coalesce(why,'DEADLINE')||'_REVIEW',80),updated_at=clock_timestamp() WHERE id=j.id;
+    RETURN true;
+  END IF;
+  -- Task 3.9 (Owner item 6, QA/review finding 7): a supplier quote or balance failure before anything was sent
+  -- stops the purchase and alerts the Admin. It is never retried later without the Admin.
+  IF j.state='BUDGET_HELD' AND j.dispatch_prepared_at IS NULL
+    AND (why LIKE 'PRE\_DISPATCH\_%' OR why='QUOTE_UNUSABLE')
+    AND why NOT IN ('PRE_DISPATCH_EMERGENCY_STOP','PRE_DISPATCH_LEASE_LOST','PRE_DISPATCH_PURCHASES_STOPPED') THEN
+    PERFORM public.procurement_finish_unsent(j,'CANCELLED',left(why,80));
     RETURN true;
   END IF;
   UPDATE public.procurement_jobs SET lease_owner=NULL,lease_expires_at=NULL,

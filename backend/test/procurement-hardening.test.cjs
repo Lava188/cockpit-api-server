@@ -398,6 +398,24 @@ test('3.9 procurement hardening', { timeout: 300000 }, async t => {
       FROM procurement_jobs j WHERE id=$1`, [d]), 'QUOTE_ARITHMETIC_MISMATCH');
   });
 
+  await t.test('a supplier quote failure stops the unsent purchase and alerts; a later healthy quote never buys', async () => {
+    await quiesce();
+    await ops.addPilot(actor, { botId: bot, buyerId: '880021' });
+    const accepted = await demand('880021');
+    assert.equal(accepted.state, 'PREPARING', JSON.stringify(accepted));
+    supplier.reset();
+    supplier.control({ unitMinor: 'bad' });
+    await drain(newWorker('quote-fail'));
+    supplier.control({ unitMinor: '1000' });
+    await drain(newWorker('quote-ok'));
+    const j = await job(accepted.jobId);
+    assert.equal(j.state, 'CANCELLED');
+    assert.match(j.last_reason, /^PRE_DISPATCH_/);
+    assert.equal((await owner.query('SELECT state FROM procurement_holds WHERE job_id=$1', [accepted.jobId])).rows[0].state, 'RELEASED');
+    assert.equal(supplier.commands('create').length, 0, 'nothing was ever sent');
+    assert.ok((await alerts()).some(a => a.kind === 'JOB' && /^PRE_DISPATCH_/.test(a.reason)), 'the Admin is alerted');
+  });
+
   await t.test('051 startup validation accepts the deployed grants and rejects drift', async () => {
     const { Pool } = require('pg');
     const { validateAdminPrivileges, validateProcurementWorkerPrivileges } = await import('../dist/admin/privileges.js');

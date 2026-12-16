@@ -329,6 +329,7 @@ Owner chốt các quy tắc dưới đây ngày 16/12/2026. Migration `051_procu
   - Nếu gói đó không mua được (giá đổi, số lượng, hạn mức, số dư), yêu cầu dừng và Admin nhận cảnh báo.
   - Hệ thống không thử nhà cung cấp khác.
   - Lỗi trong lúc mua cũng chỉ báo Admin, không đổi nguồn.
+  - Nếu lấy báo giá hoặc số dư của nhà cung cấp bị lỗi trước khi gửi đơn, đơn đó dừng hẳn, tiền giữ được nhả ra và Admin nhận cảnh báo. Hệ thống không tự thử lại về sau; muốn mua tiếp thì Admin tạo lô mới hoặc khách đặt lại.
 - **Khách thử nghiệm:** chỉ khách có trong danh sách **Khách được phép mua tự động** mới khiến hệ thống tự mua nguồn khi hết hàng.
   - Danh sách trống thì không ai kích hoạt được.
   - Thu hồi quyền trước khi đơn được gửi đi thì đơn đó dừng.

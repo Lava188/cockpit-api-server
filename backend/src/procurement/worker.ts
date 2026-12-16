@@ -449,7 +449,7 @@ export class ProcurementWorker {
     let credential = false;
     let review: string | null = null;
     try {
-      order = c.profiled ? await c.profiled.create(job.target, request, this.signal(), this.hook(job))
+      order = c.profiled ? await c.profiled.create(job.target, request, this.signal(), this.hook(job), { replay: job.replay === true })
         : await c.base.create(job.target, request, this.signal());
       outcome = order.found ? 'ACCEPTED' : 'UNKNOWN';
     } catch (error) {
@@ -492,8 +492,11 @@ export class ProcurementWorker {
     const modes = lookupModes(c.pin.document);
     const hook = this.hook(job);
     const orderId = job.supplierOrderId;
-    if (orderId && modes.ORDER_ID) return this.read(job, 'lookup', s => profiled.lookupByOrderId(job.target, orderId, s, hook));
-    if (modes.REFERENCE) return this.read(job, 'lookup', s => profiled.lookup(job.target, job.reference, s, hook));
+    // W9: the pinned SKU and quantity (and our reference) let the profile check the order's echoed evidence.
+    const context = { sku: job.offer.sku, quantity: job.quantity };
+    if (orderId && modes.ORDER_ID) return this.read(job, 'lookup', s => profiled.lookupByOrderId(job.target, orderId, s, hook,
+      { ...context, reference: job.reference }));
+    if (modes.REFERENCE) return this.read(job, 'lookup', s => profiled.lookup(job.target, job.reference, s, hook, context));
     return null;
   }
 
@@ -558,7 +561,8 @@ export class ProcurementWorker {
       delivered = await this.read(job, 'deliveries', s => profiled && orderId
         ? profiled.deliveriesForOrder(job.target, { orderId, quantity: job.quantity, sku: job.offer.sku,
           upstreamAccount: job.target.account, deliverySuppressed: (order.deliverySuppressed ?? job.deliverySuppressed) === true }, s, hook)
-        : profiled ? profiled.deliveries(job.target, job.reference, s, hook) : c.base.deliveries(job.target, job.reference, s));
+        : profiled ? profiled.deliveries(job.target, job.reference, s, hook, { sku: job.offer.sku, quantity: job.quantity })
+          : c.base.deliveries(job.target, job.reference, s));
     } catch (error) {
       if (error instanceof SupplierCredentialRejected) await this.credentialRejected(job);
       await this.release(job, this.retryDelay(job), 'DELIVERIES_' + reasonOf(error));

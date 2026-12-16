@@ -507,13 +507,13 @@ const connectorFunctions = [
   ['public.procurement_native_wallet_declare(uuid,uuid,text,integer)','admin',true],
   ['public.procurement_credit_topup(uuid,uuid,jsonb)','admin',true],
   ['public.procurement_credit_correction(uuid,uuid,uuid,bigint,bigint,text)','admin',true],
-  ['public.procurement_credit_manual_debit(uuid,uuid,uuid,bigint)','admin',true],
+  ['public.procurement_credit_manual_debit(uuid,uuid,uuid,bigint)',null,false],
   ['public.procurement_credit_summary(uuid,uuid)','admin',true],
   ['public.procurement_job_connector(uuid)','worker',true],
-  ['public.procurement_connector_read_test_record(uuid,text,boolean,jsonb)','worker',true],
-  ['public.procurement_credit_reserve(uuid,bigint)','worker',true],
-  ['public.procurement_credit_settle(uuid,bigint)','worker',true],
-  ['public.procurement_credit_release(uuid)','worker',true],
+  ['public.procurement_connector_read_test_record(uuid,text,boolean,jsonb)',null,false],
+  ['public.procurement_credit_reserve(uuid,bigint)',null,false],
+  ['public.procurement_credit_settle(uuid,bigint)',null,false],
+  ['public.procurement_credit_release(uuid)',null,false],
   // Task 3.10 W6: wiring, coin valuation and connector tests.
   ['public.procurement_binding_block(uuid)',null,false],
   ['public.procurement_job_binding_block(public.procurement_jobs)',null,false],
@@ -549,7 +549,8 @@ const connectorFunctions = [
   ['public.procurement_connector_request_gate(uuid,text)','worker',true],
 ] as const;
 const connectorTables = ['procurement_native_wallets','procurement_connector_profiles','procurement_connector_revisions','procurement_connector_reviews','procurement_account_bindings','procurement_credit_lots','procurement_credit_entries',
-  'procurement_native_balances','procurement_connector_tests','procurement_credit_requests'];
+  'procurement_native_balances','procurement_connector_tests','procurement_credit_requests',
+  'procurement_manual_debits'];
 
 export function validateAdminPrivileges(pool: Queryable, requireTelegram = false, requirePayments = false, requireSelfService = false) {
   return validatePrivileges(pool,'admin',adminPolicy,requireTelegram,requirePayments,requireSelfService);
@@ -820,7 +821,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
         ('public.procurement_credit_entries','procurement_credit_entry_guard','public.procurement_credit_entry_guard()'),
         ('public.procurement_native_balances','procurement_native_balance_immutable','public.catalog_forbid_history_change()'),
         ('public.procurement_jobs','procurement_credit_job_release','public.procurement_credit_job_release()'),
-        ('public.procurement_credit_requests','procurement_credit_request_immutable','public.catalog_forbid_history_change()')
+        ('public.procurement_credit_requests','procurement_credit_request_immutable','public.catalog_forbid_history_change()'),
+        ('public.procurement_manual_debits','procurement_manual_debit_immutable','public.catalog_forbid_history_change()')
       ) AS connector_guards WHERE $3)
     SELECT 1 FROM expected e
     LEFT JOIN pg_trigger t ON t.tgrelid=to_regclass(e.relation) AND t.tgname=e.trigger_name

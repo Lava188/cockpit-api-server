@@ -237,11 +237,8 @@ DO $$ BEGIN
       public.procurement_credit_reserve(uuid,bigint),
       public.procurement_credit_settle(uuid,bigint),
       public.procurement_credit_release(uuid) FROM PUBLIC, procurement_worker;
-    GRANT EXECUTE ON FUNCTION public.procurement_job_connector(uuid),
-      public.procurement_connector_read_test_record(uuid,text,boolean,jsonb),
-      public.procurement_credit_reserve(uuid,bigint),
-      public.procurement_credit_settle(uuid,bigint),
-      public.procurement_credit_release(uuid) TO procurement_worker;
+    -- W8 #10: raw ledger and test-evidence functions stay private to definer chains.
+    GRANT EXECUTE ON FUNCTION public.procurement_job_connector(uuid) TO procurement_worker;
   END IF;
 END $$;
 
@@ -286,7 +283,7 @@ END $$;
 -- Task 3.10 W6 follow-up: queued supplier quotes and catalog syncs, Admin credit actions on coin jobs.
 DO $$ BEGIN
   IF to_regclass('public.procurement_credit_requests') IS NOT NULL THEN
-    REVOKE ALL ON TABLE public.procurement_credit_requests FROM PUBLIC, procurement_worker;
+    REVOKE ALL ON TABLE public.procurement_credit_requests, public.procurement_manual_debits FROM PUBLIC, procurement_worker;
     REVOKE ALL ON FUNCTION public.procurement_connector_request_limit(uuid),
       public.procurement_connector_request_error(text),
       public.procurement_resolution_coin(public.procurement_jobs,text,bigint,bigint),

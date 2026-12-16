@@ -389,8 +389,9 @@ BEGIN
 END $$;
 
 -- Worker: result of a bounded read test it ran with the read-only executor.
+-- W8 #10/#11: private to definer call chains (no runtime grant, invoker rights).
 CREATE FUNCTION public.procurement_connector_read_test_record(revision_key uuid, env text, passed boolean, body jsonb) RETURNS jsonb
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 DECLARE r public.procurement_connector_revisions;
 BEGIN
   IF passed IS NULL THEN RAISE EXCEPTION 'CONNECTOR_REVIEW_INVALID' USING ERRCODE='22023'; END IF;
@@ -677,8 +678,9 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
   FROM per_lot;
 $$;
 
+-- W8 #10/#11: private to definer call chains (no runtime grant, invoker rights).
 CREATE FUNCTION public.procurement_credit_reserve(job_key uuid, native_amount bigint) RETURNS jsonb
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 DECLARE n public.procurement_native_wallets; existing jsonb; plan jsonb; slice jsonb; j public.procurement_jobs;
 BEGIN
   IF native_amount IS NULL OR native_amount<=0 THEN RAISE EXCEPTION 'CREDIT_AMOUNT_INVALID' USING ERRCODE='22023'; END IF;
@@ -706,8 +708,9 @@ BEGIN
   RETURN public.procurement_credit_job_state(job_key)||jsonb_build_object('ok',true,'replayed',false);
 END $$;
 
+-- W8 #10/#11: private to definer call chains (no runtime grant, invoker rights).
 CREATE FUNCTION public.procurement_credit_settle(job_key uuid, charged bigint) RETURNS jsonb
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 DECLARE n public.procurement_native_wallets; st jsonb; s record; left_native bigint; c bigint; cost bigint; total bigint := 0;
 BEGIN
   IF charged IS NULL OR charged<0 THEN RAISE EXCEPTION 'CREDIT_AMOUNT_INVALID' USING ERRCODE='22023'; END IF;
@@ -748,8 +751,9 @@ BEGIN
     'releasedNativeMinor',((st->>'nativeMinor')::bigint-charged)::text,'state',st->'state');
 END $$;
 
+-- W8 #10/#11: private to definer call chains (no runtime grant, invoker rights).
 CREATE FUNCTION public.procurement_credit_release(job_key uuid) RETURNS jsonb
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 DECLARE n public.procurement_native_wallets; s record; native_total bigint := 0; vnd_total bigint := 0;
 BEGIN
   n := public.procurement_credit_job_wallet(job_key);
@@ -847,11 +851,28 @@ BEGIN
     'vndRemaining',(b.vnd_remaining+vnd_delta)::text,'replayed',false);
 END $$;
 
+-- W8 #11: one debit header per manual purchase (unique), naming the wallet, the native debit and its VND value.
+-- The header is written before any entry, so two concurrent debits of one purchase can never both commit.
+CREATE TABLE public.procurement_manual_debits (
+  manual_purchase_id uuid PRIMARY KEY REFERENCES public.procurement_manual_purchases,
+  wallet_id uuid NOT NULL REFERENCES public.procurement_wallets,
+  native_currency text NOT NULL,
+  native_scale smallint NOT NULL,
+  native_minor bigint NOT NULL CHECK (native_minor>0),
+  vnd_minor bigint NOT NULL CHECK (vnd_minor>=0),
+  actor uuid NOT NULL REFERENCES public.admin_users,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TRIGGER procurement_manual_debit_immutable BEFORE UPDATE OR DELETE ON public.procurement_manual_debits
+FOR EACH ROW EXECUTE FUNCTION public.catalog_forbid_history_change();
+
+-- W8 #10/#11: private to the combined Admin entry point (procurement_record_manual_coin_purchase), invoker rights,
+-- no runtime grant. The caller holds the purchase identity lock and then the wallet lock.
 CREATE FUNCTION public.procurement_credit_manual_debit(actor uuid, purchase_key uuid, wallet_key uuid, native_amount bigint)
-RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+RETURNS jsonb LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 DECLARE
   m public.procurement_manual_purchases; w public.procurement_wallets; n public.procurement_native_wallets;
-  plan jsonb; slice jsonb; prior record;
+  h public.procurement_manual_debits; plan jsonb; slice jsonb;
 BEGIN
   PERFORM public.procurement_admin_actor(actor);
   IF native_amount IS NULL OR native_amount<=0 THEN RAISE EXCEPTION 'CREDIT_AMOUNT_INVALID' USING ERRCODE='22023'; END IF;
@@ -863,23 +884,29 @@ BEGIN
   SELECT * INTO n FROM public.procurement_native_wallets WHERE wallet_id=w.id;
   IF n.wallet_id IS NULL THEN RAISE EXCEPTION 'CREDIT_WALLET_NOT_NATIVE' USING ERRCODE='55000'; END IF;
   PERFORM public.procurement_credit_lock(n.wallet_id);
-  SELECT -sum(e.native_minor)::bigint AS native_total,-sum(e.vnd_minor)::bigint AS vnd_total,
-      jsonb_agg(jsonb_build_object('lotId',e.lot_id,'nativeMinor',(-e.native_minor)::text,'vndMinor',(-e.vnd_minor)::text) ORDER BY e.id) AS slices,
-      bool_or(l.wallet_id<>n.wallet_id) AS other_wallet
-    INTO prior FROM public.procurement_credit_entries e JOIN public.procurement_credit_lots l ON l.id=e.lot_id
-    WHERE e.manual_purchase_id=m.id AND e.kind='MANUAL_DEBIT';
-  IF prior.native_total IS NOT NULL THEN
-    IF prior.native_total<>native_amount OR prior.other_wallet THEN RAISE EXCEPTION 'CREDIT_DEBIT_MISMATCH' USING ERRCODE='55000'; END IF;
-    RETURN jsonb_build_object('ok',true,'replayed',true,'manualPurchaseId',m.id,'nativeMinor',native_amount::text,
-      'vndMinor',prior.vnd_total::text,'allocations',prior.slices);
+  SELECT * INTO h FROM public.procurement_manual_debits WHERE manual_purchase_id=m.id;
+  IF h.manual_purchase_id IS NOT NULL THEN
+    IF h.native_minor<>native_amount OR h.wallet_id<>n.wallet_id THEN RAISE EXCEPTION 'CREDIT_DEBIT_MISMATCH' USING ERRCODE='55000'; END IF;
+    RETURN jsonb_build_object('ok',true,'replayed',true,'manualPurchaseId',m.id,'walletId',h.wallet_id,
+      'nativeMinor',h.native_minor::text,'vndMinor',h.vnd_minor::text,
+      'allocations',(SELECT jsonb_agg(jsonb_build_object('lotId',e.lot_id,'nativeMinor',(-e.native_minor)::text,
+        'vndMinor',(-e.vnd_minor)::text) ORDER BY e.id) FROM public.procurement_credit_entries e
+        WHERE e.manual_purchase_id=m.id AND e.kind='MANUAL_DEBIT'));
   END IF;
   plan := public.procurement_credit_allocate(n.wallet_id,native_amount);
   IF plan IS NULL THEN RAISE EXCEPTION 'CREDIT_INSUFFICIENT' USING ERRCODE='55000'; END IF;
+  -- The valued VND must be the VND the purchase records (currency VND, the recorded amount).
+  IF m.currency<>'VND' OR m.minor_scale<>0 OR (plan->>'vndMinor')::bigint<>m.paid_minor THEN
+    RAISE EXCEPTION 'CREDIT_VALUATION_CHANGED' USING ERRCODE='55000';
+  END IF;
+  INSERT INTO public.procurement_manual_debits(manual_purchase_id,wallet_id,native_currency,native_scale,native_minor,vnd_minor,actor)
+  VALUES(m.id,n.wallet_id,n.native_currency,n.native_scale,native_amount,(plan->>'vndMinor')::bigint,actor);
   FOR slice IN SELECT * FROM jsonb_array_elements(plan->'allocations') LOOP
     INSERT INTO public.procurement_credit_entries(lot_id,kind,manual_purchase_id,native_minor,vnd_minor,actor)
     VALUES((slice->>'lotId')::uuid,'MANUAL_DEBIT',m.id,-(slice->>'nativeMinor')::bigint,-(slice->>'vndMinor')::bigint,actor);
   END LOOP;
-  RETURN jsonb_build_object('ok',true,'replayed',false,'manualPurchaseId',m.id,'nativeMinor',native_amount::text)||plan;
+  RETURN jsonb_build_object('ok',true,'replayed',false,'manualPurchaseId',m.id,'walletId',n.wallet_id,
+    'nativeMinor',native_amount::text)||plan;
 END $$;
 
 -- Admin report. Top-up cash (funding) and consumed cost (purchases) are reported apart, never added together.
@@ -1513,17 +1540,25 @@ BEGIN
   IF native_amount IS NULL OR native_amount<=0 OR fields IS NULL OR jsonb_typeof(fields)<>'object' THEN
     RAISE EXCEPTION 'CREDIT_AMOUNT_INVALID' USING ERRCODE='22023';
   END IF;
-  SELECT * INTO n FROM public.procurement_native_wallets WHERE wallet_id=wallet_key;
-  IF n.wallet_id IS NULL THEN RAISE EXCEPTION 'CREDIT_WALLET_NOT_NATIVE' USING ERRCODE='55000'; END IF;
-  PERFORM public.procurement_credit_lock(n.wallet_id);
   SELECT * INTO o FROM public.procurement_offers WHERE id=(fields->>'offerId')::uuid;
   IF NOT FOUND THEN RAISE EXCEPTION 'Offer unavailable' USING ERRCODE='P0002'; END IF;
+  -- W8 #11: serialize on the purchase identity (supplier, payment reference) before choosing or locking a wallet,
+  -- so concurrent submissions against different wallets see each other's debit header.
+  PERFORM pg_advisory_xact_lock(52053,hashtext(o.supplier_id::text||':'||coalesce(public.procurement_clean_text(fields->>'paymentRef',120),'')));
+  SELECT * INTO n FROM public.procurement_native_wallets WHERE wallet_id=wallet_key;
+  IF n.wallet_id IS NULL THEN RAISE EXCEPTION 'CREDIT_WALLET_NOT_NATIVE' USING ERRCODE='55000'; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.procurement_wallets w WHERE w.id=n.wallet_id AND w.supplier_id=o.supplier_id) THEN
     RAISE EXCEPTION 'CREDIT_WALLET_MISMATCH' USING ERRCODE='55000';
   END IF;
+  PERFORM public.procurement_credit_lock(n.wallet_id);
   SELECT * INTO existing FROM public.procurement_manual_purchases
     WHERE supplier_id=o.supplier_id AND payment_ref=public.procurement_clean_text(fields->>'paymentRef',120);
   IF existing.id IS NOT NULL THEN
+    -- A purchase recorded without coin, or debited from another wallet or amount, is never re-debited.
+    IF NOT EXISTS (SELECT 1 FROM public.procurement_manual_debits h WHERE h.manual_purchase_id=existing.id
+        AND h.wallet_id=n.wallet_id AND h.native_minor=native_amount) THEN
+      RAISE EXCEPTION 'CREDIT_DEBIT_MISMATCH' USING ERRCODE='55000';
+    END IF;
     paid := existing.paid_minor;
   ELSE
     plan := public.procurement_credit_allocate(n.wallet_id,native_amount);
@@ -2306,15 +2341,13 @@ DO $$ BEGIN
       public.procurement_connector_list(uuid), public.procurement_connector_detail(uuid,uuid),
       public.procurement_native_wallet_declare(uuid,uuid,text,integer),
       public.procurement_credit_topup(uuid,uuid,jsonb), public.procurement_credit_correction(uuid,uuid,uuid,bigint,bigint,text),
-      public.procurement_credit_manual_debit(uuid,uuid,uuid,bigint), public.procurement_credit_summary(uuid,uuid),
+      public.procurement_credit_summary(uuid,uuid),
       public.procurement_credit_low_set(uuid,bigint), public.procurement_catalog_pin(uuid,uuid),
       public.procurement_record_manual_coin_purchase(uuid,jsonb,uuid,bigint),
       public.procurement_connector_test_request(uuid,uuid,text,text,uuid,text), public.procurement_connector_test_get(uuid,uuid) TO source_admin;
   END IF;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='procurement_worker') THEN
-    GRANT EXECUTE ON FUNCTION public.procurement_job_connector(uuid), public.procurement_connector_read_test_record(uuid,text,boolean,jsonb),
-      public.procurement_credit_reserve(uuid,bigint), public.procurement_credit_settle(uuid,bigint),
-      public.procurement_credit_release(uuid), public.procurement_record_native_balance(uuid,text,bigint,bigint,text,timestamptz),
+    GRANT EXECUTE ON FUNCTION public.procurement_job_connector(uuid), public.procurement_record_native_balance(uuid,text,bigint,bigint,text,timestamptz),
       public.procurement_credit_value(uuid,bigint), public.procurement_credit_charge(uuid,text,bigint,bigint),
       public.procurement_job_review(uuid,text,bigint,text), public.procurement_credential_rejected(uuid,text,bigint), public.procurement_credit_short(uuid,text,bigint,bigint),
       public.procurement_recheck_pin(text), public.procurement_connector_test_claim(text,integer),
@@ -2323,7 +2356,7 @@ DO $$ BEGIN
 END $$;
 
 -- Task 3.10 W6 follow-up.
-REVOKE ALL ON TABLE public.procurement_credit_requests FROM PUBLIC;
+REVOKE ALL ON TABLE public.procurement_credit_requests, public.procurement_manual_debits FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.procurement_quote_target(uuid,uuid), public.procurement_connector_request_limit(uuid),
   public.procurement_connector_quote_request(uuid,uuid,uuid,integer), public.procurement_catalog_sync_request(uuid,uuid),
   public.procurement_connector_request_error(text), public.procurement_connector_request_finish(uuid,text,boolean,jsonb),

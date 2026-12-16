@@ -76,17 +76,10 @@ test('3.10 W6: profiled connector, coin valuation, reservation and settlement th
     evidenceRef: 'reports/W6-wiring.md' });
   let binding = await connectors.activateBinding(actor, { accountId, revisionId, secretRef: 'sky-world.partner', scope: 'CREATE' });
 
-  // Worker over the profiled registry. The fake omits refundedCoins on normal orders; the transport wrapper supplies
-  // the explicit zero the profile's charge mapping requires (as the W4 connector tests do).
-  const secure = new SecureTransport({ testOnlyLoopbackHttp: true });
-  const transport = { async send(...args) {
-    const response = await secure.send(...args);
-    const supplyZero = row => { if (row?.id && !Object.hasOwn(row, 'refundedCoins')) row.refundedCoins = 0; };
-    if (Array.isArray(response.body?.orders)) response.body.orders.forEach(supplyZero);
-    else if (args[1].operation === 'create' || args[1].operation === 'lookup') supplyZero(response.body);
-    return response;
-  } };
-  const dependencies = key => ({ transport, secrets: { resolve: async () => key }, testOnlyLoopbackHttp: true });
+  // Worker over the profiled registry and the faithful fake (W9: it omits a zero refundedCoins; no mutation here).
+  const transport = new SecureTransport({ testOnlyLoopbackHttp: true });
+  const dependencies = key => ({ transport, testOnlyLoopbackHttp: true,
+    secrets: { resolve: async () => key, version: async () => require('node:crypto').createHash('sha256').update(key).digest('hex').slice(0, 32) } });
   const logs = [];
   const makeWorker = ({ key = bearer, hook } = {}) => new ProcurementWorker(
     hook ? { query: async (sql, params) => worker.query(sql, (await hook(sql, params)) ?? params) } : worker,

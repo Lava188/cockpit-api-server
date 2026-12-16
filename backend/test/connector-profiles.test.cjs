@@ -163,7 +163,9 @@ test('3.10 connector profiles, reviews, bindings and job pin', { timeout: 300000
     await assert.rejects(approve(rev1, 'READ'), refusal('CONNECTOR_READ_TEST_REQUIRED'));
     // The Admin records read tests only for the fixture; the worker records sandbox and live ones.
     await assert.rejects(service.review(actor, rev2, { kind: 'READ_TEST_PASSED', environment: 'LIVE' }), refusal('CONNECTOR_READ_TEST_WORKER_ONLY'));
-    const live = await value(worker, 'SELECT procurement_connector_read_test_record($1,\'LIVE\',true,\'{"operations":["balance"]}\') AS result', [rev2]);
+    // W8 #10: test evidence is written only by the leased test finish; the raw recorder is private.
+    await assert.rejects(value(worker, 'SELECT procurement_connector_read_test_record($1,\'LIVE\',true,\'{}\') AS result', [rev2]), /permission denied/);
+    const live = await value(owner, 'SELECT procurement_connector_read_test_record($1,\'LIVE\',true,\'{"operations":["balance"]}\') AS result', [rev2]);
     assert.equal(live.kind, 'READ_TEST_PASSED');
     // A passed test older than 7 days does not count.
     await owner.query(`INSERT INTO procurement_connector_reviews(revision_id,kind,environment,created_at)

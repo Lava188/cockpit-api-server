@@ -852,7 +852,7 @@ END $$;
 -- Task 3.10 W6 follow-up: queued supplier quotes and catalog syncs, Admin credit actions on coin jobs.
 DO $$ BEGIN
   IF to_regclass('public.procurement_credit_requests') IS NOT NULL THEN
-    REVOKE ALL ON TABLE public.procurement_credit_requests FROM PUBLIC, gateway_runtime;
+    REVOKE ALL ON TABLE public.procurement_credit_requests, public.procurement_manual_debits FROM PUBLIC, gateway_runtime;
     REVOKE ALL ON FUNCTION public.procurement_connector_request_limit(uuid),
       public.procurement_connector_request_error(text),
       public.procurement_resolution_coin(public.procurement_jobs,text,bigint,bigint),

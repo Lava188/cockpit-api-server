@@ -59,9 +59,9 @@ test('3.10 native credit lots: FIFO, exact rounding, reservations, settlement an
   const daysAgo = d => new Date(Date.now() - d * 86400000).toISOString();
   const topup = (wallet, ref, vndPaid, native, creditedAt, extra = {}) => service.topup(actor, wallet, { topupRef: ref, vndPaid: String(vndPaid),
     nativeCreditedMinor: String(native), creditedAt, evidenceRef: 'bank/' + ref, ...extra });
-  const reserve = (job, native) => value(worker, 'SELECT procurement_credit_reserve($1,$2) AS result', [job, String(native)]);
-  const settle = (job, native) => value(worker, 'SELECT procurement_credit_settle($1,$2) AS result', [job, String(native)]);
-  const release = job => value(worker, 'SELECT procurement_credit_release($1) AS result', [job]);
+  const reserve = (job, native) => value(owner, 'SELECT procurement_credit_reserve($1,$2) AS result', [job, String(native)]);
+  const settle = (job, native) => value(owner, 'SELECT procurement_credit_settle($1,$2) AS result', [job, String(native)]);
+  const release = job => value(owner, 'SELECT procurement_credit_release($1) AS result', [job]);
   const summary = wallet => service.credit(actor, wallet);
 
   await t.test('native wallet declaration: VND accounting wallet only, immutable, replayable', async () => {
@@ -233,26 +233,72 @@ test('3.10 native credit lots: FIFO, exact rounding, reservations, settlement an
     assert.equal(report.reconciliation.nativeBalanced, true);
   });
 
-  await t.test('manual coin purchases debit FIFO and return the VND cost to record', async () => {
+  await t.test('manual coin purchases debit FIFO through the combined Admin entry point only', async () => {
     const w = await nativeWallet();
     await topup(w, 'M1', 24000, coin(12), daysAgo(2));
     await topup(w, 'M2', 30000, coin(10), daysAgo(1));
-    const manual = (await value(admin, 'SELECT procurement_record_manual_purchase($1,$2) AS result', [actor, {
-      offerId: offer, quantity: 1, paidMinor: '0', currency: 'VND', paymentRef: 'coin-order-1', purchasedAt: new Date().toISOString() }])).id;
-    const debit = await value(admin, 'SELECT procurement_credit_manual_debit($1,$2,$3,$4) AS result', [actor, manual, w, coin(15)]);
-    assert.equal(debit.vndMinor, '33000');
-    assert.equal(debit.allocations.length, 2);
-    const replay = await value(admin, 'SELECT procurement_credit_manual_debit($1,$2,$3,$4) AS result', [actor, manual, w, coin(15)]);
-    assert.equal(replay.replayed, true);
-    assert.equal(replay.vndMinor, '33000');
-    await assert.rejects(value(admin, 'SELECT procurement_credit_manual_debit($1,$2,$3,$4) AS result', [actor, manual, w, coin(14)]), /CREDIT_DEBIT_MISMATCH/);
-    const second = (await value(admin, 'SELECT procurement_record_manual_purchase($1,$2) AS result', [actor, {
-      offerId: offer, quantity: 1, paidMinor: '0', currency: 'VND', paymentRef: 'coin-order-2', purchasedAt: new Date().toISOString() }])).id;
-    await assert.rejects(value(admin, 'SELECT procurement_credit_manual_debit($1,$2,$3,$4) AS result', [actor, second, w, coin(8)]), /CREDIT_INSUFFICIENT/);
+    const buy = (ref, wallet, native) => value(admin, 'SELECT procurement_record_manual_coin_purchase($1,$2,$3,$4) AS result', [actor, {
+      offerId: offer, quantity: 1, currency: 'VND', paymentRef: ref, purchasedAt: new Date().toISOString() }, wallet, native]);
+    const first = await buy('coin-order-1', w, coin(15));
+    assert.equal(first.paidMinor, '33000');
+    assert.equal(first.credit.vndMinor, '33000');
+    assert.equal(first.credit.allocations.length, 2);
+    const replay = await buy('coin-order-1', w, coin(15));
+    assert.equal(replay.credit.replayed, true);
+    assert.equal(replay.paidMinor, '33000');
+    await assert.rejects(buy('coin-order-1', w, coin(14)), /CREDIT_DEBIT_MISMATCH/);
+    await assert.rejects(buy('coin-order-2', w, coin(8)), /CREDIT_INSUFFICIENT/);
+    const header = (await owner.query('SELECT * FROM procurement_manual_debits WHERE manual_purchase_id=$1', [first.id])).rows[0];
+    assert.deepEqual({ wallet: header.wallet_id, currency: header.native_currency, scale: header.native_scale, native: header.native_minor,
+      vnd: header.vnd_minor }, { wallet: w, currency: 'COIN', scale: 6, native: coin(15), vnd: '33000' });
+    const recorded = (await owner.query('SELECT currency,minor_scale,paid_minor FROM procurement_manual_purchases WHERE id=$1', [first.id])).rows[0];
+    assert.deepEqual(recorded, { currency: 'VND', minor_scale: 0, paid_minor: '33000' }, 'the purchase records VND, not coin');
     const elsewhere = await value(owner, "INSERT INTO procurement_suppliers(code,name,connector,environment) VALUES('elsewhere','Elsewhere','elsewhere','LIVE') RETURNING id AS result");
     const foreign = await value(owner, "INSERT INTO procurement_wallets(supplier_id,external_ref,currency,minor_scale) VALUES($1,'f','VND',0) RETURNING id AS result", [elsewhere]);
-    await assert.rejects(value(admin, 'SELECT procurement_credit_manual_debit($1,$2,$3,$4) AS result', [actor, second, foreign, coin(1)]), /CREDIT_WALLET_MISMATCH/);
-    await assert.rejects(value(admin, 'SELECT procurement_credit_manual_debit($1,$2,$3,$4) AS result', [randomUUID(), second, w, coin(1)]), /operator unavailable/);
+    await service.declareNative(actor, foreign, { currency: 'COIN', scale: 6 });
+    await assert.rejects(buy('coin-order-3', foreign, coin(1)), /CREDIT_WALLET_MISMATCH/);
+    await assert.rejects(value(admin, 'SELECT procurement_record_manual_coin_purchase($1,$2,$3,$4) AS result', [randomUUID(), {
+      offerId: offer, quantity: 1, currency: 'VND', paymentRef: 'x', purchasedAt: new Date().toISOString() }, w, coin(1)]), /operator unavailable/);
+    // A VND-only manual purchase cannot get a coin debit attached afterwards.
+    await value(admin, 'SELECT procurement_record_manual_purchase($1,$2) AS result', [actor, {
+      offerId: offer, quantity: 1, paidMinor: '5000', currency: 'VND', paymentRef: 'vnd-only', purchasedAt: new Date().toISOString() }]);
+    await assert.rejects(buy('vnd-only', w, coin(1)), /CREDIT_DEBIT_MISMATCH/);
+    // W8 #10/#11: the raw debit is private; no runtime role can call it.
+    for (const pool of [admin, worker]) {
+      await assert.rejects(value(pool, 'SELECT procurement_credit_manual_debit($1,$2,$3,$4) AS result', [actor, first.id, w, coin(1)]), /permission denied/);
+    }
+  });
+
+  await t.test('W8 #11: concurrent manual coin purchases of one payment across two wallets debit exactly once', async () => {
+    const w1 = await nativeWallet();
+    const w2 = await nativeWallet();
+    await topup(w1, 'R1', 10000, coin(10), daysAgo(1));
+    await topup(w2, 'R2', 10000, coin(10), daysAgo(1));
+    const fields = { offerId: offer, quantity: 1, currency: 'VND', paymentRef: 'race-1', purchasedAt: new Date().toISOString() };
+    const results = await Promise.allSettled([w1, w2, w1, w2].map(wallet =>
+      value(admin, 'SELECT procurement_record_manual_coin_purchase($1,$2,$3,$4) AS result', [actor, fields, wallet, coin(3)])));
+    const ok = results.filter(r => r.status === 'fulfilled');
+    const refused = results.filter(r => r.status === 'rejected');
+    assert.ok(ok.length >= 1);
+    for (const r of refused) assert.match(r.reason.message, /CREDIT_DEBIT_MISMATCH/);
+    const wallets = new Set(ok.map(r => r.value.credit.walletId));
+    assert.equal(wallets.size, 1, 'every success names the same wallet');
+    const debits = await owner.query(`SELECT l.wallet_id,sum(e.native_minor)::text AS native FROM procurement_credit_entries e
+      JOIN procurement_credit_lots l ON l.id=e.lot_id JOIN procurement_manual_purchases m ON m.id=e.manual_purchase_id
+      WHERE m.payment_ref='race-1' GROUP BY l.wallet_id`);
+    assert.deepEqual(debits.rows.map(r => r.native), ['-' + coin(3)]);
+    assert.equal(Number(await value(owner, "SELECT count(*) AS result FROM procurement_manual_debits h JOIN procurement_manual_purchases m ON m.id=h.manual_purchase_id WHERE m.payment_ref='race-1'")), 1);
+  });
+
+  await t.test('W8 #10: raw reserve, settle, release and test evidence are denied to every runtime role', async () => {
+    const w = await nativeWallet();
+    const job = await insertJob(w);
+    for (const pool of [admin, worker]) {
+      for (const sql of ['SELECT procurement_credit_reserve($1,1)', 'SELECT procurement_credit_settle($1,1)', 'SELECT procurement_credit_release($1)']) {
+        await assert.rejects(pool.query(sql, [job]), /permission denied/, sql);
+      }
+      await assert.rejects(pool.query("SELECT procurement_connector_read_test_record($1,'LIVE',true,'{}')", [randomUUID()]), /permission denied/);
+    }
   });
 
   await t.test('the report keeps top-up cash and consumed cost apart and reconciles', async () => {

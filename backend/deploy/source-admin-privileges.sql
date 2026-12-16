@@ -1018,7 +1018,6 @@ DO $$ BEGIN
       public.procurement_native_wallet_declare(uuid,uuid,text,integer),
       public.procurement_credit_topup(uuid,uuid,jsonb),
       public.procurement_credit_correction(uuid,uuid,uuid,bigint,bigint,text),
-      public.procurement_credit_manual_debit(uuid,uuid,uuid,bigint),
       public.procurement_credit_summary(uuid,uuid) TO source_admin;
   END IF;
 END $$;
@@ -1060,7 +1059,7 @@ END $$;
 -- Task 3.10 W6 follow-up: queued supplier quotes and catalog syncs, Admin credit actions on coin jobs.
 DO $$ BEGIN
   IF to_regclass('public.procurement_credit_requests') IS NOT NULL THEN
-    REVOKE ALL ON TABLE public.procurement_credit_requests FROM PUBLIC, source_admin;
+    REVOKE ALL ON TABLE public.procurement_credit_requests, public.procurement_manual_debits FROM PUBLIC, source_admin;
     REVOKE ALL ON FUNCTION public.procurement_connector_request_limit(uuid),
       public.procurement_connector_request_error(text),
       public.procurement_resolution_coin(public.procurement_jobs,text,bigint,bigint),

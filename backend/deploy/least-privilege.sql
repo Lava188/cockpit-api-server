@@ -820,4 +820,33 @@ DO $$ BEGIN
   END IF;
 END $$;
 
+-- Task 3.10 W6: native balance evidence, connection tests and the wiring entry points.
+DO $$ BEGIN
+  IF to_regclass('public.procurement_connector_tests') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.procurement_native_balances, public.procurement_connector_tests FROM PUBLIC, gateway_runtime;
+    REVOKE ALL ON FUNCTION public.procurement_binding_block(uuid),
+      public.procurement_job_binding_block(public.procurement_jobs),
+      public.procurement_credit_low_alert(uuid,uuid,jsonb),
+      public.procurement_credit_job_release(),
+      public.procurement_supplier_read_pin(uuid),
+      public.procurement_connector_tests_expire(),
+      public.procurement_connector_test_json(public.procurement_connector_tests),
+      public.procurement_credit_digest(date),
+      public.procurement_credit_low_set(uuid,bigint),
+      public.procurement_catalog_pin(uuid,uuid),
+      public.procurement_record_manual_coin_purchase(uuid,jsonb,uuid,bigint),
+      public.procurement_connector_test_request(uuid,uuid,text,text,uuid,text),
+      public.procurement_connector_test_get(uuid,uuid),
+      public.procurement_record_native_balance(uuid,text,bigint,bigint,text,timestamptz),
+      public.procurement_credit_value(uuid,bigint),
+      public.procurement_credit_charge(uuid,text,bigint,bigint),
+      public.procurement_job_review(uuid,text,bigint,text),
+      public.procurement_credential_rejected(uuid,text,bigint),
+      public.procurement_credit_short(uuid,text,bigint,bigint),
+      public.procurement_recheck_pin(text),
+      public.procurement_connector_test_claim(text,integer),
+      public.procurement_connector_test_finish(uuid,text,boolean,jsonb,jsonb) FROM PUBLIC, gateway_runtime;
+  END IF;
+END $$;
+
 COMMIT;

@@ -7,7 +7,8 @@ import { rm, writeFile } from 'node:fs/promises';
 import { Pool } from 'pg';
 import { databaseOptions } from './database/connection.js';
 import { validateProcurementWorkerPrivileges } from './admin/privileges.js';
-import { ConnectorRegistry } from './procurement/connector.js';
+import { ReadOnlyExecutor } from './procurement/profile/read-only.js';
+import { ProfileConnectorRegistry, createProfileTransport } from './procurement/profile/registry.js';
 import { ProcurementWorker, defaultWorkerOptions } from './procurement/worker.js';
 import { SourceCredentials } from './sources/credentials.js';
 import { UpstreamPolicy } from './sources/upstream-policy.js';
@@ -17,7 +18,10 @@ async function main() {
   if (!url) throw new Error('PROCUREMENT_DATABASE_URL is required');
   const workerId = process.env.PROCUREMENT_WORKER_ID || `${hostname()}:${process.pid}`;
   if (!/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,159}$/.test(workerId)) throw new Error('Invalid PROCUREMENT_WORKER_ID');
-  const registry = new ConnectorRegistry(process.env);
+  // Task 3.10: legacy fixture connectors plus pinned profile revisions over the secure transport and the
+  // file secret resolver (PROCUREMENT_SECRET_DIR). The same dependencies serve the read-only executor.
+  const profileDependencies = createProfileTransport(process.env);
+  const registry = new ProfileConnectorRegistry(process.env, profileDependencies);
   const credentials = new SourceCredentials(process.env);
   const policy = new UpstreamPolicy(process.env);
   const pool = new Pool({ ...databaseOptions(url, 'PROCUREMENT_DATABASE_URL'), max: 2, statement_timeout: 15000,
@@ -28,7 +32,8 @@ async function main() {
     console.log(JSON.stringify({ at: new Date().toISOString(), worker: workerId, event, ...data }));
   const worker = new ProcurementWorker(pool, registry, credentials,
     () => policy.approvedPublicHttps(),
-    { workerId, host: hostname(), version: '3.7-r7', ...defaultWorkerOptions(process.env) }, log);
+    { workerId, host: hostname(), version: '3.10-w6', ...defaultWorkerOptions(process.env),
+      readOnly: pin => new ReadOnlyExecutor({ ...profileDependencies, ...pin }) }, log);
   const pidFile = process.env.PROCUREMENT_PID_FILE;
   if (pidFile) await writeFile(pidFile, String(process.pid), { flag: 'w', mode: 0o600 });
   let stopping: Promise<void> | null = null;

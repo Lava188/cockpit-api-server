@@ -246,7 +246,10 @@ test('3.10 connector profiles, reviews, bindings and job pin', { timeout: 300000
     const legacy = await insertJob(accountC);
     assert.equal(legacy.connector_binding_id, null);
     assert.equal(legacy.connector_revision_id, null);
-    assert.deepEqual(await value(worker, 'SELECT procurement_job_connector($1) AS result', [legacy.id]), { jobId: legacy.id, pinned: false });
+    const unpinned = await value(worker, 'SELECT procurement_job_connector($1) AS result', [legacy.id]);
+    assert.equal(unpinned.jobId, legacy.id);
+    assert.equal(unpinned.pinned, false);
+    assert.equal(unpinned.native, null, 'a VND wallet has no native valuation');
     await owner.query("UPDATE procurement_jobs SET state='CANCELLED' WHERE id=$1", [legacy.id]);
   });
 

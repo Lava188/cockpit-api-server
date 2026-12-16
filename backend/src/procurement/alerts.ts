@@ -188,6 +188,18 @@ const labels: Record<string, string> = {
   SUPPLIER_DISPUTE: 'Bị trừ tiền nhưng không nhận hàng, cần đòi lại tiền',
   NOT_CHARGED: 'Admin xác nhận không bị trừ tiền',
   PILOT_NOT_ALLOWED: 'Khách chưa có quyền mua tự động',
+  // Task 3.10: profiled connectors and coin wallets.
+  CREDENTIAL_REJECTED: 'Khoá API nhà cung cấp bị từ chối — kiểm tra và thay khoá',
+  CREDIT_LOW: 'Coin sắp hết — cần nạp thêm',
+  CREDIT_INSUFFICIENT: 'Không đủ coin để mua',
+  CREDIT_OVERRUN: 'Số coin bị trừ vượt mức đã giữ',
+  CREDIT_VALUATION_CHANGED: 'Giá trị coin đã đổi, sẽ tính lại',
+  CREDIT_NOT_RESERVED: 'Chưa giữ coin cho đơn',
+  CONNECTOR_BINDING_READ_ONLY: 'Tài khoản chỉ được đọc, không được mua',
+  CONNECTOR_BINDING_REVOKED: 'Liên kết kết nối đã bị thu hồi',
+  CONNECTOR_NOT_APPROVED: 'Kết nối chưa được duyệt để mua',
+  LOOKUP_UNSUPPORTED: 'Kết nối không hỗ trợ tra đơn',
+  REVIEW_REQUIRED: 'Kết quả từ nhà cung cấp cần kiểm tra',
 };
 
 const lowerFirst = (value: string) => value.charAt(0).toLowerCase() + value.slice(1);
@@ -249,11 +261,28 @@ export function renderAlert(alert: { id: string; kind: string; reason: string; p
         + formatMinor(item.heldMinor, item.currency, item.minorScale) + ` · ${Math.floor(Number(item.ageMinutes) / 60) || 0} giờ`);
       const totals = Array.isArray(p.totals) ? (p.totals as Payload[]).map(t => formatMinor(t.heldMinor, t.currency, t.minorScale)) : [];
       const count = Number(p.count) || items.length;
+      // Task 3.10: coin wallets. Top-up cash and consumed cost are reported apart; funding is never a purchase cost.
+      const credit = Array.isArray(p.credit) ? (p.credit as Payload[]).map(w => `• Coin ${text(w.supplier, 40)} · nạp `
+        + formatMinor(w.topupCashVnd, 'VND', 0) + ' · đã dùng ' + formatMinor(w.consumedCostVnd, 'VND', 0) + ' · còn '
+        + formatMinor(w.remainingNativeMinor, w.nativeCurrency, w.nativeScale) + ' (' + formatMinor(w.remainingVnd, 'VND', 0) + ')') : [];
       return [`📋 Tổng hợp tiền đang giữ ngày ${text(p.day, 10)}: ${count} đơn`, ...lines,
-        count > items.length ? `… và ${count - items.length} đơn khác` : '', 'Tổng đang giữ: ' + (totals.join(' + ') || '—'), tag]
-        .filter(Boolean).join('\n');
+        count > items.length ? `… và ${count - items.length} đơn khác` : '', 'Tổng đang giữ: ' + (totals.join(' + ') || '—'),
+        ...credit, tag].filter(Boolean).join('\n');
     }
     default: {
+      if (alert.reason === 'CREDIT_LOW') {
+        const lots = formatMinor(p.lotsNativeMinor, p.nativeCurrency, p.nativeScale);
+        const supplier = formatMinor(p.supplierNativeMinor, p.nativeCurrency, p.nativeScale);
+        const needed = formatMinor(p.neededNativeMinor, p.nativeCurrency, p.nativeScale);
+        return [`🪙 ${label}${p.supplier ? ': ' + text(p.supplier) : ''}`, lots ? 'Coin đã nạp còn: ' + lots + '.' : '',
+          supplier ? 'Số dư tại nhà cung cấp: ' + supplier + '.' : '', needed ? 'Cần cho đơn tiếp theo: ' + needed + '.' : '',
+          'Mở Kho nguồn → Mua nguồn để nạp thêm coin.', tag].filter(Boolean).join('\n');
+      }
+      if (alert.reason === 'CREDENTIAL_REJECTED') {
+        return [`🔑 ${label}${p.supplier ? ': ' + text(p.supplier) : ''}`,
+          'Đã dừng mọi đơn mua mới. Thay khoá rồi bật lại mua trong Kho nguồn.', job ? 'Đơn: ' + job : '', tag]
+          .filter(Boolean).join('\n');
+      }
       const prices = alert.reason === 'QUOTE_ABOVE_APPROVED_PRICE'
         ? `Báo giá: ${money('quoteUnitMinor') || '—'}/đơn vị · giá duyệt: ${money('approvedUnitMinor') || '—'}/đơn vị.` : '';
       return [`⚠️ Đã dừng đơn mua ${job}`, label + '.', prices,

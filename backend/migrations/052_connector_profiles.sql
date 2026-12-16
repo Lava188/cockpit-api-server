@@ -24,6 +24,17 @@ LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
       WHERE jsonb_typeof(o)='object' AND lower(e.key) IN ('secret','apikey','token','password') AND jsonb_typeof(e.value)='string');
 $$;
 
+-- W8 #16: free text the Admin stores next to connectors and coin (evidence references, secret references, notes)
+-- must not look like a credential: an sk_/sk- key, a Bearer token, or a run of 32 or more key characters
+-- [A-Za-z0-9_-] that mixes letters and digits (UUIDs are identifiers, not keys).
+CREATE FUNCTION public.procurement_text_sensitive(t text) RETURNS boolean
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT t IS NOT NULL AND (t ~ '(^|[^A-Za-z0-9])sk[_-]' OR t ~* 'bearer'
+    OR EXISTS (SELECT 1 FROM regexp_matches(
+        regexp_replace(t,'[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}',' ','g'),
+        '[A-Za-z0-9_-]{32,}','g') m(x) WHERE x[1] ~ '[0-9]' AND x[1] ~ '[A-Za-z]'));
+$$;
+
 CREATE FUNCTION public.procurement_connector_capabilities_valid(c jsonb) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
@@ -307,13 +318,42 @@ BEGIN
   RETURN jsonb_build_object('profileId',p.id,'revision',public.procurement_connector_revision_json(r,false),'replayed',false);
 END $$;
 
+-- W8 #17: why an approval of this revision, environment and scope cannot be recorded now; NULL when it can.
+-- READ and CREATE both need a passing read test within 7 days (latest test wins); CREATE also needs READ and a
+-- create-capable profile. Confirmation and evidence are request fields, checked by the caller.
+CREATE FUNCTION public.procurement_connector_approval_block(r public.procurement_connector_revisions, env text, review_scope text)
+RETURNS text LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS $$
+DECLARE latest_test public.procurement_connector_reviews;
+BEGIN
+  IF public.procurement_connector_approved(r.id,env,review_scope) THEN RETURN 'CONNECTOR_ALREADY_APPROVED'; END IF;
+  IF review_scope='CREATE' THEN
+    IF NOT public.procurement_connector_approved(r.id,env,'READ') THEN RETURN 'CONNECTOR_READ_APPROVAL_REQUIRED'; END IF;
+    IF NOT (r.capabilities->>'create')::boolean THEN RETURN 'CONNECTOR_CREATE_UNSUPPORTED'; END IF;
+  END IF;
+  SELECT * INTO latest_test FROM public.procurement_connector_reviews
+    WHERE revision_id=r.id AND environment=env AND kind IN ('READ_TEST_PASSED','READ_TEST_FAILED') ORDER BY id DESC LIMIT 1;
+  IF latest_test.id IS NULL OR latest_test.kind<>'READ_TEST_PASSED' THEN RETURN 'CONNECTOR_READ_TEST_REQUIRED'; END IF;
+  IF latest_test.created_at<clock_timestamp()-interval '7 days' THEN RETURN 'CONNECTOR_READ_TEST_STALE'; END IF;
+  RETURN NULL;
+END $$;
+
+-- Server-computed approval eligibility for one revision in one environment (the dashboard applies this rule).
+CREATE FUNCTION public.procurement_connector_eligibility(r public.procurement_connector_revisions, env text) RETURNS jsonb
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT jsonb_build_object('environment',env,
+    'approveRead',jsonb_build_object('ok',x.read IS NULL,'reason',x.read),
+    'approveCreate',jsonb_build_object('ok',x.cr IS NULL,'reason',x.cr))
+  FROM (SELECT public.procurement_connector_approval_block(r,env,'READ') AS read,
+    public.procurement_connector_approval_block(r,env,'CREATE') AS cr) x;
+$$;
+
 -- Core of a review record; the caller holds the revision row lock.
 CREATE FUNCTION public.procurement_connector_review_insert(actor uuid, r public.procurement_connector_revisions, review_kind text,
   env text, review_scope text, body jsonb, confirm boolean, ref text) RETURNS jsonb
 LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 DECLARE
   created public.procurement_connector_reviews;
-  latest_test public.procurement_connector_reviews;
+  block text;
   revoked integer := 0;
   clean_ref text := nullif(btrim(ref),'');
 BEGIN
@@ -324,6 +364,7 @@ BEGIN
   IF clean_ref IS NOT NULL AND (length(clean_ref)>300 OR clean_ref ~ '[[:cntrl:]]') THEN
     RAISE EXCEPTION 'CONNECTOR_REVIEW_INVALID' USING ERRCODE='22023';
   END IF;
+  IF public.procurement_text_sensitive(clean_ref) THEN RAISE EXCEPTION 'SENSITIVE_TEXT' USING ERRCODE='22023'; END IF;
   IF review_kind IN ('READ_TEST_PASSED','READ_TEST_FAILED') THEN
     IF review_scope IS NOT NULL THEN RAISE EXCEPTION 'CONNECTOR_REVIEW_INVALID' USING ERRCODE='22023'; END IF;
   ELSIF review_kind IN ('APPROVED','REVOKED') THEN
@@ -333,23 +374,12 @@ BEGIN
   END IF;
 
   IF review_kind='APPROVED' THEN
-    IF public.procurement_connector_approved(r.id,env,review_scope) THEN
+    block := public.procurement_connector_approval_block(r,env,review_scope);
+    IF block='CONNECTOR_ALREADY_APPROVED' THEN
       RETURN jsonb_build_object('revisionId',r.id,'kind',review_kind,'environment',env,'scope',review_scope,'replayed',true);
     END IF;
-    IF review_scope='READ' THEN
-      SELECT * INTO latest_test FROM public.procurement_connector_reviews
-        WHERE revision_id=r.id AND environment=env AND kind IN ('READ_TEST_PASSED','READ_TEST_FAILED') ORDER BY id DESC LIMIT 1;
-      IF latest_test.id IS NULL OR latest_test.kind<>'READ_TEST_PASSED' THEN
-        RAISE EXCEPTION 'CONNECTOR_READ_TEST_REQUIRED' USING ERRCODE='55000';
-      END IF;
-      IF latest_test.created_at<clock_timestamp()-interval '7 days' THEN
-        RAISE EXCEPTION 'CONNECTOR_READ_TEST_STALE' USING ERRCODE='55000';
-      END IF;
-    ELSE
-      IF NOT public.procurement_connector_approved(r.id,env,'READ') THEN
-        RAISE EXCEPTION 'CONNECTOR_READ_APPROVAL_REQUIRED' USING ERRCODE='55000';
-      END IF;
-      IF NOT (r.capabilities->>'create')::boolean THEN RAISE EXCEPTION 'CONNECTOR_CREATE_UNSUPPORTED' USING ERRCODE='55000'; END IF;
+    IF block IS NOT NULL THEN RAISE EXCEPTION '%',block USING ERRCODE='55000'; END IF;
+    IF review_scope='CREATE' THEN
       IF confirm IS DISTINCT FROM true THEN RAISE EXCEPTION 'CONNECTOR_CONFIRM_REQUIRED' USING ERRCODE='22023'; END IF;
       IF clean_ref IS NULL THEN RAISE EXCEPTION 'CONNECTOR_EVIDENCE_REQUIRED' USING ERRCODE='22023'; END IF;
     END IF;
@@ -410,6 +440,16 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
     'revokeReason',b.revoke_reason);
 $$;
 
+-- W8 blocker 2: a profile's money is (capabilities.currency, capabilities.minorScale). It must equal the wallet's
+-- native denomination for a coin wallet, or the accounting wallet's currency and scale otherwise.
+CREATE FUNCTION public.procurement_denomination_matches(wallet_key uuid, r public.procurement_connector_revisions) RETURNS boolean
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT coalesce((SELECT (n.native_currency,n.native_scale::integer)=(r.capabilities->>'currency',(r.capabilities->>'minorScale')::integer)
+      FROM public.procurement_native_wallets n WHERE n.wallet_id=wallet_key),
+    (SELECT (w.currency,w.minor_scale::integer)=(r.capabilities->>'currency',(r.capabilities->>'minorScale')::integer)
+      FROM public.procurement_wallets w WHERE w.id=wallet_key), false);
+$$;
+
 CREATE FUNCTION public.procurement_connector_binding_activate(actor uuid, account_key uuid, revision_key uuid, ref text,
   binding_scope text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -419,6 +459,7 @@ DECLARE
 BEGIN
   PERFORM public.procurement_admin_actor(actor);
   IF ref IS NULL OR ref !~ '^[a-z][a-z0-9._-]{2,63}$' THEN RAISE EXCEPTION 'CONNECTOR_SECRET_REF_INVALID' USING ERRCODE='22023'; END IF;
+  IF public.procurement_text_sensitive(ref) THEN RAISE EXCEPTION 'SENSITIVE_TEXT' USING ERRCODE='22023'; END IF;
   IF binding_scope IS NULL OR binding_scope NOT IN ('READ','CREATE') THEN RAISE EXCEPTION 'CONNECTOR_REVIEW_INVALID' USING ERRCODE='22023'; END IF;
   SELECT * INTO a FROM public.procurement_accounts WHERE id=account_key FOR UPDATE;
   IF a.id IS NULL THEN RAISE EXCEPTION 'Account not found' USING ERRCODE='P0002'; END IF;
@@ -438,6 +479,10 @@ BEGIN
   IF NOT public.procurement_connector_approved(r.id,s.environment,binding_scope) THEN
     RAISE EXCEPTION 'CONNECTOR_NOT_APPROVED' USING ERRCODE='55000';
   END IF;
+  -- W8 blocker 2: the wallet's denomination (native when declared, else the accounting wallet) must be the profile's.
+  IF NOT public.procurement_denomination_matches(a.wallet_id,r) THEN
+    RAISE EXCEPTION 'CONNECTOR_DENOMINATION_MISMATCH' USING ERRCODE='55000';
+  END IF;
   INSERT INTO public.procurement_account_bindings(account_id,environment,revision_id,secret_ref,scope,activated_by)
   VALUES(a.id,s.environment,r.id,ref,binding_scope,actor) RETURNING * INTO created;
   RETURN public.procurement_connector_binding_json(created)||jsonb_build_object('replayed',false);
@@ -451,6 +496,7 @@ BEGIN
   IF clean IS NULL OR length(clean) NOT BETWEEN 3 AND 300 OR clean ~ '[[:cntrl:]]' THEN
     RAISE EXCEPTION 'CONNECTOR_REVIEW_INVALID' USING ERRCODE='22023';
   END IF;
+  IF public.procurement_text_sensitive(clean) THEN RAISE EXCEPTION 'SENSITIVE_TEXT' USING ERRCODE='22023'; END IF;
   SELECT * INTO b FROM public.procurement_account_bindings WHERE id=binding_key;
   IF b.id IS NULL THEN RAISE EXCEPTION 'Binding not found' USING ERRCODE='P0002'; END IF;
   PERFORM 1 FROM public.procurement_accounts WHERE id=b.account_id FOR UPDATE;
@@ -491,7 +537,8 @@ BEGIN
   SELECT * INTO STRICT s FROM public.procurement_suppliers WHERE id=p.supplier_id;
   RETURN jsonb_build_object('id',p.id,'createdAt',p.created_at,'createdBy',p.created_by,
     'supplier',jsonb_build_object('id',s.id,'code',s.code,'name',s.name,'environment',s.environment,'purchaseMode',s.purchase_mode),
-    'revisions',coalesce((SELECT jsonb_agg(public.procurement_connector_revision_json(r,true) ORDER BY r.revision DESC)
+    'revisions',coalesce((SELECT jsonb_agg(public.procurement_connector_revision_json(r,true)
+        ||jsonb_build_object('eligibility',public.procurement_connector_eligibility(r,s.environment)) ORDER BY r.revision DESC)
       FROM public.procurement_connector_revisions r WHERE r.profile_id=p.id),'[]'),
     'reviews',coalesce((SELECT jsonb_agg(jsonb_build_object('id',v.id,'revisionId',v.revision_id,'revision',r.revision,
         'kind',v.kind,'environment',v.environment,'scope',v.scope,'evidence',v.evidence,'evidenceRef',v.evidence_ref,
@@ -786,6 +833,7 @@ BEGIN
     OR (memo IS NOT NULL AND (length(memo)>500 OR memo ~ '[[:cntrl:]]')) THEN
     RAISE EXCEPTION 'CREDIT_TOPUP_INVALID' USING ERRCODE='22023';
   END IF;
+  IF public.procurement_text_sensitive(coalesce(evidence,'')||' '||coalesce(memo,'')) THEN RAISE EXCEPTION 'SENSITIVE_TEXT' USING ERRCODE='22023'; END IF;
   vnd := (fields->>'vndPaid')::bigint;
   native_amount := (fields->>'nativeCreditedMinor')::bigint;
   BEGIN credited := (fields->>'creditedAt')::timestamptz;
@@ -825,6 +873,7 @@ BEGIN
     OR clean IS NULL OR length(clean) NOT BETWEEN 3 AND 300 OR clean ~ '[[:cntrl:]]' THEN
     RAISE EXCEPTION 'CREDIT_CORRECTION_INVALID' USING ERRCODE='22023';
   END IF;
+  IF public.procurement_text_sensitive(clean) THEN RAISE EXCEPTION 'SENSITIVE_TEXT' USING ERRCODE='22023'; END IF;
   SELECT * INTO l FROM public.procurement_credit_lots WHERE id=lot_key;
   IF l.id IS NULL THEN RAISE EXCEPTION 'Lot not found' USING ERRCODE='P0002'; END IF;
   PERFORM public.procurement_credit_lock(l.wallet_id);
@@ -1631,6 +1680,7 @@ BEGIN
     OR (ref IS NOT NULL AND ref !~ '^[a-z][a-z0-9._-]{2,63}$') THEN
     RAISE EXCEPTION 'CONNECTOR_TEST_INVALID' USING ERRCODE='22023';
   END IF;
+  IF public.procurement_text_sensitive(ref) THEN RAISE EXCEPTION 'SENSITIVE_TEXT' USING ERRCODE='22023'; END IF;
   -- The revision row lock serializes the rate limit.
   SELECT * INTO r FROM public.procurement_connector_revisions WHERE id=revision_key FOR UPDATE;
   IF r.id IS NULL THEN RAISE EXCEPTION 'Revision not found' USING ERRCODE='P0002'; END IF;
@@ -2016,6 +2066,7 @@ BEGIN
     OR (fields->>'nativeMinor' IS NOT NULL AND fields->>'nativeMinor' !~ '^[1-9][0-9]{0,17}$') THEN
     RAISE EXCEPTION 'CREDIT_AMOUNT_INVALID' USING ERRCODE='22023';
   END IF;
+  IF public.procurement_text_sensitive(memo) THEN RAISE EXCEPTION 'SENSITIVE_TEXT' USING ERRCODE='22023'; END IF;
   native := (fields->>'nativeMinor')::bigint;
   IF (act='CREDIT_RELEASE')<>(native IS NULL) THEN RAISE EXCEPTION 'CREDIT_AMOUNT_INVALID' USING ERRCODE='22023'; END IF;
   PERFORM public.commerce_lock();
@@ -2167,6 +2218,7 @@ BEGIN
     OR ev_ref IS NULL OR length(ev_ref) NOT BETWEEN 1 AND 300 OR ev_ref ~ '[[:cntrl:]]' THEN
     RAISE EXCEPTION 'Invalid resolution' USING ERRCODE='22023';
   END IF;
+  IF public.procurement_text_sensitive(note_text||' '||ev_ref) THEN RAISE EXCEPTION 'SENSITIVE_TEXT' USING ERRCODE='22023'; END IF;
   BEGIN
     before_amt := (fields#>>'{evidence,beforeMinor}')::bigint;
     after_amt := (fields#>>'{evidence,afterMinor}')::bigint;
@@ -2375,3 +2427,9 @@ DO $$ BEGIN
       public.procurement_connector_request_gate(uuid,text) TO procurement_worker;
   END IF;
 END $$;
+
+-- Task 3.10 W6c (W8 review): private helpers.
+REVOKE ALL ON FUNCTION public.procurement_text_sensitive(text),
+  public.procurement_connector_approval_block(public.procurement_connector_revisions,text,text),
+  public.procurement_connector_eligibility(public.procurement_connector_revisions,text),
+  public.procurement_denomination_matches(uuid,public.procurement_connector_revisions) FROM PUBLIC;

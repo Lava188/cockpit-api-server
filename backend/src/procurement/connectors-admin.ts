@@ -64,12 +64,15 @@ export const connectorRefusalMessages = {
   CONNECTOR_TEST_UNSUPPORTED: 'Phiên bản này không hỗ trợ kiểu thử này',
   CONNECTOR_TEST_RATE_LIMITED: 'Đã thử quá 10 lần trong một giờ; hãy chờ thêm',
   CREDIT_REQUEST_CONFLICT: 'Mã yêu cầu đã dùng cho nội dung khác',
+  SENSITIVE_TEXT: 'Nội dung trông giống khoá bí mật — không lưu',
+  CONNECTOR_DENOMINATION_MISMATCH: 'Đơn vị tiền của ví khác với hồ sơ kết nối',
+  CONNECTOR_ALREADY_APPROVED: 'Phiên bản đã được duyệt',
 } as const satisfies Partial<Record<ProcurementReason, string>>;
 type ConnectorRefusal = keyof typeof connectorRefusalMessages;
 const badRequest = new Set<string>(['PROFILE_INVALID', 'CONNECTOR_DOCUMENT_INVALID', 'CONNECTOR_DOCUMENT_SECRET', 'CONNECTOR_DIGEST_INVALID',
   'CONNECTOR_CAPABILITIES_INVALID', 'CONNECTOR_HOSTS_INVALID', 'CONNECTOR_REVIEW_INVALID', 'CONNECTOR_CONFIRM_REQUIRED',
   'CONNECTOR_EVIDENCE_REQUIRED', 'CONNECTOR_SECRET_REF_INVALID', 'CREDIT_NATIVE_INVALID', 'CREDIT_TOPUP_INVALID',
-  'CREDIT_CORRECTION_INVALID', 'CREDIT_AMOUNT_INVALID', 'CONNECTOR_TEST_INVALID']);
+  'CREDIT_CORRECTION_INVALID', 'CREDIT_AMOUNT_INVALID', 'CONNECTOR_TEST_INVALID', 'SENSITIVE_TEXT']);
 const statusOf = (code: string) => code === 'CONNECTOR_TEST_RATE_LIMITED' ? 429 : badRequest.has(code) ? 400 : 409;
 
 function refuse(error: unknown): never {
@@ -194,7 +197,8 @@ export class ConnectorsAdmin {
       const result = await call(c, 'SELECT public.procurement_connector_review_record($1,$2,$3,$4,$5,$6,$7,$8) AS result',
         [actor, revisionId, kind, environment, scope, JSON.stringify(evidence), confirm, evidenceRef]);
       return { id: revisionId, result, replayed: result.replayed,
-        metadata: { kind, environment, ...(scope && { scope }), ...(evidenceRef && { evidenceRef }),
+        metadata: { kind, environment, ...(scope && { scope }), // W8 #16: the reference text stays in the review row; the audit keeps only its length.
+          ...(evidenceRef && { evidenceRefLength: evidenceRef.length }),
           ...(result.revokedBindings && { revokedBindings: result.revokedBindings }) } };
     });
   }

@@ -202,6 +202,16 @@ test('3.10 connector profiles, reviews, bindings and job pin', { timeout: 300000
       error => error.status === 400 || error.getStatus?.() === 400);
     await assert.rejects(call('SELECT procurement_connector_binding_activate($1,$2,$3,$4,\'CREATE\') AS result', [actor, account, rev2, 'sk_live_value!']),
       sqlError(/CONNECTOR_SECRET_REF_INVALID/));
+    // W8 blocker 2: the wallet's denomination must be the profile's (COIN at scale 6). An undeclared VND wallet and
+    // a COIN wallet at scale 8 (same currency, other scale) are refused.
+    await assert.rejects(service.activateBinding(actor, { accountId: account, revisionId: rev2, secretRef: 'sky.partner-key', scope: 'CREATE' }),
+      refusal('CONNECTOR_DENOMINATION_MISMATCH'));
+    const wallet8 = await value(owner, "INSERT INTO procurement_wallets(supplier_id,external_ref,currency,minor_scale) VALUES($1,'w-8','VND',0) RETURNING id AS result", [supplierId]);
+    await service.declareNative(actor, wallet8, { currency: 'COIN', scale: 8 });
+    const account8 = await value(owner, "INSERT INTO procurement_accounts(supplier_id,wallet_id,external_ref,label) VALUES($1,$2,'acct-8','Scale 8') RETURNING id AS result", [supplierId, wallet8]);
+    await assert.rejects(service.activateBinding(actor, { accountId: account8, revisionId: rev2, secretRef: 'sky.partner-key', scope: 'READ' }),
+      refusal('CONNECTOR_DENOMINATION_MISMATCH'));
+    await service.declareNative(actor, walletId, { currency: 'COIN', scale: 6 });
     binding = await service.activateBinding(actor, { accountId: account, revisionId: rev2, secretRef: 'sky.partner-key', scope: 'CREATE' });
     assert.equal(binding.state, 'ACTIVE');
     assert.equal(binding.environment, 'FIXTURE');
@@ -251,7 +261,8 @@ test('3.10 connector profiles, reviews, bindings and job pin', { timeout: 300000
     const unpinned = await value(worker, 'SELECT procurement_job_connector($1) AS result', [legacy.id]);
     assert.equal(unpinned.jobId, legacy.id);
     assert.equal(unpinned.pinned, false);
-    assert.equal(unpinned.native, null, 'a VND wallet has no native valuation');
+    // accountC shares the wallet that is now declared COIN/6 (W8 blocker 2 setup above).
+    assert.deepEqual(unpinned.native, { currency: 'COIN', scale: 6 });
     await owner.query("UPDATE procurement_jobs SET state='CANCELLED' WHERE id=$1", [legacy.id]);
   });
 
@@ -310,6 +321,63 @@ test('3.10 connector profiles, reviews, bindings and job pin', { timeout: 300000
     await assert.rejects(worker.query('SELECT procurement_credit_topup($1,$2,\'{}\')', [actor, walletId]), /permission denied/);
     await assert.rejects(admin.query('SELECT procurement_job_connector($1)', [actor]), /permission denied/);
     await assert.rejects(admin.query('SELECT procurement_credit_reserve($1,1)', [actor]), /permission denied/);
+  });
+
+  await t.test('W8 #17: server-computed approval eligibility; CREATE needs a fresh passing read test too', async () => {
+    const latest = (await service.detail(actor, profileId)).revisions[0].revision;
+    const added = await service.addRevision(actor, profileId, { expectedLatestRevision: latest, document: doc(40) });
+    const rev = added.revision.id;
+    const eligibility = async () => (await service.detail(actor, profileId)).revisions.find(r => r.id === rev).eligibility;
+    assert.deepEqual(await eligibility(), { environment: 'FIXTURE',
+      approveRead: { ok: false, reason: 'CONNECTOR_READ_TEST_REQUIRED' }, approveCreate: { ok: false, reason: 'CONNECTOR_READ_APPROVAL_REQUIRED' } });
+    await service.review(actor, rev, { kind: 'READ_TEST_PASSED', environment: 'FIXTURE', evidence: { operations: ['balance'] } });
+    assert.deepEqual((await eligibility()).approveRead, { ok: true, reason: null });
+    await service.review(actor, rev, { kind: 'APPROVED', environment: 'FIXTURE', scope: 'READ' });
+    assert.deepEqual(await eligibility(), { environment: 'FIXTURE',
+      approveRead: { ok: false, reason: 'CONNECTOR_ALREADY_APPROVED' }, approveCreate: { ok: true, reason: null } });
+    // A failed test after READ approval blocks CREATE; so does a passing test older than 7 days.
+    await service.review(actor, rev, { kind: 'READ_TEST_FAILED', environment: 'FIXTURE', evidence: { operations: ['balance'] } });
+    assert.deepEqual((await eligibility()).approveCreate, { ok: false, reason: 'CONNECTOR_READ_TEST_REQUIRED' });
+    const create = extra => service.review(actor, rev, { kind: 'APPROVED', environment: 'FIXTURE', scope: 'CREATE', confirm: true,
+      evidenceRef: 'reports/W6-wiring.md', ...extra });
+    await assert.rejects(create(), refusal('CONNECTOR_READ_TEST_REQUIRED'));
+    await owner.query(`INSERT INTO procurement_connector_reviews(revision_id,kind,environment,created_at)
+      VALUES($1,'READ_TEST_PASSED','FIXTURE',clock_timestamp()-interval '8 days')`, [rev]);
+    assert.deepEqual((await eligibility()).approveCreate, { ok: false, reason: 'CONNECTOR_READ_TEST_STALE' });
+    await assert.rejects(create(), refusal('CONNECTOR_READ_TEST_STALE'));
+    await service.review(actor, rev, { kind: 'READ_TEST_PASSED', environment: 'FIXTURE', evidence: { operations: ['balance'] } });
+
+    // W8 #16: secret-looking evidence references are refused through the API; the audit keeps only the length.
+    for (const evidenceRef of ['sk-live-abcdef', 'ticket sk_test_12345', 'Bearer abcdef', 'proof 9f8e7d6c5b4a39281706f5e4d3c2b1a0ffeeddcc']) {
+      await assert.rejects(create({ evidenceRef }), error => refusal('SENSITIVE_TEXT')(error) && error.getStatus() === 400, evidenceRef);
+    }
+    const approved = await create({ evidenceRef: 'reports/W6-wiring.md task_3.10 ' + randomUUID() });
+    assert.equal(approved.replayed, false);
+    const meta = (await owner.query(`SELECT metadata FROM admin_audit_logs WHERE action='procurement.connector.review.approved'
+      AND target_id=$1 ORDER BY created_at DESC LIMIT 1`, [rev])).rows[0].metadata;
+    assert.equal(meta.evidenceRef, undefined);
+    assert.equal(meta.evidenceRefLength, ('reports/W6-wiring.md task_3.10 ' + randomUUID()).length);
+    const audit = JSON.stringify((await owner.query('SELECT metadata FROM admin_audit_logs')).rows);
+    assert.doesNotMatch(audit, /reports\/W6-wiring/);
+  });
+
+  await t.test('W8 #16: secret refs, top-up evidence, notes and reasons that look like secrets are refused', async () => {
+    const wallet = await value(owner, "INSERT INTO procurement_wallets(supplier_id,external_ref,currency,minor_scale) VALUES($1,'w-s','VND',0) RETURNING id AS result", [supplierId]);
+    await service.declareNative(actor, wallet, { currency: 'COIN', scale: 6 });
+    const acct = await value(owner, "INSERT INTO procurement_accounts(supplier_id,wallet_id,external_ref,label) VALUES($1,$2,'acct-s','S') RETURNING id AS result", [supplierId, wallet]);
+    await assert.rejects(service.activateBinding(actor, { accountId: acct, revisionId: rev2, secretRef: 'sk-live-key', scope: 'READ' }),
+      refusal('SENSITIVE_TEXT'));
+    await assert.rejects(service.requestTest(actor, rev2, { kind: 'CONNECTION', environment: 'FIXTURE', secretRef: 'sk_partner' }),
+      refusal('SENSITIVE_TEXT'));
+    const topup = extra => service.topup(actor, wallet, { topupRef: 'S-' + randomUUID().slice(0, 8), vndPaid: '1000', nativeCreditedMinor: '1000000',
+      creditedAt: new Date().toISOString(), evidenceRef: 'bank/1', ...extra });
+    await assert.rejects(topup({ evidenceRef: 'Bearer abc' }), refusal('SENSITIVE_TEXT'));
+    await assert.rejects(topup({ note: 'key ABCDEFGHIJ0123456789abcdefghij0123' }), refusal('SENSITIVE_TEXT'));
+    const lot = await topup({});
+    await assert.rejects(service.correct(actor, lot.id, { requestId: randomUUID(), nativeDeltaMinor: '1', vndDelta: '0',
+      reason: 'sk_live_abcdefgh' }), refusal('SENSITIVE_TEXT'));
+    const bound = await service.activateBinding(actor, { accountId: acct, revisionId: rev2, secretRef: 'sky.partner-key', scope: 'READ' });
+    await assert.rejects(service.revokeBinding(actor, bound.id, { reason: 'leaked Bearer xyz' }), refusal('SENSITIVE_TEXT'));
   });
 
   await t.test('052 startup validation accepts the deployed grants and rejects drift', async () => {

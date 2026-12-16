@@ -35,6 +35,9 @@ export const procurementReasons = [
   // Task 3.10 W6 follow-up: queued quotes and syncs, credit request idempotency, coin closes and refunds.
   'CREDIT_REQUEST_CONFLICT', 'CREDIT_NOT_HELD', 'CREDIT_REFUND_EXCEEDS', 'CREDIT_OVERRUN', 'CREDIT_JOB_CLOSED',
   'CREDIT_SETTLEMENT_MISMATCH', 'CREDIT_NOT_RESERVED',
+  // Task 3.10 W6c (W8 review).
+  'SENSITIVE_TEXT', 'CONNECTOR_DENOMINATION_MISMATCH', 'CONNECTOR_ALREADY_APPROVED', 'CREDENTIAL_ROTATED',
+  'NATIVE_PRICE_CHANGED', 'NATIVE_TERMS_MISSING',
 ] as const;
 export type ProcurementReason = typeof procurementReasons[number];
 
@@ -52,6 +55,9 @@ export const procurementRefusalMessages: Partial<Record<ProcurementReason, strin
   CREDIT_NOT_HELD: 'Đơn không còn coin đang giữ',
   CREDIT_REFUND_EXCEEDS: 'Số coin hoàn vượt số đã trừ',
   CREDIT_OVERRUN: 'Số coin bị trừ vượt số đang giữ',
+  SENSITIVE_TEXT: 'Nội dung trông giống khoá bí mật — không lưu',
+  CONNECTOR_DENOMINATION_MISMATCH: 'Đơn vị tiền của ví khác với hồ sơ kết nối',
+  NATIVE_PRICE_CHANGED: 'Giá coin của nhà cung cấp đã đổi — cần duyệt lại',
 };
 
 export class ProcurementRefusal extends HttpException {

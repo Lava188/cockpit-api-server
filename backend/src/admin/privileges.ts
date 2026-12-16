@@ -547,6 +547,11 @@ const connectorFunctions = [
   ['public.procurement_resolution_credit(uuid,uuid)','admin',true],
   ['public.procurement_connector_request_finish(uuid,text,boolean,jsonb)','worker',true],
   ['public.procurement_connector_request_gate(uuid,text)','worker',true],
+  // Task 3.10 W6c (W8 review).
+  ['public.procurement_text_sensitive(text)',null,false],
+  ['public.procurement_connector_approval_block(public.procurement_connector_revisions,text,text)',null,false],
+  ['public.procurement_connector_eligibility(public.procurement_connector_revisions,text)',null,false],
+  ['public.procurement_denomination_matches(uuid,public.procurement_connector_revisions)',null,false],
 ] as const;
 const connectorTables = ['procurement_native_wallets','procurement_connector_profiles','procurement_connector_revisions','procurement_connector_reviews','procurement_account_bindings','procurement_credit_lots','procurement_credit_entries',
   'procurement_native_balances','procurement_connector_tests','procurement_credit_requests',

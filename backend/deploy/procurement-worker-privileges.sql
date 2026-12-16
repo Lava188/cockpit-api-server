@@ -298,4 +298,14 @@ DO $$ BEGIN
   END IF;
 END $$;
 
+-- Task 3.10 W6c (W8 review): private helpers; fenced entry points only.
+DO $$ BEGIN
+  IF to_regprocedure('public.procurement_text_sensitive(text)') IS NOT NULL THEN
+    REVOKE ALL ON FUNCTION public.procurement_text_sensitive(text),
+      public.procurement_connector_approval_block(public.procurement_connector_revisions,text,text),
+      public.procurement_connector_eligibility(public.procurement_connector_revisions,text),
+      public.procurement_denomination_matches(uuid,public.procurement_connector_revisions) FROM PUBLIC, procurement_worker;
+  END IF;
+END $$;
+
 COMMIT;

@@ -75,8 +75,17 @@ export interface Review {
   createdAt: string; scope: Scope | null;
 }
 export interface ConnectorAccount { id: string; label: string; walletId: string }
+export interface ApprovalEligibility {
+  environment: Environment;
+  approveRead: { ok: boolean; reason: string | null };
+  approveCreate: { ok: boolean; reason: string | null };
+}
+export interface ConnectorRevisionDetail extends Revision {
+  document: object;
+  eligibility?: ApprovalEligibility;
+}
 export interface ConnectorDetail {
-  id: string; supplier: ConnectorSupplier; revisions: (Revision & { document: object })[];
+  id: string; supplier: ConnectorSupplier; revisions: ConnectorRevisionDetail[];
   reviews: Review[]; accounts: ConnectorAccount[];
   bindings: { id: string; accountId: string; revisionId: string; revision: number; secretRef: string;
     scope: Scope; state: "ACTIVE" | "REVOKED" }[];

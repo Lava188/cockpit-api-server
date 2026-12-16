@@ -57,13 +57,6 @@ export const looksLikeSecret = (text: string) => secretValue.test(text) ||
 function matchingReviews(revision: Revision, environment: Environment, reviews: Review[]) {
   return reviews.filter(row => row.revisionId === revision.id && row.environment === environment);
 }
-export function recentPassed(revision: Revision, environment: Environment, reviews: Review[], now = Date.now()) {
-  const latest = matchingReviews(revision, environment, reviews)
-    .find(row => row.kind === "READ_TEST_PASSED" || row.kind === "READ_TEST_FAILED");
-  if (latest?.kind !== "READ_TEST_PASSED") return false;
-  const age = now - Date.parse(latest.createdAt);
-  return age >= 0 && age <= 7 * 86400000;
-}
 export function revokedRead(revision: Revision, environment: Environment, reviews: Review[]) {
   return matchingReviews(revision, environment, reviews).find(row =>
     row.scope === "READ" && (row.kind === "REVOKED" || row.kind === "APPROVED"))?.kind === "REVOKED";

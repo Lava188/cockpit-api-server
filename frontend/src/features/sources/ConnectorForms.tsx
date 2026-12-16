@@ -1,10 +1,10 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import { Alert, Button, Form, Input, Modal, Select, Space, Table } from "antd";
 import { useMutation } from "@tanstack/react-query";
-import { ProfileValidationError, type ConnectorDetail, type Environment, type Revision, type Review,
+import { ProfileValidationError, type ApprovalEligibility, type ConnectorDetail, type ConnectorRevisionDetail, type Environment, type Revision,
   type Scope } from "../../api/connectors";
 import { errorText } from "../../api/client";
-import { connectorPost, hasSecret, looksLikeSecret, recentPassed, revokedRead, secretHelp,
+import { connectorPost, hasSecret, looksLikeSecret, secretHelp,
   segment, useConnectorRefresh, validSecretRef } from "./connectorData";
 
 export const scopeLabels = { READ: "Chỉ đọc", CREATE: "Mua tự động" };
@@ -169,18 +169,33 @@ export function RevisionDiff({ revisions, close }: { revisions: DocumentRevision
   </Modal>;
 }
 
-export function RevisionApproval({ revision, environment, reviews }: {
-  revision: Revision; environment: Environment; reviews: Review[];
+function approvalDisabledReason(check: ApprovalEligibility["approveRead"] | undefined, scope: Scope) {
+  if (check?.ok === true) return "";
+  switch (check?.reason) {
+    case "CONNECTOR_ALREADY_APPROVED":
+      return scope === "READ" ? "Đã duyệt quyền đọc." : "Đã duyệt quyền mua.";
+    case "CONNECTOR_READ_APPROVAL_REQUIRED":
+      return "Cần duyệt quyền đọc trước.";
+    case "CONNECTOR_CREATE_UNSUPPORTED":
+      return "Cấu hình chưa hỗ trợ mua tự động.";
+    case "CONNECTOR_READ_TEST_REQUIRED":
+    case "CONNECTOR_READ_TEST_STALE":
+      return "Cần kiểm tra kết nối thành công trong 7 ngày qua.";
+    case "CONNECTOR_REVISION_REVOKED":
+      return "Hãy tạo phiên bản mới sau khi thu hồi.";
+    default:
+      return "Chưa xác nhận được điều kiện duyệt. Hãy tải lại trang.";
+  }
+}
+
+export function RevisionApproval({ revision, environment }: {
+  revision: ConnectorRevisionDetail; environment: Environment;
 }) {
   const [action, setAction] = useState<"READ" | "CREATE" | "REVOKE">();
   const approval = revision.approvals[environment];
-  const revoked = revokedRead(revision, environment, reviews);
-  const testRequired = !recentPassed(revision, environment, reviews);
-  const readDisabled = revoked ? "Hãy tạo phiên bản mới sau khi thu hồi." : approval.read ? "Đã duyệt quyền đọc."
-    : testRequired ? "Cần kiểm tra kết nối thành công trong 7 ngày qua." : "";
-  const buyDisabled = approval.create ? "Đã duyệt quyền mua." : !approval.read ? "Cần duyệt quyền đọc trước."
-    : !revision.capabilities.create ? "Cấu hình chưa hỗ trợ mua tự động."
-    : testRequired ? "Cần kiểm tra kết nối thành công trong 7 ngày qua." : "";
+  const eligibility = revision.eligibility?.environment === environment ? revision.eligibility : undefined;
+  const readDisabled = approvalDisabledReason(eligibility?.approveRead, "READ");
+  const buyDisabled = approvalDisabledReason(eligibility?.approveCreate, "CREATE");
   const submitReview = (body: object) => connectorPost("/revisions/" + segment(revision.id) + "/reviews", { environment, ...body });
   return <>
     <h3>Duyệt phiên bản {revision.revision}</h3>

@@ -4,7 +4,7 @@ import { App } from "antd";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "../../api/client";
-import { connectorsPath, type ConnectorDetail, type Credit, type Revision, type Review } from "../../api/connectors";
+import { connectorsPath, type ApprovalEligibility, type ConnectorDetail, type Credit, type Revision } from "../../api/connectors";
 import { AccountBindings, ProfileEditor, RevisionApproval } from "./ConnectorForms";
 import { ConnectorTests } from "./ConnectorTests";
 import { ConnectorWallet, WalletSummary } from "./ConnectorWallet";
@@ -178,21 +178,31 @@ it("shows the catalog preview price at the supplier's native scale", async () =>
   expect(screen.getByText("Còn hàng")).toBeTruthy();
 });
 
-it("explains missing approvals and capability, and confirms automatic spend with evidence", async () => {
+it("uses server approval eligibility and confirms automatic spend with evidence", async () => {
   const calls = mockApi(() => ({}));
-  const passed: Review = { revisionId: revision.id, kind: "READ_TEST_PASSED", environment: "LIVE",
-    scope: null, createdAt: new Date().toISOString() };
   const readApproved = { ...revision, approvals: { ...revision.approvals, LIVE: { read: true, create: false } } };
-  mount(<RevisionApproval revision={revision} environment="LIVE" reviews={[]} />);
+  const allowed = { ok: true, reason: null };
+  const blocked = (reason: string) => ({ ok: false, reason });
+  const eligibility = (approveRead: ApprovalEligibility["approveRead"], approveCreate: ApprovalEligibility["approveCreate"]):
+    ApprovalEligibility => ({ environment: "LIVE", approveRead, approveCreate });
+  mount(<RevisionApproval revision={{ ...revision, document: {} }} environment="LIVE" />);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Duyệt để mua tự động" }).disabled).toBe(true);
+  expect(screen.getAllByText("Chưa xác nhận được điều kiện duyệt. Hãy tải lại trang.")).toHaveLength(2);
+  cleanup();
+  mount(<RevisionApproval revision={{ ...revision, document: {},
+    eligibility: eligibility(blocked("CONNECTOR_READ_TEST_REQUIRED"), blocked("CONNECTOR_READ_APPROVAL_REQUIRED")) }}
+    environment="LIVE" />);
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Duyệt để đọc" }).disabled).toBe(true);
   expect(screen.getByText("Cần duyệt quyền đọc trước.")).toBeTruthy();
   cleanup();
-  mount(<RevisionApproval revision={{ ...readApproved, capabilities: { ...revision.capabilities, create: false } }}
-    environment="LIVE" reviews={[passed]} />);
+  mount(<RevisionApproval revision={{ ...readApproved, document: {},
+    eligibility: eligibility(blocked("CONNECTOR_ALREADY_APPROVED"), blocked("CONNECTOR_CREATE_UNSUPPORTED")) }}
+    environment="LIVE" />);
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Duyệt để mua tự động" }).disabled).toBe(true);
   expect(screen.getByText("Cấu hình chưa hỗ trợ mua tự động.")).toBeTruthy();
   cleanup();
-  mount(<RevisionApproval revision={readApproved} environment="LIVE" reviews={[passed]} />);
+  mount(<RevisionApproval revision={{ ...readApproved, document: {},
+    eligibility: eligibility(blocked("CONNECTOR_ALREADY_APPROVED"), allowed) }} environment="LIVE" />);
   fireEvent.click(screen.getByRole("button", { name: "Duyệt để mua tự động" }));
   expect(dialog().getByText(/tự động chi tiền hoặc coin/)).toBeTruthy();
   fireEvent.click(dialog().getByRole("button", { name: "Xác nhận duyệt mua" }));

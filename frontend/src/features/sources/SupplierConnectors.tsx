@@ -131,7 +131,7 @@ function ProfilePanel({ detail, edit }: { detail: NonNullable<ReturnType<typeof 
     {comparing && <RevisionDiff revisions={detail.revisions} close={() => setComparing(false)} />}
     <ConnectorTests key={"test-" + revision.id} revision={revision} environment={environment}
       accounts={detail.accounts} bindings={detail.bindings} />
-    <RevisionApproval key={"approval-" + revision.id} revision={revision} environment={environment} reviews={detail.reviews} />
+    <RevisionApproval key={"approval-" + revision.id} revision={revision} environment={environment} />
     <AccountBindings key={"binding-" + revision.id} detail={detail} revision={revision} />
   </section>;
 }

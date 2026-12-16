@@ -18,7 +18,9 @@ const transition=['legacy-fulfillment-deactivation','legacy-fulfillment-upgrade'
   // Task 3.6/3.7 (B07): every Telegram and procurement file is classified so the classifier cannot stop npm test early.
   'telegram-stars','telegram-fulfillment','telegram-commercial','procurement','procurement-process','procurement-rollout','procurement-r2','procurement-r3',
   'procurement-r4','procurement-r5','procurement-r5-execution','procurement-r6','procurement-r6-execution','procurement-r7','procurement-catalog','procurement-hardening',
-  'sepay-webhook','sepay-telegram','sepay-commerce','sepay-http'];
+  'sepay-webhook','sepay-telegram','sepay-commerce','sepay-http',
+  // Task 3.10 connector profiles and native credit lots.
+  'connector-profiles','credit-lots'];
 const paths=names=>names.map(name=>'test/'+name+'.test.cjs');
 const known=paths([...keep,...legacy,...priorMaintenance,...transition]).sort();
 const files=readdirSync('test').filter(name=>name.endsWith('.test.cjs')).map(name=>'test/'+name).sort();

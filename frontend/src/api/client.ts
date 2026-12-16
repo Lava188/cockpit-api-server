@@ -1,4 +1,5 @@
 import type { Session } from "./contracts";
+import { connectorRefusals, ProfileValidationError } from "./connectors";
 import { desktop, desktopFetch, DesktopTransportError } from "../platform/desktop";
 const sourceValidationErrors: Record<string, string> = {
   source_restore_unavailable: "Không còn thể khôi phục nguồn cho phân bổ hiện tại. Hãy kiểm tra quyền truy cập và điều kiện.",
@@ -233,6 +234,19 @@ export class ApiClient {
       throw new ApiError(0, "Phiên quản trị đã thay đổi.");
     if (!response.ok) {
       if (response.status === 401 && !options.anonymous) this.clear(true);
+      if (path === "/admin/procurement/connectors" || path.startsWith("/admin/procurement/connectors/")) {
+        if ([400, 409, 422].includes(response.status)) {
+          const body = await response.clone().json().catch(() => null);
+          if (response.status === 422 && options.method === "POST" && body?.reason === "PROFILE_INVALID" &&
+              Array.isArray(body.errors) && body.errors.length <= 100 && body.errors.every((field: unknown) =>
+                field && typeof field === "object" && "path" in field && typeof field.path === "string" &&
+                "message" in field && typeof field.message === "string"))
+            throw new ProfileValidationError(body.errors);
+          const code = body?.error?.code;
+          if (typeof code === "string" && Object.hasOwn(connectorRefusals, code))
+            throw new ApiError(response.status, connectorRefusals[code], code);
+        }
+      }
       if (path.startsWith("/admin/sources/") && ["POST", "PATCH"].includes(options.method ?? "")) {
         const body = await response.json().catch(() => null);
         const code = body?.error?.code;

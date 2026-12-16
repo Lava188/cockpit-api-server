@@ -2,10 +2,10 @@ import { useCommerceRefresh } from "../commerce/data";
 import { parseOperatorTime } from "../../time";
 import { identifierItem } from "../../components/IdentifierValue";
 import { ImportOutlined, SearchOutlined } from "@ant-design/icons";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Descriptions, Drawer, Form, Input, Select, Space, Table, Tabs } from "antd";
 import { useMutation } from "@tanstack/react-query";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { api, ApiError, sourceValidationMessage } from "../../api/client";
 import type { Category, Page, Product, ServiceTier } from "../../api/contracts";
 import { ErrorState, PageTitle, StatusTag } from "../../components/shared";
@@ -37,6 +37,11 @@ function allowanceStatus(row: SourceRow) {
 
 export function SourceInventory({ suppliers = false }: { suppliers?: boolean }) {
   const [params] = useSearchParams();
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (suppliers && (hash === "#supplier-catalog" || hash === "#procurement-purchase"))
+      document.getElementById(hash.slice(1))?.scrollIntoView?.();
+  }, [suppliers, hash]);
   return <SourceList key={String(suppliers) + params.toString()} suppliers={suppliers} scope={params} />;
 }
 
@@ -64,7 +69,8 @@ function SourceList({ suppliers, scope }: { suppliers: boolean; scope: URLSearch
     <PageTitle title={suppliers ? "Nhà cung cấp" : "Kho nguồn"}
       description={suppliers ? "Xem thông tin nhà cung cấp ghi nhận trên các nguồn mua ngoài."
         : "Nhập thông tin truy cập từ nhà cung cấp và kiểm tra hạn mức riêng dành cho các gói đăng ký."}
-      action={!suppliers && <Button type="primary" icon={<ImportOutlined aria-hidden="true" />} onClick={() => setOpen(true)}>Nhập nguồn</Button>} />
+      action={suppliers ? <Link to="/suppliers/connectors">Kết nối nguồn</Link>
+        : <Button type="primary" icon={<ImportOutlined aria-hidden="true" />} onClick={() => setOpen(true)}>Nhập nguồn</Button>} />
     {suppliers && <SupplierCatalog offerReview={offerReview} />}
     {suppliers && <Procurement onOfferReview={() => {
       setOfferReview(value => value + 1);

@@ -92,7 +92,7 @@ export function Procurement({ onOfferReview }: { onOfferReview?: () => void }) {
     if (imported !== undefined) void client.invalidateQueries({ queryKey: [sourceKey],
       predicate: q => q.queryKey[1] !== "procurement" });
   }, [imported, client]);
-  return <section className="surface commerce-section" aria-label="Mua nguồn từ nhà cung cấp">
+  return <section id="procurement-purchase" className="surface commerce-section" aria-label="Mua nguồn từ nhà cung cấp">
     <h2>Mua nguồn từ nhà cung cấp</h2>
     {/* QA2-03: heartbeat, controls and jobs are operational state. When the overview cannot be refreshed the
         old values are not shown under the error, so nobody mistakes them for the current state. */}

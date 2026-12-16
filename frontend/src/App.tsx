@@ -38,6 +38,7 @@ const AuditRecord = lazy(() => import("./features/operations/Audit").then(module
 const OperationalSettings = lazy(() => import("./features/operations/Settings").then(module => ({ default: module.OperationalSettings })));
 const SourceDetail = lazy(() => import("./features/sources/Inventory").then(module => ({ default: module.SourceDetail })));
 const SourceInventory = lazy(() => import("./features/sources/Inventory").then(module => ({ default: module.SourceInventory })));
+const SupplierConnectors = lazy(() => import("./features/sources/SupplierConnectors").then(module => ({ default: module.SupplierConnectors })));
 
 const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
 const reducedMotionTheme = { ...theme, token: { ...theme.token, motion: false } };
@@ -169,6 +170,7 @@ export function DashboardApp() {
                 <Route path="sources" element={<SourceInventory />} />
                 <Route path="sources/:sourceId" element={<SourceDetail />} />
                 <Route path="suppliers" element={<SourceInventory suppliers />} />
+                <Route path="suppliers/connectors/:supplierId?" element={<SupplierConnectors />} />
                 <Route path="usage" element={<UsageAndExecutions />} />
                 <Route path="usage/executions/:executionId" element={<ExecutionRecord />} />
                 <Route path="audit" element={<AuditLogs />} />

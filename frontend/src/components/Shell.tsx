@@ -45,6 +45,7 @@ export function Shell() {
   const [, section, module, record] = location.pathname.split("/");
   const catalog = section === "catalog" && catalogLabels[module];
   const supply = section === "sources" ? "Kho nguồn" : section === "suppliers" ? "Nhà cung cấp" : undefined;
+  const connectors = section === "suppliers" && module === "connectors";
   const commerce = commerceLabels[section];
   const operations = operationLabels[section];
   return (
@@ -81,10 +82,10 @@ export function Shell() {
           <Menu
             mode="inline"
             triggerSubMenuAction="click"
-            selectedKeys={[catalog ? module : supply || commerce || operations ? section : "overview"]}
+            selectedKeys={[connectors ? "suppliers/connectors" : catalog ? module : supply || commerce || operations ? section : "overview"]}
             defaultOpenKeys={["catalog"]}
             onClick={({ key }) => {
-              navigate(key === "overview" ? "/" : (["sources", "suppliers"].includes(key) || Object.hasOwn(commerceLabels, key) ||
+              navigate(key === "overview" ? "/" : (["sources", "suppliers", "suppliers/connectors"].includes(key) || Object.hasOwn(commerceLabels, key) ||
                 Object.hasOwn(operationLabels, key)) ? `/${key}` : `/catalog/${key}`);
               if (narrow) setCollapsed(true);
             }}
@@ -147,6 +148,7 @@ export function Shell() {
                     icon: <CloudServerOutlined aria-hidden="true" />,
                   },
                   { key: "suppliers", icon: <ShopOutlined aria-hidden="true" />, label: "Nhà cung cấp" },
+                  { key: "suppliers/connectors", label: "Kết nối nguồn" },
                 ],
               },
               {
@@ -206,7 +208,9 @@ export function Shell() {
                             : undefined,
                       },
                     ].filter((i) => i.title)
-                  : supply ? [{ title: "Nguồn cung" }, { title: supply }, ...(module ? [{ title: "Chi tiết" }] : [])]
+                  : supply ? [{ title: "Nguồn cung" }, { title: supply },
+                    ...(connectors ? [{ title: "Kết nối nguồn" }, ...(record ? [{ title: "Chi tiết" }] : [])]
+                      : module ? [{ title: "Chi tiết" }] : [])]
                     : commerce ? [
                       ...(section === "customers" ? [] : [{ title: section === "orders" ? "Kinh doanh" : "Khách hàng" }]),
                       { title: commerce }, ...(module ? [{ title: "Chi tiết" }] : []),

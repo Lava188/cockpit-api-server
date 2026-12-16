@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Alert, App, Button, Drawer, Form, Input, InputNumber, Modal, Select, Space, Table, Tabs, Tag } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { api, ApiError, errorText } from "../../api/client";
 import { ErrorState } from "../../components/shared";
 import { operatorInputTime, parseOperatorTime } from "../../time";
@@ -72,7 +72,8 @@ function useRefresh() {
 }
 
 export function SupplierCatalog({ offerReview = 0 }: { offerReview?: number }) {
-  const [tab, setTab] = useState("suppliers");
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState(() => params.get("tab") === "manual" ? "manual" : "suppliers");
   const [openedReview, setOpenedReview] = useState(0);
   const activeTab = offerReview === openedReview ? tab : "offers";
   const query = useCatalogData();

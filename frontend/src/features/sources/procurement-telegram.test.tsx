@@ -76,7 +76,7 @@ it("shows why the sender cannot send when the backend reports OFF", async () => 
     recipients: [], sender: { state: "OFF" },
     recent: [{ id: "job-1", kind: "JOB", reason: "DAILY_CAP", status: "PENDING", createdAt: updatedAt, reference: null }],
   }));
-  expect(await screen.findByText("Chưa gửi được: backend chưa bật bot Telegram")).toBeTruthy();
+  expect(await screen.findByText("Chưa gửi cảnh báo: chức năng gửi đang tắt")).toBeTruthy();
   expect(screen.getByText("Chạm hạn mức ngày")).toBeTruthy();
   expect(screen.queryByText("DAILY_CAP")).toBeNull();
 });

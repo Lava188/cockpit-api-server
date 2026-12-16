@@ -153,13 +153,13 @@ function Workers({ data }: { data: Overview }) {
   const live = data.workers.some(w => w.state === "RUNNING" && w.ageSeconds <= data.heartbeatStaleSeconds);
   return <>
     <h3>Worker mua nguồn</h3>
-    {!live && <Alert type="warning" showIcon message={`Không có worker nào gửi heartbeat trong ${data.heartbeatStaleSeconds} giây gần nhất. Lô và yêu cầu sẽ chờ đến khi worker chạy.`} />}
+    {!live && <Alert type="warning" showIcon message={`Không có worker nào báo hoạt động trong ${data.heartbeatStaleSeconds} giây gần nhất. Lô và yêu cầu sẽ chờ đến khi worker chạy.`} />}
     <Table size="small" rowKey="workerId" pagination={false} dataSource={data.workers} locale={{ emptyText: "Chưa có worker nào đăng ký." }}
       columns={[
         { title: "Worker", dataIndex: "workerId" },
         { title: "Trạng thái", render: (_, w) => w.state === "RUNNING" && w.ageSeconds > data.heartbeatStaleSeconds
-          ? <Tag color="orange">Mất heartbeat</Tag> : stateLabel(w.state) },
-        { title: "Heartbeat", render: (_, w) => `${when(w.beatAt)} (${w.ageSeconds}s)` },
+          ? <Tag color="orange">Quá hạn báo hoạt động</Tag> : stateLabel(w.state) },
+        { title: "Lần báo hoạt động", render: (_, w) => `${when(w.beatAt)} (${w.ageSeconds}s)` },
         { title: "Phiên bản", dataIndex: "version" },
       ]} />
   </>;
@@ -174,7 +174,7 @@ function Accounts({ data, onOfferReview }: { data: Overview; onOfferReview?: () 
         { title: "Nhà cung cấp", render: (_, a) => `${a.supplierName} · ${a.environment}` },
         { title: "Tài khoản / ví", render: (_, a) => `${a.account} / ${a.wallet}` },
         { title: "Chính sách", render: (_, a) => a.policy ? `Bản ${a.policy.revision}${a.policy.blocked ? " · " + workerReason(a.policy.blocked).label : ""}` : "Chưa duyệt" },
-        { title: "Exposure / trần", render: (_, a) => a.policy ? `${money(a.policy.usage.exposure, a.minorScale, a.currency)} / ${money(a.policy.maxExposureMinor, a.minorScale, a.currency)}` : "—" },
+        { title: "Đang giữ / trần", render: (_, a) => a.policy ? `${money(a.policy.usage.exposure, a.minorScale, a.currency)} / ${money(a.policy.maxExposureMinor, a.minorScale, a.currency)}` : "—" },
         { title: "Trong kỳ / trần", render: (_, a) => a.policy ? `${money(a.policy.usage.periodTotal, a.minorScale, a.currency)} / ${money(a.policy.maxPeriodTotalMinor, a.minorScale, a.currency)}` : "—" },
         { title: "Chưa bán / trần", render: (_, a) => a.policy ? `${a.policy.usage.unsoldUnits} / ${a.policy.maxUnsoldUnits}` : "—" },
         { title: "Số dư (nhà cung cấp)", render: (_, a) => a.balance ? `${money(a.balance.availableMinor, a.minorScale, a.currency)} · ${when(a.balance.observedAt)}` : "Chưa đọc" },
@@ -184,7 +184,7 @@ function Accounts({ data, onOfferReview }: { data: Overview; onOfferReview?: () 
     <h3>Mặt hàng và tồn kho sẵn bán (theo hạn mức chuẩn)</h3>
     <p>Phạm vi “thử nghiệm” chỉ tính nguồn tổng hợp cho realm test; phạm vi “công khai” là tồn kho bán thật.</p>
     {/* R7 (QA5-02): this count uses the ordinary sale path, which does not see renewals. */}
-    <p>Số này không tính gói dài chỉ bán được nhờ gia hạn bằng chứng (kiểm lại nguồn). Xem trạng thái “Bán theo horizon” ở mục “Kiểm lại bằng chứng nguồn”.</p>
+    <p>Số này không tính gói dài chỉ bán được nhờ gia hạn bằng chứng (kiểm lại nguồn). Xem trạng thái “Bán theo thời gian hiệu lực cần thiết” ở mục “Kiểm lại bằng chứng nguồn”.</p>
     <Table size="small" rowKey="id" pagination={false} dataSource={data.offers}
       columns={[
         { title: "SKU", render: (_, o) => `${o.sku} · ${o.title}` },
@@ -227,7 +227,7 @@ function SourceRechecks({ data }: { data: Overview }) {
     <h3>Kiểm lại bằng chứng nguồn</h3>
     <p>{s.enabled
       ? `Đang bật (bản ${s.revision}): kiểm lại khi bằng chứng còn dưới thời gian giữ checkout + max(${s.leadSeconds} giây, ${s.leadPercent}% tuổi tối đa của bằng chứng) + ${s.retrySeconds} giây; sau khi gia hạn nghỉ tối đa ${s.minIntervalSeconds} giây nhưng không quá mốc đó, sau khi lỗi nghỉ ${s.retrySeconds} giây${s.minPauseSeconds ? `; luôn nghỉ ít nhất ${s.minPauseSeconds} giây sau mỗi lần kiểm` : ""}.`
-      : "Đang tắt: gói dài hơn tuổi tối đa của bằng chứng không bán được trên các đường bán có horizon."}</p>
+      : "Đang tắt: gói dài hơn tuổi tối đa của bằng chứng không bán được ở các kênh bán kiểm tra thời gian hiệu lực cần thiết."}</p>
     <Table size="small" rowKey="sourceId" pagination={false} dataSource={rechecks.sources} scroll={{ x: 1000 }}
       locale={{ emptyText: "Chưa có nguồn nào được đăng ký kiểm lại." }}
       columns={[
@@ -239,14 +239,14 @@ function SourceRechecks({ data }: { data: Overview }) {
           ? <>{when(r.last.startedAt)} · {r.last.outcome ? recheckOutcomes[r.last.outcome] ?? r.last.outcome : "Bị gián đoạn, chưa có kết quả"}
             {r.last.reason && <div><ReasonLabel code={r.last.reason} /></div>}</>
           : "Chưa kiểm" },
-        { title: "Bán theo horizon", render: (_, r) => recheckSaleStatus(r, s.enabled) },
+        { title: "Bán theo thời gian hiệu lực cần thiết", render: (_, r) => recheckSaleStatus(r, s.enabled) },
         // R7 (QA5-03): the earliest time the worker can actually claim the Source, not only the stored pause.
         { title: "Lần kiểm tiếp", render: (_, r) => {
           const next = r.nextClaimAt ?? r.nextCheckAt;
           return r.checking ? "Đang kiểm" : next ? when(next) : "Khi đến hạn";
         } },
       ]} />
-    <p>Kết quả kiểm lại không đạt hoặc không xác định chặn mọi bán mới theo horizon của nguồn (kể cả gói ngắn) cho đến lần kiểm đạt sau; không hoàn tiền và không thu hồi khách đang dùng.</p>
+    <p>Kết quả kiểm lại không đạt hoặc không xác định chặn mọi lượt bán mới dùng nguồn này ở các kênh kiểm tra thời gian hiệu lực cần thiết (kể cả gói ngắn) cho đến lần kiểm đạt sau; không hoàn tiền và không thu hồi khách đang dùng.</p>
   </>;
 }
 
@@ -342,7 +342,7 @@ export function BatchForm({ data, refresh, unavailable = false }: { data: Overvi
       confirmForm.setFieldValue("maxTotal", undefined);
       batchSession.write({ maxTotal: null }, at);
       refresh();
-      void message.success(result.replayed ? `Lô ${result.reference} đã tồn tại; xem trạng thái hiện tại trong bảng job.`
+      void message.success(result.replayed ? `Lô ${result.reference} đã tồn tại; xem trạng thái hiện tại trong bảng đơn mua.`
         : `Đã tạo lô ${result.reference}.`);
     },
   });
@@ -363,10 +363,10 @@ export function BatchForm({ data, refresh, unavailable = false }: { data: Overvi
   const failure = creating.isError ? { message: errorText(creating.error), uncertain: uncertain(creating.error) }
     : creating.isIdle && lost && shown && lost.quoteId === shown.id ? { message: lost.message, uncertain: true } : null;
   return <>
-    <h3>Tạo lô mua hữu hạn</h3>
+    <h3>Tạo lô mua</h3>
     {unavailable && <Alert type="warning" showIcon message="Tạm khóa lấy báo giá và xác nhận lô cho đến khi tải lại trạng thái thành công. Báo giá và kết quả xác nhận đang có được giữ lại." />}
     {created && <Alert type="success" showIcon message={created.replayed
-      ? `Lô ${created.reference} đã tồn tại; xem trạng thái hiện tại trong bảng job.` : `Đã tạo lô ${created.reference}.`} />}
+      ? `Lô ${created.reference} đã tồn tại; xem trạng thái hiện tại trong bảng đơn mua.` : `Đã tạo lô ${created.reference}.`} />}
     <Form form={selectForm} layout="inline" initialValues={{ quantity: 1, ...stored.selection }} disabled={unavailable}
       onValuesChange={(_, all) => batchSession.write({ selection: all })}
       onFinish={values => !unavailable && quoting.mutate({ accountId: values.accountId, offerId: values.offerId, quantity: values.quantity })}>
@@ -439,9 +439,10 @@ function Jobs({ data, refresh }: { data: Overview; refresh: () => void }) {
           return `${money(held, scale(j), j.currency)} / ${money(charged, scale(j), j.currency)}`;
         } },
         { title: "Trạng thái", render: (_, j) => {
+          const status = stateLabel(j.state);
           const reason = waitingReason(j, data.controls) ?? j.lastReason
             ?? (j.reviewRequired ? "RECONCILE_REVIEW" : j.overrun ? "SUPPLIER_OVERRUN" : null);
-          return <>{stateLabel(j.state)}{reason && <div><ReasonLabel code={reason} /></div>}</>;
+          return <>{status}{reason && workerReason(reason).label !== status && <div><ReasonLabel code={reason} /></div>}</>;
         } },
         { title: "Cập nhật", render: (_, j) => when(j.updatedAt) },
         { title: "Chi tiết", render: (_, j) => <Button size="small" onClick={() => {
@@ -496,8 +497,11 @@ function JobItems({ job, scale }: { job: Job; scale: number }) {
     queryFn: ({ signal }) => api.request<JobDetail>(`/admin/procurement/jobs/${job.id}`, { signal }),
   });
   const quote = query.data?.dispatchQuote;
+  const reason = query.isSuccess ? query.data.lastReason ?? job.lastReason : job.lastReason;
+  const stoppedBeforeSending = job.state === "CANCELLED" && (reason?.startsWith("PRE_DISPATCH_") || reason === "QUOTE_UNUSABLE");
   return <>
-    <RecordDetails fields={[["Lý do", <ReasonDetail code={query.isSuccess ? query.data.lastReason ?? job.lastReason : job.lastReason} />]]} />
+    {stoppedBeforeSending && <Alert type="warning" showIcon title="Đơn đã dừng trước khi gửi đến nhà cung cấp." />}
+    <RecordDetails fields={[["Lý do", <ReasonDetail code={reason} />]]} />
     <QueryContent query={query}>{detail => <>
       <h3>Báo giá gửi mua</h3>
       {quote ? <RecordDetails fields={[

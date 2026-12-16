@@ -83,8 +83,8 @@ const exact = new Map(entries.flatMap(([codes, label, hint]) => codes.map(code =
 
 const fallback = { label: "Cần kiểm tra", hint: "Mở chi tiết để xem mã vận hành" };
 const supplierError = { label: "Nhà cung cấp báo lỗi", hint: "Mở chi tiết để xem bước và mã lỗi." };
+const preDispatchPrefix = "PRE_DISPATCH_";
 const contexts = [
-  ["PRE_DISPATCH_", "Báo giá/Số dư"],
   ["DELIVERIES_", "Giao hàng"],
   ["LOOKUP_", "Tra cứu"],
   ["VERIFY_", "Kiểm tra nguồn"],
@@ -99,6 +99,11 @@ function resolve(code: string, depth: number): Reason | undefined {
   if (matched) return matched;
   if (depth >= 4) return;
   if (/^STATE_[A-Z0-9_]+$/.test(code)) return exact.get("STATE");
+  if (code.startsWith(preDispatchPrefix)) {
+    const reason = resolve(code.slice(preDispatchPrefix.length), depth + 1) ?? supplierError;
+    const label = reason.label.charAt(0).toLowerCase() + reason.label.slice(1);
+    return { label: `Lỗi khi lấy báo giá hoặc số dư: ${label}`, hint: reason.hint };
+  }
   if (code.endsWith("_REVIEW") && code.length > "_REVIEW".length) {
     const reason = resolve(code.slice(0, -"_REVIEW".length), depth + 1);
     return { label: "Cần đối soát", hint: reason?.hint ?? fallback.hint };
@@ -108,7 +113,7 @@ function resolve(code: string, depth: number): Reason | undefined {
     if (!code.startsWith(prefix) || code.length <= prefix.length) continue;
     const reason = resolve(code.slice(prefix.length), depth + 1);
     if (reason) return { label: reason.label, hint: `${context}: ${reason.hint}` };
-    return prefix === "PRE_DISPATCH_" ? undefined : supplierError;
+    return supplierError;
   }
   if (/^(QUOTE|BALANCE)_[A-Z0-9_]+$/.test(code)) return supplierError;
   if (/^HTTP_[0-9]{3}$/.test(code)) return exact.get("TRANSPORT");

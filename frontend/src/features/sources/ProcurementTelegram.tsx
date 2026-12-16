@@ -18,7 +18,7 @@ const kinds = {
 } as const;
 const senderStatus = {
   RUNNING: "Đang gửi cảnh báo",
-  OFF: "Chưa gửi được: backend chưa bật bot Telegram",
+  OFF: "Chưa gửi cảnh báo: chức năng gửi đang tắt",
   BOT_UNAVAILABLE: "Bot Telegram không dùng được, kiểm tra token",
 } as const;
 // Delivery statuses come from the refreshed list, independently of the test request.

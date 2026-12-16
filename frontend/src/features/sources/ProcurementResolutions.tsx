@@ -104,7 +104,10 @@ function ResolutionDrawer({ jobId, close }: { jobId: string; close: () => void }
   const job = detail?.job;
   const eligible = !query.isError && job && !job.block && !job.relookupUntil && !job.leaseUntil;
   const actions = eligible ? actionOrder.filter(item => detail.eligibleActions.includes(item)) : [];
-  const availableActions = actionOrder.filter(item => actions.includes(item) || hasPendingResolution(jobId, item));
+  const goodsLinked = (job?.linkedSources ?? 0) > 0;
+  const selectedAction = goodsLinked && action !== "GOODS_RECEIVED" ? undefined : action;
+  const availableActions = actionOrder.filter(item => actions.includes(item) ||
+    ((!goodsLinked || item === "GOODS_RECEIVED") && hasPendingResolution(jobId, item)));
   const ordinals = eligible ? detail.eligibleOrdinals : [];
   const selectedOrdinal = ordinal !== undefined && ordinals.includes(ordinal) ? ordinal : undefined;
   const blocked = job?.block ? blockLabel(job.block) : job?.leaseUntil || job?.relookupUntil ? statusLabel(job) : undefined;
@@ -130,11 +133,11 @@ function ResolutionDrawer({ jobId, close }: { jobId: string; close: () => void }
       <h3>Xử lý đơn</h3>
       {blocked && <p>{blocked}</p>}
       {availableActions.length ? <Space wrap>
-        {availableActions.map(item => <Button key={item} disabled={busy || !!action} onClick={() => setAction(item)}>{actionInfo[item].label}</Button>)}
+        {availableActions.map(item => <Button key={item} disabled={busy || !!selectedAction} onClick={() => setAction(item)}>{actionInfo[item].label}</Button>)}
       </Space> : !blocked && <p>Không có thao tác xử lý khả dụng.</p>}
     </>}
-    {action && job && <ResolutionForm key={action} jobId={jobId} currency={job.currency} action={action}
-      allowed={actions.includes(action)} busy={busy} setBusy={setBusy} reload={query.refetch} done={done} cancel={() => setAction(undefined)} />}
+    {selectedAction && job && <ResolutionForm key={selectedAction} jobId={jobId} currency={job.currency} action={selectedAction}
+      allowed={actions.includes(selectedAction)} busy={busy} setBusy={setBusy} reload={query.refetch} done={done} cancel={() => setAction(undefined)} />}
     {importing !== undefined && job && <ImportPurchasedSource target={{ procurementJobId: jobId }}
       ordinal={importing} reference={job.reference} title={job.offer.name} blockedReason={importBlocked}
       close={() => setImporting(undefined)} />}

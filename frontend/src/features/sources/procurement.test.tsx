@@ -319,7 +319,8 @@ it("maps current SQL and worker reasons with exact matches before anchored famil
     RELOOKUP_ONLY: "Chỉ được tra cứu",
     BALANCE_MISMATCH: "Số dư ví bị lệch",
     LOOKUP_CONFLICT: "Bằng chứng không khớp",
-    PRE_DISPATCH_INSUFFICIENT_BALANCE: "Ví không đủ số dư",
+    PRE_DISPATCH_INSUFFICIENT_BALANCE: "Lỗi khi lấy báo giá hoặc số dư: ví không đủ số dư",
+    PRE_DISPATCH_QUOTE_400: "Lỗi khi lấy báo giá hoặc số dư: nhà cung cấp báo lỗi",
     LOOKUP_LOOKUP_503_REVIEW: "Cần đối soát",
     DELIVERIES_TIMEOUT: "Lỗi kết nối nhà cung cấp",
     VERIFY_503: "Nhà cung cấp báo lỗi",
@@ -333,7 +334,7 @@ it("maps current SQL and worker reasons with exact matches before anchored famil
     STATE_RECONCILE_REVIEW: "Yêu cầu đã thay đổi",
   };
   for (const [code, label] of Object.entries(outputs)) expect(workerReason(code).label, code).toBe(label);
-  expect(workerReason("PRE_DISPATCH_INSUFFICIENT_BALANCE").hint).toBe("Báo giá/Số dư: Kiểm tra số dư khả dụng sau các khoản giữ.");
+  expect(workerReason("PRE_DISPATCH_INSUFFICIENT_BALANCE").hint).toBe("Kiểm tra số dư khả dụng sau các khoản giữ.");
   expect(workerReason("LOOKUP_LOOKUP_503_REVIEW").hint).toBe("Tra cứu: Mở chi tiết để xem bước và mã lỗi.");
   for (const code of ["UNLISTED", "MALICIOUS_LOOKUP_503", "LOOKUP_", "HTTP_500\n", "unsafe prose", "A".repeat(81)]) {
     expect(workerReason(code)).toEqual({ label: "Cần kiểm tra", hint: "Mở chi tiết để xem mã vận hành" });
@@ -362,6 +363,30 @@ it("hides job internals until detail opens and uses a dash for unknown amounts",
   fireEvent.click(within(row).getByRole("button", { name: "Xem" }));
   expect(await screen.findByText("DAILY_CAP")).toBeTruthy();
   expect(screen.getByText("receipt-probe")).toBeTruthy();
+});
+
+it("shows a repeated review status once and explains a cancelled pre-dispatch failure", async () => {
+  const common = { supplier: "fixture", account: "acct-a", sku: "SKU-1", quantity: 1, currency: "USD",
+    updatedAt: "2026-12-16T12:00:00Z" };
+  const review = { ...common, id: uuid(25), reference: "tns-review", state: "RECONCILE_REVIEW", lastReason: "RECONCILE_REVIEW" };
+  const stopped = { ...common, id: uuid(26), reference: "tns-stopped", state: "CANCELLED", lastReason: "PRE_DISPATCH_QUOTE_400" };
+  const current = { ...overview, jobs: [review, stopped] };
+  const { request } = mount(async () => null, () => current);
+  request.mockImplementation(async path => {
+    if (path.includes("/overview")) return current;
+    if (path === `/admin/procurement/jobs/${stopped.id}`) {
+      return { lastReason: stopped.lastReason, dispatchQuote: null, items: [], observations: [], excessDeliveries: 0 };
+    }
+    throw new Error("Unexpected fixture request " + path);
+  });
+
+  const reviewRow = (await screen.findByText(review.reference)).closest("tr")!;
+  expect(within(reviewRow).getByText("Cần đối soát")).toBeTruthy();
+  const stoppedRow = (await screen.findByText(stopped.reference)).closest("tr")!;
+  expect(within(stoppedRow).getByText("Lỗi khi lấy báo giá hoặc số dư: nhà cung cấp báo lỗi")).toBeTruthy();
+  fireEvent.click(within(stoppedRow).getByRole("button", { name: "Xem" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByText("Đơn đã dừng trước khi gửi đến nhà cung cấp.")).toBeTruthy();
 });
 
 it("clears the account and allowed offers on supplier change, blocks non-VND, and submits the reviewed policy body", async () => {

@@ -14,12 +14,12 @@ const job: ResolutionJob = {
   offer: { id: "offer", name: "Mặt hàng A", sku: "A-1" },
   supplierOrderId: null, quantity: 2, heldMinor: "1000", chargedMinor: null, currency: "VND",
   holdCreatedAt: "2026-12-14T10:00:00Z", dispatchedAt: "2026-12-14T10:00:01Z",
-  leaseUntil: null, relookupUntil: null, relookupLeft: null, linkedSources: 1, deliveries: 0,
+  leaseUntil: null, relookupUntil: null, relookupLeft: null, linkedSources: 0, deliveries: 0,
   balances: { before: null, after: null }, block: null,
 };
 const detail: ResolutionDetail = {
-  job, outcome: null, eligibleActions: Object.keys(actionInfo), eligibleOrdinals: [2],
-  linkedSources: [{ ordinal: 1, sourceId: "source", name: "Nguồn đã nhập", linkedAt: job.dispatchedAt }],
+  job, outcome: null, eligibleActions: Object.keys(actionInfo), eligibleOrdinals: [1, 2],
+  linkedSources: [],
   actions: [], lookupHistory: [],
 };
 const path = resolutionPath(job.jobId);
@@ -93,6 +93,26 @@ it("keeps the requestId when the detail drawer is reopened after a lost response
   submit(reopened);
   await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
   expect(post.mock.calls[1][0]).toEqual(post.mock.calls[0][0]);
+});
+
+it("offers only GOODS_RECEIVED after a Source is linked even with an unconfirmed relookup", async () => {
+  let current = detail;
+  const post = vi.fn<(body: unknown) => Promise<unknown>>().mockRejectedValue(new ApiError(0, "Mất kết nối."));
+  const { drawer, client } = await mount(() => current, post);
+  await fill(drawer, "RELOOKUP");
+  submit(drawer);
+  expect(await drawer.findByText("Mất kết nối.")).toBeTruthy();
+
+  current = { ...detail, job: { ...job, linkedSources: 1 }, eligibleActions: ["GOODS_RECEIVED"], eligibleOrdinals: [2],
+    linkedSources: [{ ordinal: 1, sourceId: "source", name: "Nguồn đã nhập", linkedAt: job.dispatchedAt }] };
+  await act(() => client.refetchQueries({ queryKey: [...resolutionKey, api.sessionRevision(), job.jobId] }));
+  expect(await drawer.findByRole("link", { name: "Nguồn đã nhập" })).toBeTruthy();
+  for (const action of ["RELOOKUP", "CHARGED_NO_GOODS", "NOT_CHARGED"] as const) {
+    expect(drawer.queryByRole("button", { name: actionInfo[action].label })).toBeNull();
+  }
+  expect(drawer.queryByRole("button", { name: "Xác nhận xử lý" })).toBeNull();
+  const received = drawer.getByRole("button", { name: actionInfo.GOODS_RECEIVED.label }) as HTMLButtonElement;
+  expect(received.disabled).toBe(false);
 });
 
 it.each([

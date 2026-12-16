@@ -1087,4 +1087,12 @@ DO $$ BEGIN
   END IF;
 END $$;
 
+DO $$ BEGIN
+  IF to_regclass('public.sepay_source_requests') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.sepay_source_requests FROM PUBLIC, source_admin;
+    REVOKE ALL ON FUNCTION public.sepay_source_request(text,jsonb) FROM PUBLIC, source_admin;
+    GRANT EXECUTE ON FUNCTION public.sepay_source_request(text,jsonb) TO source_admin;
+  END IF;
+END $$;
+
 COMMIT;

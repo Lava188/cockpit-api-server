@@ -127,14 +127,14 @@ export function registerSePayMenu(bot: Bot, service: Pick<SePayCheckoutService,
   }
 
   async function showPayment(ctx: Context, order: Order) {
-    const { bankName, accountName, qrUrl } = order;
-    if (!bankName || !accountName || !qrUrl) {
+    const { bankName, accountName, accountNumber, qrUrl } = order;
+    if (!bankName || !accountName || !accountNumber || !qrUrl) {
       await ctx.reply(`Mã đơn: ${order.reference}\n${unavailable}`, { reply_markup: orderKeyboard(order.reference) }, apiSignal);
       return;
     }
     const amount = String(order.amountVnd);
     const keyboard = checkButton(order.reference)
-      .copyText('Sao chép STK', order.accountNumber)
+      .copyText('Sao chép STK', accountNumber)
       .copyText('Sao chép số tiền', amount).row()
       .copyText('Sao chép nội dung chuyển khoản', order.reference).row()
       .text('Về menu', home);
@@ -143,7 +143,7 @@ export function registerSePayMenu(bot: Bot, service: Pick<SePayCheckoutService,
       `Thanh toán gói ${html(shorten(order.planName, 120))} qua SePay`,
       `Ngân hàng: ${html(bankName)}`,
       `Chủ tài khoản: ${html(accountName)}`,
-      `Số tài khoản: <code>${html(order.accountNumber)}</code>`,
+      `Số tài khoản: <code>${html(accountNumber)}</code>`,
       `Số tiền: <b>${amountText(amount)}</b>`,
       `Nội dung chuyển khoản: <code>${order.reference}</code>`,
       `Hạn chuyển khoản: ${expiry} (giờ Việt Nam)`,
@@ -171,6 +171,8 @@ export function registerSePayMenu(bot: Bot, service: Pick<SePayCheckoutService,
       return;
     }
     const statuses: Record<string, string> = {
+      AWAITING_SOURCE: 'Shop TNS đã nhận yêu cầu. Bấm kiểm tra lại để thanh toán khi có nguồn đủ thời hạn.',
+      SOURCE_REQUEST_EXPIRED: 'Yêu cầu đã hết hạn. Bạn có thể chọn lại gói trong danh mục.',
       PAID: 'Đã xác nhận thanh toán. Bot sẽ gửi thông tin truy cập khi gói sẵn sàng.',
       FULFILLED: `Gói đã được cấp. ${help}`,
       EXPIRED: `Đơn đã hết hạn. Vui lòng không chuyển khoản. ${help}`,
@@ -228,6 +230,7 @@ export function registerSePayMenu(bot: Bot, service: Pick<SePayCheckoutService,
         const orders = (await service.historyTelegram(identity(userId))).filter(order => !packages ||
           order.state === 'FULFILLED' && order.subscriptionExpiresAt && Date.parse(order.subscriptionExpiresAt) > Date.now());
         const labels: Record<string, string> = {
+          AWAITING_SOURCE: 'Chờ nguồn', SOURCE_REQUEST_EXPIRED: 'Yêu cầu hết hạn',
           AWAITING_PAYMENT: 'Chờ thanh toán', PAID: 'Đã thanh toán', FULFILLED: 'Đã giao gói',
           EXPIRED: 'Đã hết hạn', REVIEW: 'Đang đối soát', REFUND_PENDING: 'Chờ hoàn', REFUNDED: 'Đã hoàn',
         };
@@ -253,7 +256,7 @@ export function registerSePayMenu(bot: Bot, service: Pick<SePayCheckoutService,
       if (plan) {
         const selected = plans.find(item => item.id === plan[2]);
         const keyboard = new InlineKeyboard();
-        if (selected) keyboard.text('Thanh toán qua SePay', `tns:sepay:pay:${selected.id}`).row();
+        if (selected) keyboard.text(selected.requestFirst ? 'Yêu cầu gói' : 'Thanh toán qua SePay', `tns:sepay:pay:${selected.id}`).row();
         keyboard.text('Danh mục gói', shop).text('Về menu', home);
         const text = selected ? [shorten(selected.name, 160),
           `Thời hạn: ${duration(selected.durationSeconds)}`, `Giá: ${amountText(selected.amountVnd)}`,
@@ -266,7 +269,7 @@ export function registerSePayMenu(bot: Bot, service: Pick<SePayCheckoutService,
       for (const item of plans) {
         keyboard.text(`${shorten(item.name, 40)} · ${amountText(item.amountVnd)}`, `tns:sepay:plan:${item.id}`).row();
       }
-      await ctx.reply(plans.length ? 'Chọn một gói AI Agent để thanh toán qua SePay.'
+      await ctx.reply(plans.length ? (plans.some(item => item.requestFirst) ? 'Chọn gói AI Agent bạn muốn yêu cầu.' : 'Chọn một gói AI Agent để thanh toán qua SePay.')
         : `Hiện chưa có gói mở bán qua SePay. ${help}`, { reply_markup: keyboard.text('Về menu', home) }, apiSignal);
     } catch {
       await ctx.reply(unavailable, undefined, apiSignal);

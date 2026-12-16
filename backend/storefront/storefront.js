@@ -40,6 +40,8 @@ const durations = [
   [1, "giây"],
 ];
 const states = {
+  AWAITING_SOURCE: ["Chờ nguồn", "Shop TNS đã nhận yêu cầu. Khi giữ được nguồn đủ thời hạn, thông tin thanh toán sẽ hiện ở đây. Bạn có thể lưu mã tra cứu để quay lại."],
+  SOURCE_REQUEST_EXPIRED: ["Yêu cầu đã hết hạn", "Bạn có thể gửi yêu cầu mới cho gói này."],
   AWAITING_PAYMENT: ["Chờ thanh toán", "Trạng thái sẽ tự cập nhật sau khi giao dịch được xác nhận."],
   PAID: ["Đã thanh toán", "Shop TNS đang chuẩn bị thông tin truy cập cho gói của bạn."],
   FULFILLED: ["Đã giao gói", "Gói dịch vụ của bạn đã sẵn sàng."],
@@ -55,7 +57,7 @@ const mismatchStates = {
   REFUNDED: ["Đã hoàn tiền", "Khoản tiền đã nhận đã được hoàn lại cho bạn."],
 };
 const attentionStates = new Set(["EXPIRED", "REVIEW", "REFUND_PENDING", "REFUNDED"]);
-const terminalStates = new Set(["EXPIRED", "REFUNDED"]);
+const terminalStates = new Set(["SOURCE_REQUEST_EXPIRED", "EXPIRED", "REFUNDED"]);
 
 let attempt = null;
 let order = null;
@@ -174,8 +176,8 @@ function planCard(plan) {
   price.textContent = formatAmount(plan.amountVnd);
   const button = document.createElement("button");
   button.type = "button";
-  button.textContent = "Chọn gói";
-  button.setAttribute("aria-label", "Chọn gói " + plan.name);
+  button.textContent = plan.requestFirst ? "Yêu cầu gói" : "Chọn gói";
+  button.setAttribute("aria-label", button.textContent + " " + plan.name);
   button.addEventListener("click", () => startOrder(plan.id));
   purchase.append(price, button);
   card.append(purchase);
@@ -446,6 +448,10 @@ function renderOrder(updated) {
   const paymentMessage = renderPayment();
   const keyReady = renderKey();
   let message = paymentMessage || status?.[1] || "Hãy đợi trạng thái đơn hàng được xác nhận.";
+  const requestDeadline = Date.parse(order?.expiresAt);
+  if (state === "AWAITING_SOURCE" && Number.isFinite(requestDeadline)) {
+    message += " Yêu cầu có hiệu lực đến " + deadlineFormat.format(requestDeadline) + " (giờ Việt Nam).";
+  }
   if (state === "AWAITING_PAYMENT" && payment.hidden && !paymentMessage) {
     message = "Thông tin chuyển khoản chưa đầy đủ. Hãy kiểm tra lại trạng thái.";
   }
@@ -479,7 +485,7 @@ function acceptOrder(result) {
   if (result.state === "REFUNDED") {
     scheduleCheck(maxPollInterval);
   } else if (!terminalStates.has(result.state) && !(result.state === "FULFILLED" && result.key)) {
-    scheduleCheck(attentionStates.has(result.state) ? 15_000 : pollInterval);
+    scheduleCheck(attentionStates.has(result.state) || result.state === "AWAITING_SOURCE" ? 15_000 : pollInterval);
   }
 }
 

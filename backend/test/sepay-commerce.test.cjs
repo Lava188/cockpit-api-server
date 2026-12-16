@@ -89,6 +89,45 @@ test('SePay shares Commerce reservations and grants through committed transfers'
   assert.equal((await call('create', input(telegram, { planVersionId: historical.version }))).reason, 'NO_STOCK');
   assert.equal((await db.pool.query('SELECT count(*)::integer AS count FROM clients')).rows[0].count, 0);
 
+  const request = async (action, args, dbPool = shop) => (
+    await dbPool.query('SELECT sepay_source_request($1,$2::jsonb) AS result', [action, JSON.stringify(args)])
+  ).rows[0].result;
+  const buyerRequest = input(web, { checkoutSeconds: 650, mayOpen: true });
+  const waiting = await request('create', buyerRequest);
+  const waitingLookup = { ...buyerRequest, checkoutSeconds: 120 };
+  assert.equal(waiting.status, 'awaiting_source');
+  assert.equal(waiting.account, undefined);
+  assert.equal(waiting.orderId, undefined);
+  assert.deepEqual(await request('create', buyerRequest), waiting);
+  assert.deepEqual(await request('lookup', { ...waitingLookup, owner: secretHash() }), { status: 'not_found' });
+  assert.deepEqual(await request('lookup', { ...waitingLookup, mayOpen: false }), waiting);
+  assert.deepEqual(await request('lookup', { ...waitingLookup, amountVnd: '130000' }), waiting);
+  assert.equal((await db.pool.query('SELECT count(*)::integer AS count FROM sepay_orders')).rows[0].count, 0);
+  assert.notEqual((await call('record', record(waiting, 'before-stock', { occurredAt: new Date().toISOString() }))).status, 'accepted');
+  assert.deepEqual((await request('queue', { actorId })).rows.map(row => row.reference), [waiting.reference]);
+  await assert.rejects(request('queue', { actorId: randomUUID() }), { code: '42501' });
+  await assert.rejects(request('queue', { actorId }, worker), { code: '42501' });
+  await assert.rejects(shop.query('SELECT * FROM sepay_source_requests'), { code: '42501' });
+  const concurrentLookup = await Promise.all([request('lookup', waitingLookup), request('lookup', waitingLookup)]);
+  assert.deepEqual(concurrentLookup.map(order => order.status), ['pending', 'pending']);
+  assert.equal(concurrentLookup[0].orderId, concurrentLookup[1].orderId);
+  assert.equal(concurrentLookup[0].reference, waiting.reference);
+  assert.equal(concurrentLookup[0].amountVnd, waiting.amountVnd);
+  assert.equal((await request('queue', { actorId })).total, 0);
+  const rejected = await call('record', record(concurrentLookup[0], 'source-request-release', { amountVnd: '129001' }));
+  assert.equal(rejected.reason, 'AMOUNT_MISMATCH');
+
+  const telegramWaiting = input(telegram, { planVersionId: historical.version, mayOpen: true });
+  const firstTelegramRequest = await request('create', telegramWaiting);
+  assert.equal(firstTelegramRequest.status, 'awaiting_source');
+  assert.equal((await request('create', { ...telegramWaiting, reference: reference() })).reference, firstTelegramRequest.reference);
+  assert.equal((await request('history', telegram))[0].reference, firstTelegramRequest.reference);
+  await db.pool.query(`UPDATE sepay_source_requests SET created_at=now()-interval '2 days',
+    expires_at=now()-interval '1 day' WHERE reference=$1`, [firstTelegramRequest.reference]);
+  assert.equal((await request('lookup', telegramWaiting)).status, 'source_request_expired');
+  assert.equal((await request('history', telegram))[0].status, 'source_request_expired');
+  assert.equal((await request('queue', { actorId })).total, 0);
+
   const webInput = input(web);
   const telegramInput = input(telegram);
   const attempts = await Promise.all([call('create', webInput), call('create', telegramInput)]);

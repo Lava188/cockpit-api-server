@@ -93,7 +93,7 @@ test('SePay HTTP uses signed raw bytes and protects customer and admin routes', 
     GATEWAY_EXECUTION_MODE: 'commercial', TELEGRAM_BOT_ENABLED: 'false', TELEGRAM_BOT_ENVIRONMENT: 'test',
     TELEGRAM_TEST_PAYMENTS_ENABLED: 'false', TELEGRAM_CONTROLLED_LIVE_ENABLED: 'false', TELEGRAM_ROLLOUT_ENABLED: 'false',
     SEPAY_ALERT_CHAT_ID: undefined, SEPAY_SUB_ACCOUNT: undefined, SEPAY_ENABLED: 'true', SEPAY_WEB_CHECKOUT_ENABLED: 'true',
-    SEPAY_TELEGRAM_CHECKOUT_ENABLED: 'false', SEPAY_WEBHOOK_SECRET: secret, SEPAY_CHECKOUT_SECRET: randomBytes(32).toString('hex'),
+    SEPAY_TELEGRAM_CHECKOUT_ENABLED: 'false', SEPAY_SOURCE_REQUESTS_ENABLED: 'true', SEPAY_WEBHOOK_SECRET: secret, SEPAY_CHECKOUT_SECRET: randomBytes(32).toString('hex'),
     SEPAY_WEBHOOK_GATEWAY: 'Vietcombank', SEPAY_BANK_CODE: 'VCB', SEPAY_BANK_ACCOUNT: bankAccount,
     SEPAY_BANK_NAME: 'Fixture Bank', SEPAY_ACCOUNT_NAME: 'Fixture Recipient', SEPAY_PRICE_VND: String(amount),
   });
@@ -118,6 +118,7 @@ test('SePay HTTP uses signed raw bytes and protects customer and admin routes', 
 
   const catalog = await request('/shop/api/catalog', 200);
   assert.deepEqual(catalog.plans.map(plan => [plan.id, plan.amountVnd]), [[planId, String(amount)]]);
+  assert.equal(catalog.plans[0].requestFirst, true);
   const storefront = await fetch(origin + '/shop');
   assert.equal(storefront.status, 200);
   assert.match(storefront.headers.get('content-security-policy'), /frame-ancestors 'none'/);
@@ -146,6 +147,19 @@ test('SePay HTTP uses signed raw bytes and protects customer and admin routes', 
   await request(`/admin/sepay/orders/${order.reference}/retry`, 401, { method: 'POST', body: '{}' });
   const session = await request('/admin/auth/login', 201, { method: 'POST', body: JSON.stringify({ login, password }) });
   assert.match(session.token, /^adm_/);
+  const waiting = await request('/shop/api/orders', 201, {
+    method: 'POST', body: JSON.stringify({ planId, requestId: randomUUID() }),
+  });
+  assert.equal(waiting.state, 'AWAITING_SOURCE');
+  for (const field of ['qrUrl', 'bankName', 'accountNumber', 'accountName', 'gatewayUrl', 'key']) {
+    assert.equal(Object.hasOwn(waiting, field), false);
+  }
+  const pendingPath = `/shop/api/orders/${waiting.reference}`;
+  await request(pendingPath, 404, { token: webToken });
+  assert.equal((await request(pendingPath, 200, { token: waiting.webToken })).state, 'AWAITING_SOURCE');
+  const queue = (await request(reviewPath, 200, { token: session.token })).sourceRequests;
+  assert.deepEqual(queue.rows.map(row => row.reference), [waiting.reference]);
+  assert.equal(Object.hasOwn(queue.rows[0], 'owner'), false);
 
   const transactionDate = new Date(Date.now() + 7 * 3600_000 - 1000).toISOString().slice(0, 19).replace('T', ' ');
   const payload = { id: 7042, gateway: 'Vietcombank', accountNumber: bankAccount, code: unmatchedReference,

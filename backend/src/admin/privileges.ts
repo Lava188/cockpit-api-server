@@ -585,7 +585,9 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
   const supplierCatalogMigration='050_supplier_catalog.sql';
   const hardeningMigration='051_procurement_hardening.sql';
   const connectorMigration='052_connector_profiles.sql';
-  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) THEN checksum END AS checksum,
+  const requestsMigration='053_sepay_source_requests.sql';
+  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) THEN checksum END AS checksum,
+    to_regclass('public.sepay_source_requests') IS NOT NULL OR to_regprocedure('public.sepay_source_request(text,jsonb)') IS NOT NULL AS requests_schema,
     to_regclass('public.procurement_connector_profiles') IS NOT NULL AS connector_schema,
     to_regclass('public.procurement_alerts') IS NOT NULL AS hardening_schema,
     to_regclass('public.procurement_catalog_items') IS NOT NULL AS supplier_catalog_schema,
@@ -604,8 +606,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
       OR to_regprocedure('public.telegram_customer_orders(bigint,bigint,text,text,integer)') IS NOT NULL AS self_service_schema
     FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
-      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration,pilotMigration,settlementMigration,procurementMigration,sepayMigration,supplierCatalogMigration,hardeningMigration,connectorMigration]);
+      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration,pilotMigration,settlementMigration,procurementMigration,sepayMigration,supplierCatalogMigration,hardeningMigration,connectorMigration,requestsMigration]);
   const identityApplied=migrations.rows.some(row=>row.version===identityMigration);
   if (requireTelegram || identityApplied || migrations.rows.some(row=>row.identity_table)) {
     if (!identityApplied || !migrations.rows[0].identity_table) {
@@ -668,6 +670,11 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
     if (!connectorApplied || !hardeningApplied) throw new Error('Connector profiles require migration 052');
     sourceMigrations.push(connectorMigration);
   }
+  const requestsApplied=migrations.rows.some(row=>row.version===requestsMigration);
+  if (requestsApplied || migrations.rows.some(row=>row.requests_schema)) {
+    if (!requestsApplied || !sepayApplied) throw new Error('SePay source requests require migration 053');
+    sourceMigrations.push(requestsMigration);
+  }
   if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 040');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
@@ -682,7 +689,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
     ...(pilotApplied ? ['telegram_live_pilot','telegram_refunds'] : []),
     ...(settlementApplied ? ['telegram_history_progress','telegram_refund_observations'] : []),
     ...(procurementApplied ? procurementTables : []),
-    ...(sepayApplied ? sepayTables : []),
+    ...(sepayApplied ? sepayTables : []), ...(requestsApplied ? ['sepay_source_requests'] : []),
     ...(supplierCatalogApplied ? supplierCatalogTables : []),
     ...(hardeningApplied ? hardeningTables : []),
     ...(connectorApplied ? connectorTables : []),
@@ -750,7 +757,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
   const ownFunctions: ReadonlyArray<readonly [string, string|null, boolean]> = [
     ...functions, ...(procurementApplied ? procurementFunctions : []), ...(sepayApplied ? sepayFunctions : []),
     ...(supplierCatalogApplied ? supplierCatalogFunctions : []), ...(hardeningApplied ? hardeningFunctions : []),
-    ...(connectorApplied ? connectorFunctions : [])];
+    ...(connectorApplied ? connectorFunctions : []),
+    ...(requestsApplied ? [['public.sepay_source_request(text,jsonb)', 'admin', true] as const] : [])];
   const result=await pool.query(`
     WITH expected AS (SELECT * FROM unnest($1::text[],$2::boolean[],$3::boolean[]) AS f(signature,allowed,definer))
     SELECT 1 FROM expected e LEFT JOIN pg_proc p ON p.oid=to_regprocedure(e.signature)

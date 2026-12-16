@@ -1,6 +1,7 @@
 import { App, AutoComplete, Button, Form, Input, Segmented, Select, Space, Table, Tag } from "antd";
 import { useEffect, useState, type ReactNode } from "react";
 import type { TablePaginationConfig } from "antd";
+import { Link } from "react-router";
 import { api } from "../../api/client";
 import type { Page } from "../../api/contracts";
 import { CopyableValue } from "../../components/IdentifierValue";
@@ -53,7 +54,9 @@ type Summary = {
   attention?: number; openOrders?: number; refundedMatches?: number; pageSize?: number;
   refundPending: number; refundPendingVnd: string; refunded: number; refundedVnd: string;
 };
-type Review = { orders: ReviewOrder[]; transfers: ReviewTransfer[]; refunds?: ReviewTransfer[]; summary?: Summary };
+type SourceRequest = { reference: string; planName: string; channel: "web" | "telegram"; amountVnd: string;
+  createdAt: string; expiresAt: string };
+type Review = { sourceRequests?: { rows: SourceRequest[]; total: number }; orders: ReviewOrder[]; transfers: ReviewTransfer[]; refunds?: ReviewTransfer[]; summary?: Summary };
 type ReviewAction = { kind: "retry"; order: ReviewOrder } |
   { kind: "assign" | "refund-claim" | "refund-handover" | "refund-confirm" | "refund-correct" | "conflict-ack"; transfer: ReviewTransfer };
 type View = "attention" | "refunding" | "refunded" | "orders";
@@ -188,14 +191,17 @@ function Metric({ title, value, detail, tone, onClick, active }: {
 export function SePayReview() {
   const [offsets, setOffsets] = useState<Offsets>({ attentionOffset: 0, refundingOffset: 0, refundedOffset: 0 });
   const [search, setSearch] = useState("");
+  const [sourcePage, setSourcePage] = useState(1);
   const refundSearch = useDebouncedSearch(search);
   const params = new URLSearchParams(Object.entries(offsets).filter(([, value]) => value > 0)
     .map(([key, value]) => [key, String(value)]));
+  if (sourcePage > 1) params.set("sourceOffset", String((sourcePage - 1) * 50));
   if (refundSearch) params.set("refundSearch", refundSearch);
   const query = useCommerceRead<Review>(`${root}/review${params.size ? `?${params}` : ""}`);
   const [action, setAction] = useState<ReviewAction>();
   const [view, setView] = useState<View>();
   const review = query.data;
+  const sourceRequests = review?.sourceRequests;
   const available = review && Array.isArray(review.orders) && Array.isArray(review.transfers);
 
   const transfers = available ? review.transfers : [];
@@ -236,6 +242,10 @@ export function SePayReview() {
     });
   }, [attentionTotal, refundingRows, refundedTotalMatches, pageSize]);
 
+  useEffect(() => {
+    if (sourceRequests) setSourcePage(page => Math.min(page, Math.max(1, Math.ceil(sourceRequests.total / 50))));
+  }, [sourceRequests]);
+
   const actions = (row: ReviewTransfer) => <Space wrap>
     {needsReview(row) && row.reason !== "AMOUNT_MISMATCH" && row.reason !== "ADDITIONAL_PAYMENT" &&
       <Button size="small" onClick={() => setAction({ kind: "assign", transfer: row })}>Gắn với đơn</Button>}
@@ -272,6 +282,23 @@ export function SePayReview() {
       : query.isPending ? <p role="status">Đang tải các đơn và giao dịch SePay…</p>
       : !available ? <p role="alert">Dữ liệu đối soát SePay không khả dụng.</p>
       : <>
+        {sourceRequests && <section aria-label="Yêu cầu đang chờ nguồn">
+          <h3>Yêu cầu đang chờ nguồn ({sourceRequests.total})</h3>
+          <p className="sepay-hint">Mua tại <Link to="/suppliers#procurement-purchase">Nhà cung cấp</Link> hoặc bổ sung nguồn đã kiểm duyệt vào kho của gói.
+            Khi khách kiểm tra đơn, hệ thống sẽ giữ nguồn đủ hạn rồi mới hiển thị thanh toán.</p>
+          <Table<SourceRequest> rowKey="reference" size="middle" scroll={{ x: 800 }} dataSource={sourceRequests.rows}
+            pagination={{ current: sourcePage, pageSize: 50, total: sourceRequests.total, showSizeChanger: false,
+              hideOnSinglePage: true, onChange: setSourcePage }}
+            locale={{ emptyText: "Không có yêu cầu đang chờ nguồn." }}
+            columns={[
+              { title: "Mã yêu cầu", dataIndex: "reference" },
+              { title: "Gói", dataIndex: "planName" },
+              { title: "Giá", render: (_, row) => amount(row.amountVnd) },
+              { title: "Kênh", render: (_, row) => row.channel === "web" ? "Web" : "Telegram" },
+              { title: "Nhận lúc", render: (_, row) => when(row.createdAt) },
+              { title: "Hạn yêu cầu", render: (_, row) => when(row.expiresAt) },
+            ]} />
+        </section>}
         <div className="sepay-metrics" role="group" aria-label="Tổng quan đối soát SePay">
           <Metric title="Cần xử lý" value={attentionCount} tone={attentionCount ? "warning" : undefined}
             detail={attentionCount ? "Giao dịch hoặc đơn đang chờ quyết định" : "Không có việc tồn đọng"}
@@ -403,6 +430,7 @@ function OrderTable({ rows, retry }: { rows: ReviewOrder[]; retry: (order: Revie
 
 function SourcePicker() {
   const [search, setSearch] = useState("");
+  const [sourcePage, setSourcePage] = useState(1);
   const name = useDebouncedSearch(search);
   const params = new URLSearchParams({ limit: "20", offset: "0", status: "ACTIVE", eligible: "true" });
   if (name) params.set("name", name);

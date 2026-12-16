@@ -22,17 +22,18 @@ type Order = {
 };
 type PublicOrder = {
   reference: string; state: string; planName: string; amountVnd: string; expiresAt: string;
-  gatewayUrl: string; bankName: string; accountName: string; accountNumber: string;
+  gatewayUrl?: string; bankName?: string; accountName?: string; accountNumber?: string;
   qrUrl?: string; key?: string; support?: string; issue?: 'AMOUNT_MISMATCH';
   refundedVnd?: string; refundReferences?: string[]; receivedVnd?: string; refundPaidVnd?: string;
 };
-type Catalog = { plans: { id: string; name: string; description: string; durationSeconds: number; amountVnd: string }[] };
+type Catalog = { plans: { id: string; name: string; description: string; durationSeconds: number; amountVnd: string; requestFirst?: true }[] };
 type TransferAlert = {
   account: string; transactionId: string; reference?: string; amountVnd: string;
   stage: 'review' | 'refund_due'; reason?: string;
 };
 type Due = { fulfill: Pick<Order, 'reference'>[]; delivery: Order[]; review: TransferAlert[] };
 const states: Record<string, string> = {
+  awaiting_source: 'AWAITING_SOURCE', source_request_expired: 'SOURCE_REQUEST_EXPIRED',
   pending: 'AWAITING_PAYMENT', expired: 'EXPIRED', paid: 'PAID', fulfilled: 'FULFILLED',
   review: 'REVIEW', refund_pending: 'REFUND_PENDING', refunded: 'REFUNDED',
 };
@@ -49,15 +50,19 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
   private timer?: NodeJS.Timeout;
   private work?: Promise<void>;
   private alerts?: Api;
+  private requestsAvailable = false;
 
   constructor(private readonly db: AdminDatabase, private readonly config: ConfigService,
     private readonly keys: ApiKeysRepository, private readonly policy: UpstreamPolicy) {}
 
   async onModuleInit() {
     if (!this.enabled) return;
-    const { rows } = await this.db.pool.query<{ enabled: boolean }>(`SELECT COALESCE(
-      has_function_privilege(to_regprocedure('public.sepay_checkout(text,jsonb)'), 'EXECUTE'), false) AS enabled`);
-    if (!rows[0]?.enabled) throw new Error('Apply SePay migration and the SePay runtime grants before enabling settlement');
+    const { rows: [grants] } = await this.db.pool.query<{ enabled: boolean; requests: boolean }>(`SELECT COALESCE(
+      has_function_privilege(to_regprocedure('public.sepay_checkout(text,jsonb)'), 'EXECUTE'), false) AS enabled,
+      COALESCE(has_function_privilege(to_regprocedure('public.sepay_source_request(text,jsonb)'), 'EXECUTE'), false) AS requests`);
+    if (!grants?.enabled) throw new Error('Apply SePay migration and the SePay runtime grants before enabling settlement');
+    if (this.sourceRequests && !grants.requests) throw new Error('Apply migration 053 before enabling SePay source requests');
+    this.requestsAvailable = grants.requests;
   }
 
   onApplicationBootstrap() {
@@ -80,6 +85,8 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
 
   get enabled() { return this.config.get<boolean>('SEPAY_ENABLED') === true; }
 
+  get sourceRequests() { return this.config.get<boolean>('SEPAY_SOURCE_REQUESTS_ENABLED') === true; }
+
   intake(channel: Channel) {
     return this.enabled && this.config.get<boolean>(channel === 'web'
       ? 'SEPAY_WEB_CHECKOUT_ENABLED' : 'SEPAY_TELEGRAM_CHECKOUT_ENABLED') === true;
@@ -95,8 +102,10 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
   private digest(value: string) { return createHash('sha256').update(value).digest('hex'); }
 
   private async call<T>(action: string, data: Record<string, unknown> = {}): Promise<T> {
+    const functionName = this.requestsAvailable && ['create', 'lookup', 'history', 'queue'].includes(action)
+      ? 'sepay_source_request' : 'sepay_checkout';
     const { rows: [row] } = await this.db.pool.query<{ result: T }>(
-      'SELECT public.sepay_checkout($1,$2::jsonb) AS result', [action, JSON.stringify(data)]);
+      `SELECT public.${functionName}($1,$2::jsonb) AS result`, [action, JSON.stringify(data)]);
     return row.result;
   }
 
@@ -105,7 +114,7 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
     const { plans } = await this.call<Catalog>('catalog', {
       planVersionId: this.setting('SEPAY_PLAN_VERSION_ID'), amountVnd: this.setting('SEPAY_PRICE_VND'),
     });
-    return { plans: plans.map(plan => ({ ...plan, amountVnd: String(plan.amountVnd) })) };
+    return { plans: plans.map(plan => ({ ...plan, amountVnd: String(plan.amountVnd), ...(this.sourceRequests ? { requestFirst: true as const } : {}) })) };
   }
 
   private encrypt(key: string, orderReference: string) {
@@ -128,6 +137,11 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
     if (!order?.reference || order.status === 'not_found') throw new NotFoundException();
     const state = states[order.status];
     if (!state) throw new ServiceUnavailableException();
+    const support = this.config.get<string>(order.channel === 'web' ? 'SEPAY_WEB_SUPPORT_CONTACT' : 'TELEGRAM_BOT_SUPPORT_CONTACT') || undefined;
+    if (state === 'AWAITING_SOURCE' || state === 'SOURCE_REQUEST_EXPIRED') {
+      return { reference: order.reference, state, planName: order.planName, amountVnd: String(order.amountVnd),
+        expiresAt: order.expiresAt, support };
+    }
     const bankCode = order.bankCode ?? this.setting('SEPAY_BANK_CODE');
     const account = order.account ?? this.setting('SEPAY_BANK_ACCOUNT');
     const accountName = order.accountName ?? this.setting('SEPAY_ACCOUNT_NAME');
@@ -139,7 +153,7 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
       expiresAt: order.expiresAt, gatewayUrl: order.gatewayUrl, bankName, accountName, accountNumber: account,
       qrUrl: state === 'AWAITING_PAYMENT' ? qr.href : undefined,
       key: state === 'FULFILLED' && order.keyEnvelope ? this.decrypt(order.keyEnvelope, order.reference) : undefined,
-      support: this.config.get<string>(order.channel === 'web' ? 'SEPAY_WEB_SUPPORT_CONTACT' : 'TELEGRAM_BOT_SUPPORT_CONTACT') || undefined,
+      support,
       issue: issueStates.has(state) && order.reason === 'AMOUNT_MISMATCH' ? 'AMOUNT_MISMATCH' : undefined,
       ...this.refundDetails(order, state),
       receivedVnd: this.received(order, state),
@@ -178,12 +192,18 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
       throw new NotFoundException();
     }
     return this.expose(await this.call<Order | null>('create', {
-      channel, ...identity, reference, planVersionId: planId, amountVnd: this.setting('SEPAY_PRICE_VND'),
+      channel, ...identity, reference, ...this.terms(planId), ...(this.sourceRequests ? { mayOpen: true } : {}),
+    }));
+  }
+
+  private terms(planVersionId: string) {
+    return {
+      planVersionId, amountVnd: this.setting('SEPAY_PRICE_VND'),
       gatewayUrl: this.setting('CUSTOMER_GATEWAY_BASE_URL'), approvedEndpoints: this.policy.approvedPublicHttps(),
       checkoutSeconds: 900, account: this.setting('SEPAY_BANK_ACCOUNT'), bankCode: this.setting('SEPAY_BANK_CODE'),
       bankName: this.setting('SEPAY_BANK_NAME'), accountName: this.setting('SEPAY_ACCOUNT_NAME'),
       subAccount: this.config.get<string>('SEPAY_SUB_ACCOUNT') ?? '',
-    }));
+    };
   }
 
   async createWeb(planId: string, requestId: string) {
@@ -203,7 +223,9 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
   private lookup(channel: Channel, reference: string, identity: { owner: string; botId?: string; chatId?: string }) {
     this.requireEnabled();
     if (!sepayReference.test(reference)) throw new NotFoundException();
-    return this.call<Order | null>('lookup', { channel, reference, ...identity }).then(order => this.expose(order));
+    const terms = this.sourceRequests && this.intake(channel)
+      ? { ...this.terms(this.setting('SEPAY_PLAN_VERSION_ID')), mayOpen: true } : {};
+    return this.call<Order | null>('lookup', { channel, reference, ...identity, ...terms }).then(order => this.expose(order));
   }
 
   lookupWeb(reference: string, authorization?: string) {
@@ -313,10 +335,10 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
   }
 
   /** Each lane is paged separately; offsets come from the dashboard's table pagination. */
-  review(actorId: string, query: Record<string, unknown> = {}) {
+  async review(actorId: string, query: Record<string, unknown> = {}) {
     this.requireEnabled();
     const page: Record<string, unknown> = { actorId, limit: 50 };
-    for (const key of ['attentionOffset', 'refundingOffset', 'refundedOffset']) {
+    for (const key of ['attentionOffset', 'refundingOffset', 'refundedOffset', 'sourceOffset']) {
       const value = query[key];
       if (value === undefined) continue;
       if (typeof value !== 'string' || !/^\d{1,7}$/.test(value)) throw new BadRequestException();
@@ -327,7 +349,9 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
       if (typeof search !== 'string' || search.length > 128 || /[\p{Cc}\p{Cf}]/u.test(search)) throw new BadRequestException();
       if (search.trim()) page.refundSearch = search.trim();
     }
-    return this.call('review', page);
+    const review = await this.call<Record<string, unknown>>('review', page);
+    if (!this.requestsAvailable) return review;
+    return { ...review, sourceRequests: await this.call('queue', page) };
   }
 
   /** The current owner of one payout reference; a voided one may be recorded on the right transfer by naming its revision. */

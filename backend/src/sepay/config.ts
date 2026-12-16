@@ -1,4 +1,4 @@
-const flagNames = ['SEPAY_ENABLED', 'SEPAY_WEB_CHECKOUT_ENABLED', 'SEPAY_TELEGRAM_CHECKOUT_ENABLED'] as const;
+const flagNames = ['SEPAY_ENABLED', 'SEPAY_WEB_CHECKOUT_ENABLED', 'SEPAY_TELEGRAM_CHECKOUT_ENABLED', 'SEPAY_SOURCE_REQUESTS_ENABLED'] as const;
 export const sepayUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function validateSePay(env: Record<string, unknown>, value: Record<string, unknown>) {
@@ -8,7 +8,7 @@ export function validateSePay(env: Record<string, unknown>, value: Record<string
     value[name] = flag === 'true';
   }
   if (!value.SEPAY_ENABLED) {
-    if (value.SEPAY_WEB_CHECKOUT_ENABLED || value.SEPAY_TELEGRAM_CHECKOUT_ENABLED) {
+    if (value.SEPAY_WEB_CHECKOUT_ENABLED || value.SEPAY_TELEGRAM_CHECKOUT_ENABLED || value.SEPAY_SOURCE_REQUESTS_ENABLED) {
       throw new Error('Checkout requires SEPAY_ENABLED');
     }
     return;

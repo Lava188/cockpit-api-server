@@ -72,6 +72,37 @@ it("formats VND and parses typed amounts exactly", () => {
   expect(toMinor("-1", 0)).toBeNull();
 });
 
+it.each([
+  ["policies", "Chưa có chính sách kết nối nguồn đang bật"],
+  ["plans", "Chưa có phiên bản gói bán khả dụng"],
+] as const)("explains missing %s and blocks offer creation", async (missing, explanation) => {
+  const data = view();
+  if (missing === "policies") data.adapterPolicies = [];
+  else data.products[0].versions = [];
+  const request = mount(() => ({}), data);
+  fireEvent.click(await screen.findByRole("tab", { name: "Gói nguồn" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Tạo gói nguồn" }));
+  const drawer = within(await screen.findByRole("dialog"));
+  expect(drawer.getByText(explanation)).toBeTruthy();
+  expect(drawer.getByRole<HTMLButtonElement>("button", { name: "Tạo gói nguồn" }).disabled).toBe(true);
+  expect(calls(request, "/admin/procurement/offers")).toHaveLength(0);
+});
+
+it("explains when only the selected shop product lacks compatible plans", async () => {
+  const data = view();
+  data.products.push({ id: uuid(44), name: "Claude", versions: [] });
+  mount(() => ({}), data);
+  fireEvent.click(await screen.findByRole("tab", { name: "Gói nguồn" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Tạo gói nguồn" }));
+  const drawer = within(await screen.findByRole("dialog"));
+  await choose("Sản phẩm của shop", "Claude");
+  const create = drawer.getByRole<HTMLButtonElement>("button", { name: "Tạo gói nguồn" });
+  expect(await drawer.findByText("Sản phẩm đã chọn chưa có phiên bản gói bán khả dụng")).toBeTruthy();
+  expect(create.disabled).toBe(true);
+  await choose("Sản phẩm của shop", "ChatGPT");
+  await waitFor(() => expect(create.disabled).toBe(false));
+});
+
 it("creates an offer through Supplier → category → item and clears stale choices", async () => {
   const request = mount(() => ({ id: uuid(99) }));
   fireEvent.click(await screen.findByRole("tab", { name: "Gói nguồn" }));

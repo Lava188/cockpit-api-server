@@ -145,6 +145,9 @@ it.each(["PASSED", "FAILED"] as const)("polls the connection every two seconds u
   expect(screen.getByText(state === "PASSED" ? "Kiểm tra thành công" : "Kiểm tra thất bại")).toBeTruthy();
   expect(screen.getByText("Xem hàng")).toBeTruthy();
   expect(screen.getByText(state === "PASSED" ? "2xx" : "4xx")).toBeTruthy();
+  const nextStep = screen.queryByText(/Tiếp theo, chọn “Duyệt để đọc”/);
+  if (state === "PASSED") expect(nextStep).toBeTruthy();
+  else expect(nextStep).toBeNull();
   await tick(2000);
   expect(request).toHaveBeenCalledTimes(3);
 });
@@ -213,6 +216,22 @@ it("uses server approval eligibility and confirms automatic spend with evidence"
   await waitFor(() => expect(calls).toHaveBeenCalledWith(connectorsPath + "/revisions/revision/reviews",
     expect.objectContaining({ body: { environment: "LIVE", kind: "APPROVED", scope: "CREATE", confirm: true,
       evidenceRef: "fixture-report-1" } })));
+});
+
+it("explains the scope of the active account binding using its own revision", () => {
+  const bound = { ...revision, id: "old", revision: 1, document: {},
+    approvals: { ...revision.approvals, LIVE: { read: true, create: false } } };
+  const selected = { ...detail.revisions[0], approvals: { ...revision.approvals, LIVE: { read: true, create: true } } };
+  mount(<AccountBindings revision={selected} detail={{ ...detail, revisions: [selected, bound],
+    accounts: [...detail.accounts, { id: "other", label: "Tài khoản bổ sung", walletId: "other-wallet" }],
+    bindings: [{ id: "read", accountId: "account", revisionId: bound.id, revision: 1,
+      secretRef: "sky.partner", scope: "READ", state: "ACTIVE" }],
+  }} />);
+  const account = within(screen.getByRole("row", { name: /Tài khoản Sky/ }));
+  expect(account.getByText("Chỉ đọc")).toBeTruthy();
+  expect(account.getByText(/Có quyền đọc để lấy báo giá/)).toBeTruthy();
+  expect(account.getByText(/cần phiên bản được duyệt quyền mua riêng/)).toBeTruthy();
+  expect(screen.getByText(/Chưa có kết nối đang hoạt động cho Tài khoản bổ sung/)).toBeTruthy();
 });
 
 it("validates the binding reference name and submits a read binding", async () => {

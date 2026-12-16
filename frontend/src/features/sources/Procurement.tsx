@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, App, Button, DatePicker, Drawer, Form, Input, InputNumber, Modal, Select, Space, Table, Tag } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router";
 import dayjs, { type Dayjs } from "dayjs";
 import { ApiError, api, errorText } from "../../api/client";
 import { ErrorState } from "../../components/shared";
@@ -369,6 +370,8 @@ export function BatchForm({ data, refresh, unavailable = false }: { data: Overvi
     : creating.isIdle && lost && shown && lost.quoteId === shown.id ? { message: lost.message, uncertain: true } : null;
   return <>
     <h3>Tạo lô mua</h3>
+    <p>Với tài khoản dùng cấu hình kết nối theo phiên bản, kiểm tra phạm vi đang gắn trong <Link to="/suppliers/connectors">Kết nối nguồn</Link>.
+      Báo giá dùng quyền đọc. Xác nhận lô mua cần quyền mua đã duyệt và phạm vi Mua tự động.</p>
     {unavailable && <Alert type="warning" showIcon message="Tạm khóa lấy báo giá và xác nhận lô cho đến khi tải lại trạng thái thành công. Báo giá và kết quả xác nhận đang có được giữ lại." />}
     {created && <Alert type="success" showIcon message={created.replayed
       ? `Lô ${created.reference} đã tồn tại; xem trạng thái hiện tại trong bảng đơn mua.` : `Đã tạo lô ${created.reference}.`} />}

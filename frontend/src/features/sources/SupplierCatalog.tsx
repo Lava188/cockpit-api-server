@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Alert, App, Button, Drawer, Form, Input, InputNumber, Modal, Select, Space, Table, Tabs, Tag } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { api, ApiError, errorText } from "../../api/client";
 import { ErrorState } from "../../components/shared";
 import { operatorInputTime, parseOperatorTime } from "../../time";
@@ -402,11 +402,21 @@ function OfferForm({ data, close }: { data: CatalogView; close: () => void }) {
   const available = (supplier?.items ?? []).filter(i => i.available);
   const item = available.find(i => i.id === itemId);
   const product = data.products.find(p => p.id === productId);
+  const noPolicies = !data.adapterPolicies.length;
+  const noPlans = !data.products.some(p => p.versions.length);
+  const noProductPlans = !!product && !product.versions.length;
+  const blocked = noPolicies || noPlans || noProductPlans;
   const save = useMutation({
     mutationFn: (values: Record<string, unknown>) => {
       const policy = data.adapterPolicies.find(p => policyKey(p) === values.policy);
+      const plans = data.products.find(p => p.id === values.productId)?.versions;
+      const planIds = values.planVersionIds;
+      if (!policy) throw new Error("Hãy chọn chính sách kết nối nguồn đang được bật.");
+      if (!Array.isArray(planIds) || !planIds.length || planIds.some(id => !plans?.some(plan => plan.id === id)))
+        throw new Error("Hãy chọn phiên bản gói bán thuộc sản phẩm đã chọn.");
       // The price shown in the drawer is the price approved: a sync that changed it meanwhile is refused.
-      const chosen = data.suppliers.flatMap(s => s.items).find(i => i.id === values.catalogItemId);
+      const chosen = data.suppliers.find(s => s.id === values.supplierId)?.items
+        .find(i => i.id === values.catalogItemId && i.category === values.category && i.available);
       if (!chosen) throw new Error("Hãy chọn mặt hàng cần duyệt.");
       const price = chosen.native
         ? { approvedVndUnitMinor: toMinor(String(values.approvedVndUnitMinor), 0),
@@ -414,7 +424,7 @@ function OfferForm({ data, close }: { data: CatalogView; close: () => void }) {
         : { expectedUnitMinor: chosen.unitMinor };
       return api.request("/admin/procurement/offers", { method: "POST", body: {
         catalogItemId: values.catalogItemId, productId: values.productId, planVersionIds: values.planVersionIds,
-        priority: Number(values.priority), ...price, ...(policy ?? {}) } });
+        priority: Number(values.priority), ...price, ...policy } });
     },
     onSuccess: () => { void refresh(); close(); },
   });
@@ -425,13 +435,19 @@ function OfferForm({ data, close }: { data: CatalogView; close: () => void }) {
   };
   return <Drawer open title="Tạo gói nguồn" size={560} onClose={close}
     footer={<Space><Button onClick={close}>Hủy</Button>
-      <Button type="primary" loading={save.isPending} onClick={() => form.submit()}>Tạo gói nguồn</Button></Space>}>
-    <Form form={form} layout="vertical" disabled={save.isPending} onFinish={values => save.mutate(values)} initialValues={{ priority: 100 }}
+      <Button type="primary" loading={save.isPending} disabled={blocked} onClick={() => form.submit()}>Tạo gói nguồn</Button></Space>}>
+    <Form form={form} layout="vertical" disabled={save.isPending} onFinish={values => { if (!blocked) save.mutate(values); }} initialValues={{ priority: 100 }}
       onValuesChange={changes => {
         for (const field of ["supplierId", "category"]) if (field in changes) clearBelow(field);
         if ("productId" in changes) form.setFieldValue("planVersionIds", []);
       }}>
       {save.isError && <Alert type="error" showIcon title={errorText(save.error)} />}
+      {noPolicies && <Alert type="warning" showIcon title="Chưa có chính sách kết nối nguồn đang bật"
+        description="Liên hệ quản trị máy chủ để cấu hình và bật chính sách cho đúng địa chỉ API của nguồn sẽ nhập, rồi tải lại dữ liệu gói nguồn." />}
+      {(noPlans || noProductPlans) && <Alert type="warning" showIcon
+        title={noPlans ? "Chưa có phiên bản gói bán khả dụng" : "Sản phẩm đã chọn chưa có phiên bản gói bán khả dụng"}
+        description={<>{noPlans ? "Thêm phiên bản gói bán cho sản phẩm đang hoạt động trong mục "
+          : "Chọn sản phẩm khác hoặc thêm phiên bản cho sản phẩm này trong mục "}<Link to="/catalog/plans">Gói bán</Link>.</>} />}
       <Form.Item name="supplierId" label="Nhà cung cấp" rules={[{ required: true }]}>
         <Select options={data.suppliers.map(s => ({ value: s.id, label: `${s.name} · ${modes[s.purchaseMode]}` }))} />
       </Form.Item>
@@ -443,15 +459,16 @@ function OfferForm({ data, close }: { data: CatalogView; close: () => void }) {
           options={available.filter(i => i.category === category).map(i => ({ value: i.id, label: itemLabel(i) }))} />
       </Form.Item>
       <Form.Item name="productId" label="Sản phẩm của shop" rules={[{ required: true }]}>
-        <Select showSearch optionFilterProp="label" options={data.products.map(p => ({ value: p.id, label: p.name }))} />
+        <Select disabled={!data.products.length} showSearch optionFilterProp="label"
+          options={data.products.map(p => ({ value: p.id, label: p.name }))} />
       </Form.Item>
       <Form.Item name="planVersionIds" label="Gói bán dùng nguồn này" rules={[{ required: true, type: "array", min: 1 }]}>
-        <Select mode="multiple" disabled={!product} options={product?.versions.map(v => ({ value: v.id,
+        <Select mode="multiple" disabled={!product?.versions.length} options={product?.versions.map(v => ({ value: v.id,
           label: `${v.planName} v${v.version}${v.status === "DRAFT" ? " (nháp)" : ""}` }))} />
       </Form.Item>
       <Form.Item name="policy" label="Chính sách kết nối nguồn" rules={[{ required: true }]}
         extra="Nhà cung cấp nguồn và địa chỉ API đã được duyệt. Nguồn mua về phải dùng đúng địa chỉ này.">
-        <Select options={data.adapterPolicies.map(p => ({ value: policyKey(p), label: `${p.provider} · ${p.realm} · ${p.adapter} v${p.adapterVersion} · ${p.baseUrl}` }))} />
+        <Select disabled={noPolicies} options={data.adapterPolicies.map(p => ({ value: policyKey(p), label: `${p.provider} · ${p.realm} · ${p.adapter} v${p.adapterVersion} · ${p.baseUrl}` }))} />
       </Form.Item>
       <Form.Item name="priority" label="Thứ tự ưu tiên mua" extra="Số nhỏ được mua trước khi nhiều nguồn cùng phục vụ một gói.">
         <InputNumber min={1} max={1000} />

@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router";
 import { App } from "antd";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, api } from "../../api/client";
@@ -37,7 +38,7 @@ function mount(quote: (quantity: number) => Promise<unknown>, current: () => unk
     throw new Error("Unexpected fixture request " + path);
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={client}><App><Procurement /></App></QueryClientProvider>);
+  render(<MemoryRouter><QueryClientProvider client={client}><App><Procurement /></App></QueryClientProvider></MemoryRouter>);
   return { request, client };
 }
 

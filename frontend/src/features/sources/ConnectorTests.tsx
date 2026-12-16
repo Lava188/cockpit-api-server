@@ -127,7 +127,7 @@ export function ConnectorTests({ revision, environment, accounts, bindings }: {
     {choosing && <ConnectorDialog<{ accountId?: string; secretRef?: string }>
       title={choosing === "CONNECTION" ? "Kiểm tra kết nối" : "Xem trước danh mục"}
       submitLabel="Gửi yêu cầu" close={() => setChoosing(undefined)} submit={values => queue(choosing, values)}>
-      <p>Tiến trình mua sẽ đọc dữ liệu từ nhà cung cấp theo phiên bản đang chọn.</p>
+      <p>Tiến trình mua đọc dữ liệu theo phiên bản đang chọn. Với tài khoản đã gắn, lần thử dùng tên tham chiếu khoá của kết nối đang hoạt động. Trước khi gắn tài khoản, nhập trực tiếp tên tham chiếu khoá đã cấu hình trên máy chủ.</p>
       <Form.Item name="accountId" label="Tài khoản đã gắn"><Select allowClear options={activeAccounts.map(row => ({
         value: row.id, label: row.label,
       }))} placeholder="Chọn tài khoản hoặc dùng tên tham chiếu" /></Form.Item>
@@ -137,6 +137,11 @@ export function ConnectorTests({ revision, environment, accounts, bindings }: {
     </ConnectorDialog>}
     {problem && <Alert role="alert" type="error" title={problem} />}
     {stateText && <p role="status">{stateText}</p>}
+    {result?.state === "PASSED" && result.kind === "CONNECTION" && <Alert type="success" showIcon
+      title={`Phiên bản #${revision.revision} đã đọc được dữ liệu trong lần kiểm tra này`}
+      description={revision.approvals[environment].read
+        ? "Kiểm tra phiên bản và phạm vi đang gắn với tài khoản trước khi lấy báo giá. Quyền mua tự động cần được duyệt riêng."
+        : "Tiếp theo, chọn “Duyệt để đọc” rồi gắn tài khoản để dùng quyền đọc. Quyền mua tự động cần được duyệt riêng."} />}
     {result?.summary && <Table size="small" pagination={false} rowKey="operation" dataSource={result.summary.operations}
       scroll={{ x: 540 }} columns={[
         { title: "Thao tác", render: (_, row) => operations[row.operation] ?? "Thao tác không hợp lệ" },

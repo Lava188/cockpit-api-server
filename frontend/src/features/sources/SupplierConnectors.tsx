@@ -157,7 +157,8 @@ function SupplierDetail({ row, catalog, wallets }: {
         : row.profile ? <p role="status">Đang tải cấu hình…</p> : row.purchaseMode === "API" &&
         <section className="surface commerce-section connector-panel">
           <h2>Phiên bản cấu hình</h2>
-          <p>Nhà cung cấp chưa có cấu hình kết nối.</p>
+          <p>Nhà cung cấp chưa có cấu hình kết nối. Tạo phiên bản, kiểm tra kết nối bằng tên tham chiếu khoá trên máy chủ,
+            rồi duyệt quyền đọc và gắn tài khoản trước khi lấy báo giá qua cấu hình này.</p>
           <Button type="primary" onClick={() => setEditor({})}>Tạo phiên bản mới</Button>
         </section>}
     {editor && <ProfileEditor supplierId={row.id} detail={profile.data} initial={editor.document} close={() => setEditor(undefined)}

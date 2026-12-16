@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import { Alert, Button, Form, Input, Modal, Select, Space, Table } from "antd";
 import { useMutation } from "@tanstack/react-query";
+import { Link } from "react-router";
 import { ProfileValidationError, type ApprovalEligibility, type ConnectorDetail, type ConnectorRevisionDetail, type Environment, type Revision,
   type Scope } from "../../api/connectors";
 import { errorText } from "../../api/client";
@@ -234,15 +235,33 @@ export function AccountBindings({ detail, revision }: { detail: ConnectorDetail;
   return <>
     <h3>Gắn tài khoản</h3>
     <Button disabled={!approval.read || !available.length} onClick={() => setAdding(true)}>Gắn tài khoản</Button>
-    {!approval.read ? <p>Cần duyệt quyền đọc cho phiên bản đang chọn.</p>
-      : !available.length && <p>Chưa có tài khoản có thể gắn. Tạo tài khoản trong mục Nhà cung cấp hoặc thu hồi kết nối đang dùng.</p>}
+    {!detail.accounts.length && <p>Chưa có tài khoản. Dùng “Thêm tài khoản” trong mục <Link to="/suppliers#supplier-catalog">Nhà cung cấp</Link>.</p>}
+    {available.length > 0 && <p>Chưa có kết nối đang hoạt động cho {available.map(account => account.label).join(", ")}.
+      {approval.read ? " Gắn tài khoản với phiên bản đang chọn để dùng quyền đọc."
+        : " Kiểm tra kết nối và duyệt quyền đọc cho phiên bản muốn gắn."}</p>}
     <Table size="small" rowKey="id" dataSource={detail.bindings} scroll={{ x: 680 }}
       locale={{ emptyText: "Chưa có kết nối tài khoản." }}
       columns={[
         { title: "Tài khoản", render: (_, row) => detail.accounts.find(a => a.id === row.accountId)?.label ?? "Không còn khả dụng" },
         { title: "Phiên bản", dataIndex: "revision" },
-        { title: "Phạm vi", render: (_, row) => scopeLabels[row.scope] },
+        { title: "Phạm vi đã gắn", render: (_, row) => scopeLabels[row.scope] },
         { title: "Trạng thái", render: (_, row) => ({ ACTIVE: "Đang gắn", REVOKED: "Đã thu hồi" })[row.state] ?? "Trạng thái không hợp lệ" },
+        { title: "Bước tiếp theo", render: (_, row) => {
+          if (row.state !== "ACTIVE") return "—";
+          const bound = detail.revisions.find(candidate => candidate.id === row.revisionId);
+          const permissions = bound?.approvals[detail.supplier.environment];
+          if (!bound || !permissions) return "Chưa xác nhận được quyền của phiên bản đã gắn.";
+          if (!permissions.read) return "Cần phiên bản đã duyệt quyền đọc để lấy báo giá.";
+          return <>
+            <div>{bound.capabilities.quote ? "Có quyền đọc để lấy báo giá cho gói nguồn đã cấu hình."
+              : "Phiên bản đang gắn chưa khai báo khả năng báo giá."}</div>
+            <div>{row.scope === "CREATE" && permissions.create
+              ? "Đã gắn quyền mua. Kiểm tra chính sách mua của tài khoản trước khi xác nhận lô."
+              : permissions.create
+                ? "Để mua tự động, thu hồi kết nối hiện tại rồi gắn lại với phạm vi Mua tự động."
+                : "Để mua tự động, cần phiên bản được duyệt quyền mua riêng, sau đó thu hồi kết nối hiện tại và gắn lại với phạm vi Mua tự động."}</div>
+          </>;
+        } },
         { title: "Thao tác", render: (_, row) => row.state === "ACTIVE" &&
           <Button size="small" danger onClick={() => setRevoking(row.id)}>Thu hồi kết nối</Button> },
       ]} />

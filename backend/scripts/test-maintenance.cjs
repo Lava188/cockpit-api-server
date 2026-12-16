@@ -20,7 +20,9 @@ const transition=['legacy-fulfillment-deactivation','legacy-fulfillment-upgrade'
   'procurement-r4','procurement-r5','procurement-r5-execution','procurement-r6','procurement-r6-execution','procurement-r7','procurement-catalog','procurement-hardening',
   'sepay-webhook','sepay-telegram','sepay-commerce','sepay-http',
   // Task 3.10 connector profiles and native credit lots.
-  'connector-profiles','credit-lots'];
+  'connector-profiles','credit-lots',
+  // Task 3.10 profile engine, transport, profiled connector, fake Sky (W1/W4) and the worker wiring (W6).
+  'profile-engine','profile-transport','profiled-connector','sky-world-fake','procurement-coin-wiring'];
 const paths=names=>names.map(name=>'test/'+name+'.test.cjs');
 const known=paths([...keep,...legacy,...priorMaintenance,...transition]).sort();
 const files=readdirSync('test').filter(name=>name.endsWith('.test.cjs')).map(name=>'test/'+name).sort();

@@ -31,9 +31,9 @@ const view = (): CatalogView => ({
   manualPurchases: [],
 });
 
-function mount(handler: (path: string, body: unknown) => unknown) {
+function mount(handler: (path: string, body: unknown) => unknown, catalog = view()) {
   const request = vi.spyOn(api, "request").mockImplementation(async (path, options) => {
-    if (path.startsWith("/admin/procurement/catalog")) return view();
+    if (path.startsWith("/admin/procurement/catalog")) return catalog;
     return handler(path, options?.body);
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -49,6 +49,16 @@ async function choose(label: string, option: string) {
 }
 const calls = (request: ReturnType<typeof mount>, path: string) =>
   request.mock.calls.filter(([p]) => p === path).map(([, options]) => options?.body);
+const native = { currency: "COIN", minorScale: 6, unitMinor: "1250000", priceRevision: 7 };
+
+function coinView() {
+  const data = view();
+  data.suppliers[1].items[0] = { ...data.suppliers[1].items[0], unitMinor: null, native };
+  data.offers[0] = { ...data.offers[0], supplierId: uuid(2), sku: "GPT-BIZ", title: "Gói Sky",
+    catalogItemId: uuid(21), currentUnitMinor: null,
+    approvedNative: { ...native, unitMinor: "1000000", priceRevision: 6 } };
+  return data;
+}
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -93,6 +103,38 @@ it("re-approves a changed price with the price the Admin saw", async () => {
     { approveCurrentPrice: true, expectedUnitMinor: "450000" }]));
 });
 
+it("creates a coin offer with a separate VND ceiling and the shown native price revision", async () => {
+  const request = mount(() => ({ id: uuid(99) }), coinView());
+  fireEvent.click(await screen.findByRole("tab", { name: "Gói nguồn" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Tạo gói nguồn" }));
+  const drawer = within(await screen.findByRole("dialog"));
+  await choose("Nhà cung cấp", "Sky World · Qua API");
+  await choose("Phân loại", "ChatGPT");
+  await choose("Mặt hàng", "GPT-BIZ – GPT-BIZ title – 1,250000 COIN");
+  await choose("Sản phẩm của shop", "ChatGPT");
+  await choose("Gói bán dùng nguồn này", "Plus 3 tháng v2");
+  await choose("Chính sách kết nối nguồn", "openai · prod · direct v1 · https://api.example.test/v1");
+  fireEvent.change(drawer.getByLabelText("Đơn giá duyệt (VND)"), { target: { value: "30000" } });
+  fireEvent.click(drawer.getByRole("button", { name: "Tạo gói nguồn" }));
+  await waitFor(() => expect(calls(request, "/admin/procurement/offers")).toEqual([
+    { catalogItemId: uuid(21), productId: uuid(40), planVersionIds: [uuid(42)], priority: 100,
+      approvedVndUnitMinor: "30000", expectedNativePriceRevision: 7, ...policy },
+  ]));
+});
+
+it("re-approves a coin price with an explicit VND ceiling", async () => {
+  const request = mount(() => ({}), coinView());
+  fireEvent.click(await screen.findByRole("tab", { name: "Gói nguồn" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Duyệt lại giá" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByText("Giá coin hiện tại: 1,250000 COIN")).toBeTruthy();
+  fireEvent.change(dialog.getByLabelText("Đơn giá duyệt (VND)"), { target: { value: "32000" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Duyệt giá mới" }));
+  await waitFor(() => expect(calls(request, `/admin/procurement/offers/${uuid(30)}`)).toEqual([
+    { approveCurrentPrice: true, approvedVndUnitMinor: "32000", expectedNativePriceRevision: 7 },
+  ]));
+});
+
 it("records a manual purchase past the daily cap without asking for a reason", async () => {
   const request = mount(path => {
     if (path !== "/admin/procurement/manual-purchases") throw new Error("Unexpected " + path);
@@ -114,6 +156,32 @@ it("records a manual purchase past the daily cap without asking for a reason", a
   expect(sent).toEqual({ offerId: uuid(30), quantity: 1, paidMinor: "450000", currency: "VND", paymentRef: "FT123",
     purchasedAt: expect.any(String) });
   expect(screen.queryByLabelText("Lý do vượt hạn mức")).toBeNull();
+});
+
+it("records a coin purchase through the combined purchase and wallet-debit API", async () => {
+  const request = mount(path => {
+    if (path.startsWith("/admin/procurement/overview")) return { accounts: [
+      { supplier: "skyw", walletId: uuid(70), wallet: "Ví Sky" },
+      { supplier: "khotk", walletId: uuid(71), wallet: "Ví khác" },
+    ] };
+    if (path === "/admin/procurement/manual-purchases") return { reference: "man-sky", replayed: false };
+    throw new Error("Unexpected " + path);
+  }, coinView());
+  fireEvent.click(await screen.findByRole("tab", { name: "Mua thủ công" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Ghi nhận mua thủ công" }));
+  const drawer = within(await screen.findByRole("dialog"));
+  await choose("Nhà cung cấp", "Sky World");
+  await choose("Gói nguồn đã mua", "GPT-BIZ – Gói Sky");
+  await choose("Hình thức thanh toán", "Trừ ví COIN");
+  await choose("Ví đã bị trừ coin", "Ví Sky");
+  expect(screen.queryByTitle("Ví khác")).toBeNull();
+  fireEvent.change(drawer.getByLabelText("Số coin đã trả"), { target: { value: "1,25" } });
+  fireEvent.change(drawer.getByLabelText("Mã đơn hoặc giao dịch coin"), { target: { value: "sky-order-qa" } });
+  fireEvent.click(drawer.getByRole("button", { name: "Ghi nhận" }));
+  await waitFor(() => expect(calls(request, "/admin/procurement/manual-purchases")).toEqual([
+    { offerId: uuid(30), quantity: 1, currency: "VND", paymentRef: "sky-order-qa", purchasedAt: expect.any(String),
+      coin: { walletId: uuid(70), nativeMinor: "1250000" } },
+  ]));
 });
 
 it("shows sync only for API suppliers and reports a failed sync", async () => {

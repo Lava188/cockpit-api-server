@@ -10,18 +10,20 @@ import { sourceKey, useSourceRefresh } from "./data";
 import { workerReason } from "./reasons";
 import { SourceActionError, SourceNameField, SourceValidationModel } from "./Lifecycle";
 import { useSupplierRequest } from "./supplierRequests";
+import type { Account } from "./Procurement";
 
 // Task 3.8: suppliers, their catalog, catalog-backed offers with priority, daily spend and manual purchases.
 // Real Admin API only (/admin/procurement/catalog and friends).
-export interface CatalogItem { id: string; category: string; code: string; title: string; unitMinor: string; currency: string;
+interface NativePrice { currency: string; minorScale: number; unitMinor: string; priceRevision: number }
+export interface CatalogItem { id: string; category: string; code: string; title: string; unitMinor: string | null; currency: string;
   minorScale: number; minQuantity: number; maxQuantity: number; available: boolean; origin: "MANUAL_ENTRY" | "CONNECTOR_SYNC";
-  revision: number; lastSeenAt: string }
+  revision: number; lastSeenAt: string; native?: NativePrice | null }
 export interface Supplier { id: string; code: string; name: string; websiteUrl: string | null; purchaseMode: "API" | "MANUAL";
   connector: string; environment: "FIXTURE" | "SANDBOX" | "LIVE"; accounts: number; lastSyncAt: string | null; items: CatalogItem[] }
 export interface CatalogOffer { id: string; supplierId: string; sku: string; title: string; currency: string; minorScale: number;
   productId: string; planVersionIds: string[]; catalogItemId: string | null; approvedUnitMinor: string | null; priority: number;
   provider: string; realm: string; adapter: string; adapterVersion: number; baseUrl: string; drift: string | null;
-  currentUnitMinor: string | null }
+  currentUnitMinor: string | null; approvedNative?: NativePrice | null }
 interface AdapterPolicy { provider: string; realm: string; adapter: string; adapterVersion: number; baseUrl: string }
 interface ProductOption { id: string; name: string; versions: { id: string; planName: string; version: number; status: string }[] }
 interface Spend { day: string; currency: string; minorScale: number; timezone: string; capMinor: string; automaticMinor: string;
@@ -54,10 +56,17 @@ export function toMinor(text: string, scale: number): string | null {
 }
 const modes = { API: "Qua API", MANUAL: "Mua thủ công" } as const;
 const environments = { FIXTURE: "Thử nghiệm (fixture)", SANDBOX: "Sandbox", LIVE: "Bán thật" } as const;
-const itemLabel = (item: CatalogItem) => `${item.code} – ${item.title} – ${formatMoney(item.unitMinor, item.minorScale, item.currency)}`;
+function catalogPrice(item: CatalogItem) {
+  const price = item.native ?? item;
+  return formatMoney(price.unitMinor, price.minorScale, price.currency);
+}
+const itemLabel = (item: CatalogItem) => `${item.code} – ${item.title} – ${catalogPrice(item)}`;
 const policyKey = (p: AdapterPolicy) => JSON.stringify([p.provider, p.realm, p.adapter, p.adapterVersion, p.baseUrl]);
 const minorRule = (scale: () => number) => ({ validator: (_: unknown, value?: string) =>
   value && toMinor(value, scale()) !== null ? Promise.resolve() : Promise.reject(new Error("Nhập số tiền hợp lệ.")) });
+const positiveVndRule = { validator: (_: unknown, value?: string) =>
+  /^[1-9]\d{0,17}$/.test(toMinor(value ?? "", 0) ?? "") ? Promise.resolve()
+    : Promise.reject(new Error("Nhập đơn giá VND lớn hơn 0.")) };
 
 export function useCatalogData() {
   const revision = api.sessionRevision();
@@ -294,7 +303,7 @@ function Catalog({ data, sync }: { data: CatalogView; sync: CatalogSync }) {
         { title: "Phân loại", dataIndex: "category" },
         { title: "Mã", dataIndex: "code" },
         { title: "Tên", dataIndex: "title" },
-        { title: "Giá", render: (_, i) => formatMoney(i.unitMinor, i.minorScale, i.currency) },
+        { title: "Giá", render: (_, i) => catalogPrice(i) },
         { title: "Mua mỗi lần", render: (_, i) => `${i.minQuantity}–${i.maxQuantity}` },
         { title: "Tình trạng", render: (_, i) => i.available ? <Tag color="green">Đang bán</Tag> : <Tag>Không còn bán</Tag> },
         { title: "Cập nhật", render: (_, i) => `${when(i.lastSeenAt)} · ${i.origin === "CONNECTOR_SYNC" ? "đồng bộ" : "nhập tay"}` },
@@ -310,6 +319,8 @@ function Catalog({ data, sync }: { data: CatalogView; sync: CatalogSync }) {
 // ---------------------------------------------------------------------------------------------------------------
 function Offers({ data }: { data: CatalogView }) {
   const [creating, setCreating] = useState(false);
+  const [reapproving, setReapproving] = useState<{ offer: CatalogOffer; price: NativePrice }>();
+  const [priceForm] = Form.useForm<{ vnd: string }>();
   const { modal } = App.useApp();
   const refresh = useRefresh();
   const update = useMutation({
@@ -317,6 +328,7 @@ function Offers({ data }: { data: CatalogView }) {
     onSuccess: () => void refresh(),
   });
   const suppliers = new Map(data.suppliers.map(s => [s.id, s]));
+  const items = new Map(data.suppliers.flatMap(s => s.items.map(item => [item.id, item] as const)));
   const versions = new Map(data.products.flatMap(p => p.versions.map(v => [v.id, `${p.name} · ${v.planName} v${v.version}`] as const)));
   const approve = (o: CatalogOffer) => modal.confirm({
     title: "Duyệt lại giá", okText: "Duyệt giá mới", cancelText: "Hủy",
@@ -337,14 +349,45 @@ function Offers({ data }: { data: CatalogView }) {
         { title: "Nhà cung cấp", render: (_, o) => suppliers.get(o.supplierId)?.name ?? "—" },
         { title: "Mặt hàng", render: (_, o) => `${o.sku} – ${o.title}` },
         { title: "Gói bán", render: (_, o) => o.planVersionIds.map(id => <div key={id}>{versions.get(id) ?? id}</div>) },
-        { title: "Giá đã duyệt", render: (_, o) => o.catalogItemId ? formatMoney(o.approvedUnitMinor, o.minorScale, o.currency) : "Đăng ký cũ" },
-        { title: "Tình trạng", render: (_, o) => o.drift ? <Space direction="vertical" size={2}>
-          <Tag color="orange">{workerReason(o.drift).label}</Tag>
-          {o.drift === "CATALOG_PRICE_CHANGED" && <>Hiện tại: {formatMoney(o.currentUnitMinor, o.minorScale, o.currency)}
-            <Button size="small" onClick={() => approve(o)}>Duyệt lại giá</Button></>}
-        </Space> : suppliers.get(o.supplierId)?.purchaseMode === "MANUAL" ? <Tag>Chỉ mua thủ công</Tag> : <Tag color="green">Dùng được</Tag> },
+        { title: "Giá đã duyệt", render: (_, o) => o.catalogItemId ? <>
+          {formatMoney(o.approvedUnitMinor, o.minorScale, o.currency)}
+          {o.approvedNative && <div>{formatMoney(o.approvedNative.unitMinor, o.approvedNative.minorScale, o.approvedNative.currency)}</div>}
+        </> : "Đăng ký cũ" },
+        { title: "Tình trạng", render: (_, o) => {
+          if (!o.drift) return suppliers.get(o.supplierId)?.purchaseMode === "MANUAL"
+            ? <Tag>Chỉ mua thủ công</Tag> : <Tag color="green">Dùng được</Tag>;
+          const item = o.catalogItemId ? items.get(o.catalogItemId) : undefined;
+          const native = item?.native;
+          return <Space direction="vertical" size={2}>
+            <Tag color="orange">{workerReason(o.drift).label}</Tag>
+            {o.drift === "CATALOG_PRICE_CHANGED" && <>Hiện tại: {native ? catalogPrice(item)
+              : formatMoney(o.currentUnitMinor, o.minorScale, o.currency)}
+              <Button size="small" disabled={!native && o.currentUnitMinor === null} onClick={() => {
+                if (native) {
+                  update.reset();
+                  setReapproving({ offer: o, price: native });
+                } else approve(o);
+              }}>Duyệt lại giá</Button></>}
+          </Space>;
+        } },
       ]} />
     {creating && <OfferForm data={data} close={() => setCreating(false)} />}
+    {reapproving && <Modal open destroyOnHidden title="Duyệt lại giá" okText="Duyệt giá mới" cancelText="Hủy"
+      confirmLoading={update.isPending} onCancel={() => { if (!update.isPending) setReapproving(undefined); }}
+      onOk={() => priceForm.submit()}>
+      <p>Giá coin hiện tại: {formatMoney(reapproving.price.unitMinor, reapproving.price.minorScale, reapproving.price.currency)}</p>
+      <Form form={priceForm} preserve={false} layout="vertical"
+        initialValues={{ vnd: reapproving.offer.approvedUnitMinor }}
+        onFinish={({ vnd }) => update.mutate({ id: reapproving.offer.id, body: {
+          approveCurrentPrice: true, approvedVndUnitMinor: toMinor(vnd, 0),
+          expectedNativePriceRevision: reapproving.price.priceRevision,
+        } }, { onSuccess: () => setReapproving(undefined) })}>
+        {update.isError && <Alert type="error" showIcon title={errorText(update.error)} />}
+        <Form.Item name="vnd" label="Đơn giá duyệt (VND)" rules={[{ required: true }, positiveVndRule]}>
+          <Input inputMode="numeric" />
+        </Form.Item>
+      </Form>
+    </Modal>}
   </>;
 }
 
@@ -364,9 +407,14 @@ function OfferForm({ data, close }: { data: CatalogView; close: () => void }) {
       const policy = data.adapterPolicies.find(p => policyKey(p) === values.policy);
       // The price shown in the drawer is the price approved: a sync that changed it meanwhile is refused.
       const chosen = data.suppliers.flatMap(s => s.items).find(i => i.id === values.catalogItemId);
+      if (!chosen) throw new Error("Hãy chọn mặt hàng cần duyệt.");
+      const price = chosen.native
+        ? { approvedVndUnitMinor: toMinor(String(values.approvedVndUnitMinor), 0),
+          expectedNativePriceRevision: chosen.native.priceRevision }
+        : { expectedUnitMinor: chosen.unitMinor };
       return api.request("/admin/procurement/offers", { method: "POST", body: {
         catalogItemId: values.catalogItemId, productId: values.productId, planVersionIds: values.planVersionIds,
-        priority: Number(values.priority), ...(chosen ? { expectedUnitMinor: chosen.unitMinor } : {}), ...(policy ?? {}) } });
+        priority: Number(values.priority), ...price, ...(policy ?? {}) } });
     },
     onSuccess: () => { void refresh(); close(); },
   });
@@ -408,7 +456,9 @@ function OfferForm({ data, close }: { data: CatalogView; close: () => void }) {
       <Form.Item name="priority" label="Thứ tự ưu tiên mua" extra="Số nhỏ được mua trước khi nhiều nguồn cùng phục vụ một gói.">
         <InputNumber min={1} max={1000} />
       </Form.Item>
-      {item && <Alert type="info" showIcon title={`Giá duyệt: ${formatMoney(item.unitMinor, item.minorScale, item.currency)}. Nếu nhà cung cấp đổi giá, gói nguồn tạm dừng mua tự động cho đến khi duyệt lại.`} />}
+      {item?.native && <Form.Item name="approvedVndUnitMinor" label="Đơn giá duyệt (VND)" preserve={false}
+        rules={[{ required: true }, positiveVndRule]}><Input inputMode="numeric" /></Form.Item>}
+      {item && <Alert type="info" showIcon title={`${item.native ? "Giá coin hiện tại" : "Giá duyệt"}: ${catalogPrice(item)}. Nếu nhà cung cấp đổi giá, gói nguồn tạm dừng mua tự động cho đến khi duyệt lại.`} />}
     </Form>
   </Drawer>;
 }
@@ -489,18 +539,31 @@ function PurchaseForm({ data, close }: { data: CatalogView; close: () => void })
   const submitting = useRef(false);
   const supplierId = Form.useWatch("supplierId", form);
   const offerId = Form.useWatch("offerId", form);
+  const coin = Form.useWatch("payWithCoin", form) === "COIN";
   const refresh = useRefresh();
   const offers = data.offers.filter(o => o.supplierId === supplierId);
   const offer = data.offers.find(o => o.id === offerId);
+  const supplier = data.suppliers.find(s => s.id === supplierId);
+  const accountQuery = useQuery({
+    queryKey: [sourceKey, "procurement", "manual-purchase-accounts", api.sessionRevision()],
+    enabled: coin,
+    queryFn: ({ signal }) => api.request<{ accounts: Account[] }>("/admin/procurement/overview?limit=1", { signal }),
+  });
+  const wallets = [...new Map((accountQuery.data?.accounts ?? []).filter(account => account.supplier === supplier?.code)
+    .map(account => [account.walletId, { value: account.walletId, label: account.wallet }])).values()];
   const save = useMutation({
     mutationFn: (values: Record<string, unknown>) => {
       // The offer is resolved from the submitted values, never from a possibly stale render.
       const chosen = data.offers.find(o => o.id === values.offerId);
       if (!chosen) throw new Error("Hãy chọn gói nguồn đã mua.");
+      const native = chosen.approvedNative;
+      const payment = values.payWithCoin === "COIN" && native
+        ? { coin: { walletId: values.walletId, nativeMinor: toMinor(String(values.paid), native.minorScale) } }
+        : { paidMinor: toMinor(String(values.paid), chosen.minorScale) };
       return api.request<{ reference: string; replayed: boolean }>("/admin/procurement/manual-purchases", {
       method: "POST", body: {
         offerId: chosen.id, quantity: Number(values.quantity), currency: chosen.currency,
-        paidMinor: toMinor(String(values.paid), chosen.minorScale), paymentRef: String(values.paymentRef).trim(),
+        ...payment, paymentRef: String(values.paymentRef).trim(),
         purchasedAt: parseOperatorTime(String(values.purchasedAt)).toISOString(),
         ...(String(values.note ?? "").trim() ? { note: String(values.note).trim() } : {}),
       } });
@@ -515,7 +578,13 @@ Ghi nhận</Button></Space>}>
     <Form form={form} name="manual-purchase" layout="vertical" disabled={save.isPending} initialValues={{ quantity: 1, purchasedAt: now }}
       onFinish={values => { if (submitting.current) return; submitting.current = true;
         save.mutate(values, { onSettled: () => { submitting.current = false; } }); }}
-      onValuesChange={changes => { if ("supplierId" in changes) form.setFieldValue("offerId", undefined); }}>
+      onValuesChange={changes => {
+        if ("supplierId" in changes) form.setFieldValue("offerId", undefined);
+        if ("supplierId" in changes || "offerId" in changes) form.setFieldValue("payWithCoin", undefined);
+        if ("supplierId" in changes || "offerId" in changes || "payWithCoin" in changes) {
+          form.setFieldsValue({ paid: undefined, walletId: undefined });
+        }
+      }}>
       {save.isError && <Alert type="error" showIcon title={errorText(save.error)} />}
       <Form.Item name="supplierId" label="Nhà cung cấp" rules={[{ required: true }]}>
         <Select options={data.suppliers.filter(s => data.offers.some(o => o.supplierId === s.id)).map(s => ({ value: s.id, label: s.name }))} />
@@ -523,12 +592,24 @@ Ghi nhận</Button></Space>}>
       <Form.Item name="offerId" label="Gói nguồn đã mua" rules={[{ required: true }]}>
         <Select disabled={!supplierId} options={offers.map(o => ({ value: o.id, label: `${o.sku} – ${o.title}` }))} />
       </Form.Item>
+      {offer?.approvedNative && <Form.Item name="payWithCoin" label="Hình thức thanh toán" preserve={false}
+        rules={[{ required: true }]}><Select options={[
+          { value: "COIN", label: "Trừ ví " + offer.approvedNative.currency },
+          { value: "VND", label: "Thanh toán VND" },
+        ]} /></Form.Item>}
+      {coin && <>
+        {accountQuery.isError && <ErrorState error={accountQuery.error} retry={() => void accountQuery.refetch()} />}
+        <Form.Item name="walletId" label="Ví đã bị trừ coin" preserve={false} rules={[{ required: true }]}>
+          <Select options={wallets} loading={accountQuery.isFetching} />
+        </Form.Item>
+      </>}
       <Space wrap>
         <Form.Item name="quantity" label="Số lượng" rules={[{ required: true }]}><InputNumber min={1} max={1000} /></Form.Item>
-        <Form.Item name="paid" label={`Số tiền đã trả${offer ? ` (${offer.currency})` : ""}`}
-          rules={[{ required: true }, minorRule(() => offer?.minorScale ?? 0)]}><Input inputMode="decimal" disabled={!offer} /></Form.Item>
+        <Form.Item name="paid" label={coin ? "Số coin đã trả" : `Số tiền đã trả${offer ? ` (${offer.currency})` : ""}`}
+          rules={[{ required: true }, minorRule(() => (coin ? offer?.approvedNative?.minorScale : offer?.minorScale) ?? 0)]}>
+          <Input inputMode="decimal" disabled={!offer} /></Form.Item>
       </Space>
-      <Form.Item name="paymentRef" label="Mã giao dịch ngân hàng" extra="Dùng để tránh ghi trùng một khoản chuyển."
+      <Form.Item name="paymentRef" label={coin ? "Mã đơn hoặc giao dịch coin" : "Mã giao dịch ngân hàng"} extra="Dùng để tránh ghi trùng giao dịch."
         rules={[{ required: true, whitespace: true }]}><Input maxLength={120} /></Form.Item>
       <Form.Item name="purchasedAt" label="Thời điểm mua (giờ Việt Nam)" rules={[{ required: true }]}><Input type="datetime-local" /></Form.Item>
       <Form.Item name="note" label="Ghi chú"><Input.TextArea maxLength={500} autoSize /></Form.Item>

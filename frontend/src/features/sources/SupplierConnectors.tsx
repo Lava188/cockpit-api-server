@@ -49,11 +49,12 @@ function shopLink(url: string | null | undefined) {
 }
 
 function estimate(item: CatalogItem | undefined, quantity: number | null, credit?: Credit) {
-  if (!item || !quantity || !Number.isSafeInteger(quantity) || quantity < item.minQuantity ||
-      quantity > item.maxQuantity || !/^\d+$/.test(item.unitMinor)) return null;
-  let remaining = BigInt(item.unitMinor) * BigInt(quantity);
-  if (item.currency === "VND" && item.minorScale === 0) return remaining.toString();
-  if (!credit?.native || credit.native.currency !== item.currency || credit.native.scale !== item.minorScale) return null;
+  if (!item || !quantity || !Number.isSafeInteger(quantity) || quantity < item.minQuantity || quantity > item.maxQuantity) return null;
+  const price = item.native ?? item;
+  if (price.unitMinor === null || !/^\d+$/.test(price.unitMinor)) return null;
+  let remaining = BigInt(price.unitMinor) * BigInt(quantity);
+  if (price.currency === "VND" && price.minorScale === 0) return remaining.toString();
+  if (!credit?.native || credit.native.currency !== price.currency || credit.native.scale !== price.minorScale) return null;
   let cost = 0n;
   for (const lot of credit.lots) {
     if (remaining === 0n) break;
@@ -77,6 +78,7 @@ export function ManualChecklist({ supplier, catalog, walletId }: { supplier: Con
   const [sku, setSku] = useState<string>();
   const [quantity, setQuantity] = useState<number | null>(1);
   const item = catalog?.items.find(row => row.code === sku);
+  const price = item?.native ?? item;
   const url = shopLink(catalog?.websiteUrl);
   const estimated = estimate(item, quantity);
   return <section className="surface commerce-section connector-panel" aria-label="Mua thủ công có hướng dẫn">
@@ -93,7 +95,7 @@ export function ManualChecklist({ supplier, catalog, walletId }: { supplier: Con
       </li>
       <li>Số lượng <InputNumber aria-label="Số lượng" min={item?.minQuantity ?? 1} max={item?.maxQuantity}
         precision={0} value={quantity} onChange={setQuantity} /></li>
-      <li>Giá gần nhất <strong>{item ? exactMoney(item.unitMinor, item.minorScale, item.currency) : "Chưa có dữ liệu"}</strong>
+      <li>Giá gần nhất <strong>{price ? exactMoney(price.unitMinor, price.minorScale, price.currency) : "Chưa có dữ liệu"}</strong>
         {item && <> · {when(item.lastSeenAt)}</>}</li>
       <li>Ước tính VND <strong>{estimated !== null ? exactMoney(estimated, 0, "VND")
         : item && walletId ? <WalletEstimate walletId={walletId} item={item} quantity={quantity} />

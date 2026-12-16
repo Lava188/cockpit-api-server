@@ -4,7 +4,10 @@ import { AdminDatabase } from '../admin/database.js';
 import { auditedMutation, businessError } from '../admin/mutation.js';
 import * as v from '../admin/validation.js';
 import { ConnectorRegistry, type CatalogTarget } from './connector.js';
-import { ProcurementRefusal } from './errors.js';
+import { ProcurementRefusal, procurementReasons } from './errors.js';
+import type { ProfilePin } from './profile/profiled-connector.js';
+import { ReadOnlyExecutor } from './profile/read-only.js';
+import { createProfileTransport } from './profile/registry.js';
 
 // Task 3.8: supplier catalog, catalog-backed offers, daily spend cap and manual purchases.
 // Every write goes through an audited SECURITY DEFINER function; the Backend never purchases here.
@@ -74,12 +77,19 @@ const refusals: [RegExp, string][] = [
 function refuse(error: unknown): never {
   const message = error instanceof Error ? error.message : '';
   for (const [pattern, reason] of refusals) if (pattern.test(message)) throw new ProcurementRefusal(reason);
+  // Task 3.10: coin and connector refusals raised by their fixed code.
+  if (/^(CREDIT|CONNECTOR)_[A-Z_]+$/.test(message) && (procurementReasons as readonly string[]).includes(message)) {
+    throw new ProcurementRefusal(message, /_(INVALID)$/.test(message) ? 400 : 409);
+  }
   businessError(error);
 }
 
 @Injectable()
 export class ProcurementCatalog {
   private registry?: ConnectorRegistry;
+  // Task 3.10: read-only executor for suppliers with a connector profile (replaceable in tests).
+  readOnly: (pin: ProfilePin) => Pick<ReadOnlyExecutor, 'catalog'> =
+    pin => new ReadOnlyExecutor({ ...createProfileTransport(process.env), ...pin });
   constructor(private readonly db: AdminDatabase) {}
 
   private connectors() {
@@ -171,10 +181,26 @@ export class ProcurementCatalog {
     if (!target) throw new NotFoundException();
     if (target.purchaseMode !== 'API') throw new ProcurementRefusal('MANUAL_SUPPLIER');
     if (target.emergencyStop) throw new ProcurementRefusal('EMERGENCY_CONNECTION_STOP');
-    if (!this.connectors().configured.includes(target.connector)) throw new ProcurementRefusal('CONNECTOR_NOT_CONFIGURED', 503);
+    // Task 3.10: a supplier with a connector profile is read only through its READ-capable binding (read-only
+    // executor, no create). The snapshot start time still guards the commit (CATALOG_SNAPSHOT_STALE).
+    const pinRows = await this.db.pool.query('SELECT public.procurement_catalog_pin($1,$2) AS result', [actor, supplier])
+      .catch(businessError);
+    const read = pinRows.rows[0]?.result as { pinned: boolean; pin?: { revisionId: string; digest: string; document: unknown;
+      secretRef: string; environment: CatalogTarget['environment']; account: string; wallet: string } | null };
     let listing;
-    try { listing = await this.connectors().get(target.connector).catalog(target, AbortSignal.timeout(15000)); }
-    catch { throw new ProcurementRefusal('SUPPLIER_CATALOG_UNAVAILABLE', 503); }
+    if (read?.pinned) {
+      const pin = read.pin;
+      if (!pin) throw new ProcurementRefusal('CONNECTOR_NOT_APPROVED');
+      try {
+        listing = await this.readOnly({ name: target.connector, revisionId: pin.revisionId, document: pin.document, digest: pin.digest,
+          secretRef: pin.secretRef, environment: pin.environment })
+          .catalog({ ...target, account: pin.account, wallet: pin.wallet } as CatalogTarget, AbortSignal.timeout(15000));
+      } catch { throw new ProcurementRefusal('SUPPLIER_CATALOG_UNAVAILABLE', 503); }
+    } else {
+      if (!this.connectors().configured.includes(target.connector)) throw new ProcurementRefusal('CONNECTOR_NOT_CONFIGURED', 503);
+      try { listing = await this.connectors().get(target.connector).catalog(target, AbortSignal.timeout(15000)); }
+      catch { throw new ProcurementRefusal('SUPPLIER_CATALOG_UNAVAILABLE', 503); }
+    }
     const items = listing.items.map(item => ({ ...item, unitMinor: item.unitMinor.toString() }));
     return this.mutate(actor, 'procurement.catalog.sync', 'procurement_supplier', async c => {
       const result = (await c.query('SELECT public.procurement_sync_catalog($1,$2,$3,$4) AS result',
@@ -229,18 +255,32 @@ export class ProcurementCatalog {
     });
   }
 
+  // Task 3.10 W6: a purchase paid with coin gives coin: { walletId, nativeMinor } instead of paidMinor. The purchase is
+  // recorded first at the FIFO VND cost of that coin, then the coin is debited, both in this one Admin transaction
+  // (procurement_record_manual_coin_purchase); a replay by payment reference repeats both idempotently.
   async recordManualPurchase(actor: string, input: unknown) {
-    const body = v.object(input, ['offerId', 'quantity', 'paidMinor', 'currency', 'paymentRef', 'purchasedAt', 'note']);
-    const fields = {
-      offerId: v.uuid(body.offerId), quantity: v.integer(body.quantity, -1, 1, 1000), paidMinor: money(body.paidMinor),
+    const body = v.object(input, ['offerId', 'quantity', 'paidMinor', 'currency', 'paymentRef', 'purchasedAt', 'note', 'coin']);
+    let coin: { walletId: string; nativeMinor: string } | null = null;
+    if (body.coin !== undefined && body.coin !== null) {
+      if (body.paidMinor !== undefined) return v.invalid();
+      const spec = v.object(body.coin, ['walletId', 'nativeMinor']);
+      coin = { walletId: v.uuid(spec.walletId), nativeMinor: money(spec.nativeMinor, false) };
+    }
+    const common = {
+      offerId: v.uuid(body.offerId), quantity: v.integer(body.quantity, -1, 1, 1000),
       currency: currency(body.currency), paymentRef: label(body.paymentRef, 120), purchasedAt: v.date(body.purchasedAt),
       note: optionalLabel(body.note, 500),
     };
+    const fields = coin ? common : { ...common, paidMinor: money(body.paidMinor) };
     return this.mutate(actor, 'procurement.manual_purchase.record', 'procurement_manual_purchase', async c => {
-      const result = (await c.query('SELECT public.procurement_record_manual_purchase($1,$2) AS result', [actor, fields])).rows[0].result;
+      const result = coin
+        ? (await c.query('SELECT public.procurement_record_manual_coin_purchase($1,$2,$3,$4) AS result',
+          [actor, fields, coin.walletId, coin.nativeMinor])).rows[0].result
+        : (await c.query('SELECT public.procurement_record_manual_purchase($1,$2) AS result', [actor, fields])).rows[0].result;
       // Manual purchases have no daily cap (Owner decision 2026-12-15); only fixed refusals come back here.
       if (!result.ok) throw new ProcurementRefusal(result.reason);
-      return { id: result.id, result, replayed: result.replayed === true, metadata: { ...fields, reference: result.reference } };
+      return { id: result.id, result, replayed: result.replayed === true, metadata: { ...fields, reference: result.reference,
+        ...(coin ? { coinWalletId: coin.walletId, coinNativeMinor: coin.nativeMinor, paidMinor: result.paidMinor } : {}) } };
     });
   }
 

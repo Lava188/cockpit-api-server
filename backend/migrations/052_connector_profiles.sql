@@ -1207,6 +1207,24 @@ BEGIN
   RETURN true;
 END $$;
 
+-- Worker: the coin lots cannot cover the native quote at valuation time. Nothing was sent: CREDIT_LOW alert and the
+-- job is cancelled with CREDIT_INSUFFICIENT (the job alert trigger reports it). prepare_dispatch does the same
+-- under the credit lock when the lots run out between valuation and reservation.
+CREATE FUNCTION public.procurement_credit_short(job_key uuid, worker text, generation bigint, native_need bigint) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE j public.procurement_jobs; n public.procurement_native_wallets;
+BEGIN
+  j := public.procurement_leased(job_key,worker,generation);
+  IF j.id IS NULL OR j.state<>'BUDGET_HELD' OR j.dispatch_prepared_at IS NOT NULL THEN RETURN false; END IF;
+  SELECT * INTO n FROM public.procurement_native_wallets WHERE wallet_id=j.wallet_id;
+  IF n.wallet_id IS NULL OR native_need IS NULL OR native_need<=0 THEN RAISE EXCEPTION 'CREDIT_AMOUNT_INVALID' USING ERRCODE='22023'; END IF;
+  PERFORM public.procurement_credit_low_alert(n.wallet_id,j.id,jsonb_build_object('nativeCurrency',n.native_currency,
+    'nativeScale',n.native_scale,'neededNativeMinor',native_need::text,
+    'lotsNativeMinor',(SELECT coalesce(sum(native_remaining),0) FROM public.procurement_credit_lot_balances(n.wallet_id))::text));
+  PERFORM public.procurement_finish_unsent(j,'CANCELLED','CREDIT_INSUFFICIENT');
+  RETURN true;
+END $$;
+
 -- Reasons that are routine waits: no Telegram alert. 3.10 adds the transient coin revaluation race.
 CREATE OR REPLACE FUNCTION public.procurement_alert_routine(why text) RETURNS boolean
 LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
@@ -1733,7 +1751,7 @@ REVOKE ALL ON FUNCTION public.procurement_binding_block(uuid), public.procuremen
   public.procurement_record_native_balance(uuid,text,bigint,bigint,text,timestamptz), public.procurement_credit_low_set(uuid,bigint),
   public.procurement_credit_low_alert(uuid,uuid,jsonb), public.procurement_credit_value(uuid,bigint),
   public.procurement_credit_job_release(), public.procurement_credit_charge(uuid,text,bigint,bigint),
-  public.procurement_job_review(uuid,text,bigint,text), public.procurement_credential_rejected(uuid,text,bigint),
+  public.procurement_job_review(uuid,text,bigint,text), public.procurement_credential_rejected(uuid,text,bigint), public.procurement_credit_short(uuid,text,bigint,bigint),
   public.procurement_supplier_read_pin(uuid), public.procurement_recheck_pin(text), public.procurement_catalog_pin(uuid,uuid),
   public.procurement_record_manual_coin_purchase(uuid,jsonb,uuid,bigint), public.procurement_connector_tests_expire(),
   public.procurement_connector_test_json(public.procurement_connector_tests),
@@ -1761,7 +1779,7 @@ DO $$ BEGIN
       public.procurement_credit_reserve(uuid,bigint), public.procurement_credit_settle(uuid,bigint),
       public.procurement_credit_release(uuid), public.procurement_record_native_balance(uuid,text,bigint,bigint,text,timestamptz),
       public.procurement_credit_value(uuid,bigint), public.procurement_credit_charge(uuid,text,bigint,bigint),
-      public.procurement_job_review(uuid,text,bigint,text), public.procurement_credential_rejected(uuid,text,bigint),
+      public.procurement_job_review(uuid,text,bigint,text), public.procurement_credential_rejected(uuid,text,bigint), public.procurement_credit_short(uuid,text,bigint,bigint),
       public.procurement_recheck_pin(text), public.procurement_connector_test_claim(text,integer),
       public.procurement_connector_test_finish(uuid,text,boolean,jsonb,jsonb) TO procurement_worker;
   END IF;

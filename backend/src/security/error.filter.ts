@@ -46,7 +46,8 @@ export class SafeErrorFilter implements ExceptionFilter {
     const validation=!admin && error instanceof NativeAgentCompatibilityError ? error : undefined;
     const detail=admin && error instanceof SourceImportError ? error.publicMessage
       : admin && error instanceof AdminActionConflict ? adminConflictMessages[error.reason]
-      : admin && error instanceof TelegramRetryConflict ? telegramRetryErrors[error.reason] : validation?.detail;
+      : admin && error instanceof TelegramRetryConflict ? telegramRetryErrors[error.reason]
+      : admin && error instanceof ProcurementRefusal ? error.publicMessage : validation?.detail;
     res.status(status).json({error:{...(safeCode && {code:safeCode}),...(admin && error instanceof DuplicateSourceError && {source:error.source}),...(validation?.param && {param:validation.param}),message:detail ?? (admin && status===401 ? 'Invalid authentication' : status===409 ? 'Resource conflict' : messages[status] ?? 'Service unavailable'),type:status===429?'rate_limit_error':status===401?'authentication_error':'gateway_error'}});
   }
 }

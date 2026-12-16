@@ -29,8 +29,21 @@ export const procurementReasons = [
   'CONNECTOR_BINDING_ACTIVE', 'CONNECTOR_BINDING_READ_ONLY', 'CONNECTOR_BINDING_REVOKED', 'CREDIT_NATIVE_INVALID', 'CREDIT_NATIVE_FIXED',
   'CREDIT_WALLET_NOT_NATIVE', 'CREDIT_TOPUP_INVALID', 'CREDIT_TOPUP_CONFLICT', 'CREDIT_CORRECTION_INVALID', 'CREDIT_NEGATIVE',
   'CREDIT_INSUFFICIENT', 'CREDIT_AMOUNT_INVALID', 'CREDIT_WALLET_MISMATCH', 'CREDIT_DEBIT_MISMATCH',
+  // Task 3.10 W6: connection tests, coin valuation and manual coin purchases.
+  'CONNECTOR_TEST_INVALID', 'CONNECTOR_TEST_ENVIRONMENT', 'CONNECTOR_TEST_UNSUPPORTED', 'CONNECTOR_TEST_RATE_LIMITED',
+  'CREDIT_VALUATION_CHANGED',
 ] as const;
 export type ProcurementReason = typeof procurementReasons[number];
+
+// Task 3.10 W6: short Vietnamese text sent with the code for refusals any job-creating Admin path can meet
+// (batch purchase, manual queue). The Buyer path answers the Buyer through the Telegram bot's own text.
+export const procurementRefusalMessages: Partial<Record<ProcurementReason, string>> = {
+  CONNECTOR_BINDING_READ_ONLY: 'Kết nối chỉ có quyền đọc, không tạo được đơn mua',
+  CONNECTOR_BINDING_REVOKED: 'Kết nối của tài khoản đã bị thu hồi',
+  CONNECTOR_NOT_APPROVED: 'Phiên bản kết nối chưa được duyệt để mua',
+  CREDIT_INSUFFICIENT: 'Không đủ coin đã nạp',
+  CREDIT_VALUATION_CHANGED: 'Giá trị coin vừa thay đổi; hãy thử lại',
+};
 
 export class ProcurementRefusal extends HttpException {
   readonly reason: ProcurementReason | 'PROCUREMENT_UNAVAILABLE';
@@ -41,4 +54,7 @@ export class ProcurementRefusal extends HttpException {
     this.reason = known;
   }
   get code() { return 'procurement_' + this.reason.toLowerCase(); }
+  get publicMessage(): string | undefined {
+    return this.reason === 'PROCUREMENT_UNAVAILABLE' ? undefined : procurementRefusalMessages[this.reason];
+  }
 }

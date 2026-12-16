@@ -58,17 +58,23 @@ export const connectorRefusalMessages = {
   CREDIT_AMOUNT_INVALID: 'Số coin không hợp lệ',
   CREDIT_WALLET_MISMATCH: 'Ví không thuộc nhà cung cấp của đơn mua tay',
   CREDIT_DEBIT_MISMATCH: 'Đơn mua tay đã trừ coin với số khác',
+  CREDIT_VALUATION_CHANGED: 'Giá trị coin vừa thay đổi; hãy thử lại',
+  CONNECTOR_TEST_INVALID: 'Yêu cầu thử kết nối không hợp lệ',
+  CONNECTOR_TEST_ENVIRONMENT: 'Môi trường thử không khớp với nhà cung cấp',
+  CONNECTOR_TEST_UNSUPPORTED: 'Phiên bản này không hỗ trợ kiểu thử này',
+  CONNECTOR_TEST_RATE_LIMITED: 'Đã thử quá 10 lần trong một giờ; hãy chờ thêm',
 } as const satisfies Partial<Record<ProcurementReason, string>>;
 type ConnectorRefusal = keyof typeof connectorRefusalMessages;
 const badRequest = new Set<string>(['PROFILE_INVALID', 'CONNECTOR_DOCUMENT_INVALID', 'CONNECTOR_DOCUMENT_SECRET', 'CONNECTOR_DIGEST_INVALID',
   'CONNECTOR_CAPABILITIES_INVALID', 'CONNECTOR_HOSTS_INVALID', 'CONNECTOR_REVIEW_INVALID', 'CONNECTOR_CONFIRM_REQUIRED',
   'CONNECTOR_EVIDENCE_REQUIRED', 'CONNECTOR_SECRET_REF_INVALID', 'CREDIT_NATIVE_INVALID', 'CREDIT_TOPUP_INVALID',
-  'CREDIT_CORRECTION_INVALID', 'CREDIT_AMOUNT_INVALID']);
+  'CREDIT_CORRECTION_INVALID', 'CREDIT_AMOUNT_INVALID', 'CONNECTOR_TEST_INVALID']);
+const statusOf = (code: string) => code === 'CONNECTOR_TEST_RATE_LIMITED' ? 429 : badRequest.has(code) ? 400 : 409;
 
 function refuse(error: unknown): never {
   const message = error instanceof Error ? error.message : '';
   if (Object.hasOwn(connectorRefusalMessages, message) && (procurementReasons as readonly string[]).includes(message)) {
-    throw new ProcurementRefusal(message as ConnectorRefusal, badRequest.has(message) ? 400 : 409);
+    throw new ProcurementRefusal(message as ConnectorRefusal, statusOf(message));
   }
   businessError(error);
 }
@@ -79,6 +85,7 @@ async function call(c: PoolClient, sql: string, params: unknown[]) {
 const SECRET_REF = /^[a-z][a-z0-9._-]{2,63}$/;
 const REF = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 const environments = ['FIXTURE', 'SANDBOX', 'LIVE'];
+const testKinds = ['CONNECTION', 'CATALOG_PREVIEW'];
 const reviewKinds = ['READ_TEST_PASSED', 'READ_TEST_FAILED', 'APPROVED', 'REVOKED'];
 const scopes = ['READ', 'CREATE'];
 const MAX_DOCUMENT_BYTES = 65536;
@@ -259,6 +266,42 @@ export class ConnectorsAdmin {
       return { id: lotId, result, metadata: { entryId: String(result.id), nativeDeltaMinor: nativeDelta, vndDelta } };
     });
   }
+
+  // W6: the Admin only queues a connection test or catalog preview; the procurement worker runs it with the
+  // read-only executor (the worker stays the only supplier egress). Frozen contract for the dashboard.
+  async requestTest(actor: string, id: string, input: unknown) {
+    const revisionId = v.uuid(id);
+    const body = v.object(input, ['kind', 'environment', 'accountId', 'secretRef']);
+    const kind = v.enumeration(body.kind, testKinds);
+    const environment = v.enumeration(body.environment, environments);
+    const accountId = body.accountId === undefined || body.accountId === null ? null : v.uuid(body.accountId);
+    let secretRef: string | null = null;
+    if (body.secretRef !== undefined && body.secretRef !== null) {
+      if (typeof body.secretRef !== 'string' || !SECRET_REF.test(body.secretRef)) return v.invalid();
+      secretRef = body.secretRef;
+    }
+    if (!accountId && !secretRef) return v.invalid();
+    return auditedMutation(this.db, actor, 'procurement.connector.test.request', 'procurement_connector_revision', async c => {
+      const result = await call(c, 'SELECT public.procurement_connector_test_request($1,$2,$3,$4,$5,$6) AS result',
+        [actor, revisionId, kind, environment, accountId, secretRef]);
+      return { id: revisionId, result: { testId: result.testId, state: result.state },
+        metadata: { testId: result.testId, kind, environment, accountId, secretRef } };
+    });
+  }
+
+  getTest(actor: string, id: string) {
+    return this.read('SELECT public.procurement_connector_test_get($1,$2) AS result', [actor, v.uuid(id)]);
+  }
+
+  // W6: low-coin alert threshold in native minor units of the coin wallets (0 = off).
+  async setCreditLow(actor: string, input: unknown) {
+    const body = v.object(input, ['thresholdNativeMinor']);
+    const threshold = body.thresholdNativeMinor === '0' ? '0' : positive(body.thresholdNativeMinor);
+    return auditedMutation(this.db, actor, 'procurement.credit.low.set', 'procurement_spend_settings', async c => {
+      const result = await call(c, 'SELECT public.procurement_credit_low_set($1,$2) AS result', [actor, threshold]);
+      return { id: '00000000-0000-0000-0000-000000000000', result, metadata: { thresholdNativeMinor: threshold } };
+    });
+  }
 }
 
 @Controller('admin/procurement/connectors')
@@ -270,6 +313,11 @@ export class ConnectorsAdminController {
     return result;
   }
   @Get() list(@Req() r: AdminRequest) { return this.connectors.list(r.admin.id); }
+  @Get('tests/:testId') test(@Req() r: AdminRequest, @Param('testId') id: string) { return this.connectors.getTest(r.admin.id, id); }
+  @Post('revisions/:id/tests') requestTest(@Req() r: AdminRequest, @Param('id') id: string, @Body() b: unknown) {
+    return this.connectors.requestTest(r.admin.id, id, b);
+  }
+  @Post('credit/low') creditLow(@Req() r: AdminRequest, @Body() b: unknown) { return this.connectors.setCreditLow(r.admin.id, b); }
   @Get('wallets/:walletId/credit') credit(@Req() r: AdminRequest, @Param('walletId') id: string) { return this.connectors.credit(r.admin.id, id); }
   @Get(':profileId') detail(@Req() r: AdminRequest, @Param('profileId') id: string) { return this.connectors.detail(r.admin.id, id); }
   @Post() async create(@Req() r: AdminRequest, @Body() b: unknown, @Res({ passthrough: true }) res: Response) {

@@ -506,7 +506,7 @@ const connectorFunctions = [
   ['public.procurement_connector_detail(uuid,uuid)','admin',true],
   ['public.procurement_native_wallet_declare(uuid,uuid,text,integer)','admin',true],
   ['public.procurement_credit_topup(uuid,uuid,jsonb)','admin',true],
-  ['public.procurement_credit_correction(uuid,uuid,bigint,bigint,text)','admin',true],
+  ['public.procurement_credit_correction(uuid,uuid,uuid,bigint,bigint,text)','admin',true],
   ['public.procurement_credit_manual_debit(uuid,uuid,uuid,bigint)','admin',true],
   ['public.procurement_credit_summary(uuid,uuid)','admin',true],
   ['public.procurement_job_connector(uuid)','worker',true],
@@ -537,9 +537,19 @@ const connectorFunctions = [
   ['public.procurement_recheck_pin(text)','worker',true],
   ['public.procurement_connector_test_claim(text,integer)','worker',true],
   ['public.procurement_connector_test_finish(uuid,text,boolean,jsonb,jsonb)','worker',true],
+  // Task 3.10 W6 follow-up.
+  ['public.procurement_connector_request_limit(uuid)',null,false],
+  ['public.procurement_connector_request_error(text)',null,false],
+  ['public.procurement_resolution_coin(public.procurement_jobs,text,bigint,bigint)',null,false],
+  ['public.procurement_connector_quote_request(uuid,uuid,uuid,integer)','admin',true],
+  ['public.procurement_catalog_sync_request(uuid,uuid)','admin',true],
+  ['public.procurement_credit_resolve(uuid,uuid,uuid,jsonb)','admin',true],
+  ['public.procurement_resolution_credit(uuid,uuid)','admin',true],
+  ['public.procurement_connector_request_finish(uuid,text,boolean,jsonb)','worker',true],
+  ['public.procurement_connector_request_gate(uuid,text)','worker',true],
 ] as const;
 const connectorTables = ['procurement_native_wallets','procurement_connector_profiles','procurement_connector_revisions','procurement_connector_reviews','procurement_account_bindings','procurement_credit_lots','procurement_credit_entries',
-  'procurement_native_balances','procurement_connector_tests'];
+  'procurement_native_balances','procurement_connector_tests','procurement_credit_requests'];
 
 export function validateAdminPrivileges(pool: Queryable, requireTelegram = false, requirePayments = false, requireSelfService = false) {
   return validatePrivileges(pool,'admin',adminPolicy,requireTelegram,requirePayments,requireSelfService);
@@ -809,7 +819,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
         ('public.procurement_credit_entries','procurement_credit_entry_immutable','public.catalog_forbid_history_change()'),
         ('public.procurement_credit_entries','procurement_credit_entry_guard','public.procurement_credit_entry_guard()'),
         ('public.procurement_native_balances','procurement_native_balance_immutable','public.catalog_forbid_history_change()'),
-        ('public.procurement_jobs','procurement_credit_job_release','public.procurement_credit_job_release()')
+        ('public.procurement_jobs','procurement_credit_job_release','public.procurement_credit_job_release()'),
+        ('public.procurement_credit_requests','procurement_credit_request_immutable','public.catalog_forbid_history_change()')
       ) AS connector_guards WHERE $3)
     SELECT 1 FROM expected e
     LEFT JOIN pg_trigger t ON t.tgrelid=to_regclass(e.relation) AND t.tgname=e.trigger_name

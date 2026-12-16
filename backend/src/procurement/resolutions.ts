@@ -13,7 +13,11 @@ const actions = ['RELOOKUP', 'GOODS_RECEIVED', 'CHARGED_NO_GOODS', 'NOT_CHARGED'
 const evidenceKinds = ['SUPPLIER_ORDER', 'TRANSACTION', 'BALANCE', 'OTHER'];
 const refusals = ['ALREADY_RESOLVED', 'LIVE_WORKER_LEASE', 'RELOOKUP_ACTIVE', 'JOB_NOT_RESOLVABLE', 'HOLD_NOT_HELD',
   'RESOLUTION_REPLAY_MISMATCH', 'CHARGE_EVIDENCE_CONFLICT', 'BALANCE_EVIDENCE_REQUIRED', 'CHARGE_REQUIRED', 'GOODS_NOT_LINKED',
-  'GOODS_ALREADY_LINKED', 'SOURCE_VALIDATION_FAILED'];
+  'GOODS_ALREADY_LINKED', 'SOURCE_VALIDATION_FAILED',
+  // W6 follow-up: coin jobs.
+  'CREDIT_OVERRUN', 'CREDIT_NOT_HELD', 'CREDIT_REFUND_EXCEEDS', 'CREDIT_REQUEST_CONFLICT', 'CREDIT_AMOUNT_INVALID',
+  'CREDIT_SETTLEMENT_MISMATCH', 'CREDIT_WALLET_NOT_NATIVE'];
+const creditActions = ['CREDIT_SETTLE', 'CREDIT_RELEASE', 'CREDIT_REFUND'];
 
 const amount = (value: unknown, signed: boolean) => {
   if (value === undefined || value === null) return null;
@@ -30,7 +34,8 @@ const freeText = (value: unknown, min: number, max: number) => {
 function known(error: unknown) {
   const message = error instanceof Error ? error.message : '';
   if (refusals.includes(message) && (procurementReasons as readonly string[]).includes(message)) {
-    return new ProcurementRefusal(message, message === 'BALANCE_EVIDENCE_REQUIRED' || message === 'CHARGE_REQUIRED' ? 400 : 409);
+    return new ProcurementRefusal(message,
+      ['BALANCE_EVIDENCE_REQUIRED', 'CHARGE_REQUIRED', 'CREDIT_AMOUNT_INVALID'].includes(message) ? 400 : 409);
   }
   return error;
 }
@@ -67,14 +72,16 @@ export class ProcurementResolutions {
   async detail(actor: string, id: string) {
     const job = v.uuid(id);
     try {
-      const { rows: [row] } = await this.db.pool.query('SELECT public.procurement_resolution_detail($1,$2) AS result', [actor, job]);
-      return row.result;
+      const { rows: [row] } = await this.db.pool.query(
+        'SELECT public.procurement_resolution_detail($1,$2) AS result, public.procurement_resolution_credit($1,$2) AS coin', [actor, job]);
+      // W6 follow-up: coin wallet jobs carry their coin reservation ("coin đang giữ") and the credit actions that apply.
+      return row.result && typeof row.result === 'object' ? { ...row.result, coin: row.coin } : row.result;
     } catch (error) { businessError(error); }
   }
 
   async resolve(actor: string, id: string, input: unknown) {
     const job = v.uuid(id);
-    const body = v.object(input, ['requestId', 'action', 'note', 'evidence', 'chargeMinor', 'confirmNoCharge']);
+    const body = v.object(input, ['requestId', 'action', 'note', 'evidence', 'chargeMinor', 'nativeChargeMinor', 'confirmNoCharge']);
     const requestId = v.uuid(body.requestId);
     const action = v.enumeration(body.action, actions);
     const evidence = v.object(body.evidence, ['kind', 'ref', 'beforeMinor', 'afterMinor']);
@@ -83,6 +90,8 @@ export class ProcurementResolutions {
       evidence: { kind: v.enumeration(evidence.kind, evidenceKinds), ref: freeText(evidence.ref, 1, 300),
         beforeMinor: amount(evidence.beforeMinor, true), afterMinor: amount(evidence.afterMinor, true) },
       chargeMinor: amount(body.chargeMinor, false),
+      // W6 follow-up: the supplier debit in native minor units, for a coin wallet job.
+      nativeChargeMinor: amount(body.nativeChargeMinor, false),
       confirmNoCharge: body.confirmNoCharge === undefined ? false : v.boolean(body.confirmNoCharge),
     };
     if (/[\x00-\x1f\x7f]/.test(fields.evidence.ref)) return v.invalid();
@@ -91,8 +100,29 @@ export class ProcurementResolutions {
         [actor, job, requestId, JSON.stringify(fields)]);
       // Notes and evidence references stay in the immutable resolution record, not in the audit metadata.
       return { id: job, result, replayed: result.replayed, metadata: { resolutionId: result.id, action, outcome: result.outcome,
-        ...(fields.chargeMinor !== null && { chargeMinor: fields.chargeMinor }) } };
+        ...(fields.chargeMinor !== null && { chargeMinor: fields.chargeMinor }),
+        ...(fields.nativeChargeMinor !== null && { nativeChargeMinor: fields.nativeChargeMinor }) } };
     });
+  }
+
+  // W6 follow-up: explicit coin actions on one job, idempotent by requestId. CREDIT_SETTLE / CREDIT_RELEASE decide
+  // a coin reservation a closed job still holds; CREDIT_REFUND re-credits refunded native units at the settled rate.
+  async creditAction(actor: string, id: string, input: unknown) {
+    const job = v.uuid(id);
+    const body = v.object(input, ['requestId', 'action', 'nativeMinor', 'note']);
+    const requestId = v.uuid(body.requestId);
+    const action = v.enumeration(body.action, creditActions);
+    const nativeMinor = amount(body.nativeMinor, false);
+    if ((action === 'CREDIT_RELEASE') !== (nativeMinor === null) || nativeMinor === '0') return v.invalid();
+    const fields = { action, note: freeText(body.note, 3, 300), ...(nativeMinor !== null && { nativeMinor }) };
+    if (/[\x00-\x1f\x7f]/.test(fields.note)) return v.invalid();
+    return auditedMutation(this.db, actor, 'procurement.credit.' + action.toLowerCase().replace('credit_', ''), 'procurement_job',
+      async c => {
+        const result = await call(c, 'SELECT public.procurement_credit_resolve($1,$2,$3,$4) AS result',
+          [actor, job, requestId, JSON.stringify(fields)]);
+        return { id: job, result, replayed: result.replayed === true,
+          metadata: { requestId, action, ...(nativeMinor !== null && { nativeMinor }) } };
+      });
   }
 }
 
@@ -106,5 +136,8 @@ export class ProcurementResolutionsController {
   }
   @Post('jobs/:id/resolutions') resolve(@Req() r: AdminRequest, @Param('id') id: string, @Body() b: unknown) {
     return this.resolutions.resolve(r.admin.id, id, b);
+  }
+  @Post('jobs/:id/credit-actions') creditAction(@Req() r: AdminRequest, @Param('id') id: string, @Body() b: unknown) {
+    return this.resolutions.creditAction(r.admin.id, id, b);
   }
 }

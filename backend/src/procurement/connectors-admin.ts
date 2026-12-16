@@ -63,6 +63,7 @@ export const connectorRefusalMessages = {
   CONNECTOR_TEST_ENVIRONMENT: 'Môi trường thử không khớp với nhà cung cấp',
   CONNECTOR_TEST_UNSUPPORTED: 'Phiên bản này không hỗ trợ kiểu thử này',
   CONNECTOR_TEST_RATE_LIMITED: 'Đã thử quá 10 lần trong một giờ; hãy chờ thêm',
+  CREDIT_REQUEST_CONFLICT: 'Mã yêu cầu đã dùng cho nội dung khác',
 } as const satisfies Partial<Record<ProcurementReason, string>>;
 type ConnectorRefusal = keyof typeof connectorRefusalMessages;
 const badRequest = new Set<string>(['PROFILE_INVALID', 'CONNECTOR_DOCUMENT_INVALID', 'CONNECTOR_DOCUMENT_SECRET', 'CONNECTOR_DIGEST_INVALID',
@@ -255,15 +256,18 @@ export class ConnectorsAdmin {
 
   async correct(actor: string, id: string, input: unknown) {
     const lotId = v.uuid(id);
-    const body = v.object(input, ['nativeDeltaMinor', 'vndDelta', 'reason']);
+    // W6 follow-up: requestId (UUID) makes a correction idempotent: the same body replays the same entry.
+    const body = v.object(input, ['requestId', 'nativeDeltaMinor', 'vndDelta', 'reason']);
+    const requestId = v.uuid(body.requestId);
     const nativeDelta = signed(body.nativeDeltaMinor);
     const vndDelta = signed(body.vndDelta);
     if (nativeDelta === '0' && vndDelta === '0') return v.invalid();
     const reason = freeText(body.reason, 3, 300);
     return auditedMutation(this.db, actor, 'procurement.credit.correction', 'procurement_credit_lot', async c => {
-      const result = await call(c, 'SELECT public.procurement_credit_correction($1,$2,$3,$4,$5) AS result',
-        [actor, lotId, nativeDelta, vndDelta, reason]);
-      return { id: lotId, result, metadata: { entryId: String(result.id), nativeDeltaMinor: nativeDelta, vndDelta } };
+      const result = await call(c, 'SELECT public.procurement_credit_correction($1,$2,$3,$4,$5,$6) AS result',
+        [actor, lotId, requestId, nativeDelta, vndDelta, reason]);
+      return { id: lotId, result, replayed: result.replayed === true,
+        metadata: { entryId: String(result.id), requestId, nativeDeltaMinor: nativeDelta, vndDelta } };
     });
   }
 

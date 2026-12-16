@@ -32,6 +32,9 @@ export const procurementReasons = [
   // Task 3.10 W6: connection tests, coin valuation and manual coin purchases.
   'CONNECTOR_TEST_INVALID', 'CONNECTOR_TEST_ENVIRONMENT', 'CONNECTOR_TEST_UNSUPPORTED', 'CONNECTOR_TEST_RATE_LIMITED',
   'CREDIT_VALUATION_CHANGED',
+  // Task 3.10 W6 follow-up: queued quotes and syncs, credit request idempotency, coin closes and refunds.
+  'CREDIT_REQUEST_CONFLICT', 'CREDIT_NOT_HELD', 'CREDIT_REFUND_EXCEEDS', 'CREDIT_OVERRUN', 'CREDIT_JOB_CLOSED',
+  'CREDIT_SETTLEMENT_MISMATCH', 'CREDIT_NOT_RESERVED',
 ] as const;
 export type ProcurementReason = typeof procurementReasons[number];
 
@@ -43,6 +46,12 @@ export const procurementRefusalMessages: Partial<Record<ProcurementReason, strin
   CONNECTOR_NOT_APPROVED: 'Phiên bản kết nối chưa được duyệt để mua',
   CREDIT_INSUFFICIENT: 'Không đủ coin đã nạp',
   CREDIT_VALUATION_CHANGED: 'Giá trị coin vừa thay đổi; hãy thử lại',
+  EMERGENCY_CONNECTION_STOP: 'Đang dừng khẩn mọi kết nối',
+  CONNECTOR_TEST_RATE_LIMITED: 'Quá nhiều yêu cầu; hãy thử lại sau',
+  CREDIT_REQUEST_CONFLICT: 'Mã yêu cầu đã dùng cho nội dung khác',
+  CREDIT_NOT_HELD: 'Đơn không còn coin đang giữ',
+  CREDIT_REFUND_EXCEEDS: 'Số coin hoàn vượt số đã trừ',
+  CREDIT_OVERRUN: 'Số coin bị trừ vượt số đang giữ',
 };
 
 export class ProcurementRefusal extends HttpException {

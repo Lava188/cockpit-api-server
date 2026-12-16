@@ -31,6 +31,8 @@ test('3.10 W6: profiled connector, coin valuation, reservation and settlement th
   const base = 'http://127.0.0.1:' + await fixture.listen();
   t.after(() => fixture.close());
   const ledger = async () => (await fetch(base + '/__ledger')).json();
+  // Supplier traffic only (the fake records its own control and ledger reads too).
+  const supplierCalls = async () => (await ledger()).ledger.filter(row => !row.path.startsWith('/__')).length;
   const creates = async () => (await ledger()).ledger.filter(row => row.method === 'POST' && row.path.endsWith('/orders'));
 
   // Loopback copy of the real profile. The engine validates an HTTPS surrogate (as the worker's test transport
@@ -415,14 +417,236 @@ test('3.10 W6: profiled connector, coin valuation, reservation and settlement th
       [actor, revisionId, 'CONNECTION', 'FIXTURE', 'sky-world.partner']), /permission denied/);
   });
 
-  await t.test('pinned catalog sync reads through the READ-capable binding with the read-only executor', async () => {
+  // W6 follow-up item 2: the Admin process never contacts a profiled supplier. The sync is queued; the worker reads.
+  // Runs every queued request (older connection tests from the rate-limit scenario come first).
+  const drainRequests = async w => { let n = 0; while (await w.connectorTest()) n++; return n; };
+  await t.test('pinned catalog sync is queued for the worker; the Admin request makes no supplier call', async () => {
     const catalog = new ProcurementCatalog(session);
-    catalog.readOnly = pin => new ReadOnlyExecutor({ ...dependencies(bearer), ...pin });
-    const before = (await creates()).length;
-    const result = await catalog.syncCatalog(actor, supplierId);
-    assert.ok(result);
+    const buys = (await creates()).length;
+    const before = await supplierCalls();
+    const pending = await catalog.syncCatalog(actor, supplierId);
+    assert.deepEqual({ pending: pending.pending, kind: pending.kind, state: pending.state },
+      { pending: true, kind: 'CATALOG_SYNC', state: 'QUEUED' });
+    assert.equal(pending.pollPath, '/admin/procurement/connectors/tests/' + pending.requestId);
+    assert.equal(await supplierCalls(), before, 'the Admin request made no supplier call');
+    assert.ok(await drainRequests(makeWorker()) >= 1);
+    assert.ok(await supplierCalls() > before, 'the worker read the catalog');
+    const done = await connectors.getTest(actor, pending.requestId);
+    assert.equal(done.state, 'PASSED', JSON.stringify(done));
+    assert.equal(done.kind, 'CATALOG_SYNC');
+    assert.ok(done.result.sync, JSON.stringify(done.result));
     const item = await value(owner, 'SELECT row_to_json(c) AS result FROM procurement_catalog_items c WHERE supplier_id=$1 AND code=$2', [supplierId, SKU]);
     assert.ok(item, 'the pool key variant is in the catalog');
-    assert.equal((await creates()).length, before, 'catalog sync never purchases');
+    assert.equal((await creates()).length, buys, 'catalog sync never purchases');
+    assert.equal(Number(await value(owner, "SELECT count(*) AS result FROM admin_audit_logs WHERE action='procurement.catalog.sync.request'")), 1);
+    // A sync under the emergency stop is refused before anything is queued.
+    await owner.query('UPDATE procurement_controls SET emergency_connection_stop=true');
+    await assert.rejects(catalog.syncCatalog(actor, supplierId), error => error.reason === 'EMERGENCY_CONNECTION_STOP');
+    await owner.query('UPDATE procurement_controls SET emergency_connection_stop=false');
+    await assert.rejects(value(worker, 'SELECT procurement_catalog_sync_request($1,$2) AS result', [actor, supplierId]), /permission denied/);
+  });
+
+  await t.test('the Admin process never loads the profile transport, registry or executors', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const seen = new Set();
+    const stack = [path.resolve(__dirname, '../dist/main.js')];
+    const specifier = /(?:import|export)\s[^'"]*?from\s*['"](\.[^'"]+)['"]|import\s*\(\s*['"](\.[^'"]+)['"]\s*\)|import\s*['"](\.[^'"]+)['"]/g;
+    while (stack.length) {
+      const file = stack.pop();
+      if (seen.has(file)) continue;
+      seen.add(file);
+      for (const m of fs.readFileSync(file, 'utf8').matchAll(specifier)) stack.push(path.resolve(path.dirname(file), m[1] || m[2] || m[3]));
+    }
+    const loaded = [...seen].map(file => path.relative(path.resolve(__dirname, '../dist'), file).split(path.sep).join('/'));
+    assert.ok(loaded.includes('procurement/catalog.js') && loaded.includes('procurement/admin.js'), 'the walk reached the Admin services');
+    for (const forbidden of ['procurement/profile/transport/index.js', 'procurement/profile/registry.js', 'procurement/profile/read-only.js',
+      'procurement/profile/profiled-connector.js', 'procurement/worker.js']) {
+      assert.equal(loaded.includes(forbidden), false, forbidden + ' is reachable from the Admin entry point');
+    }
+    const source = fs.readFileSync(path.resolve(__dirname, '../dist/procurement/catalog.js'), 'utf8');
+    assert.doesNotMatch(source, /SecureTransport|createProfileTransport|ReadOnlyExecutor/);
+  });
+
+  // W6 follow-up item 1: an Admin quote for a profiled account is queued, run by the worker, valued in VND.
+  await t.test('Admin quote for a profiled account: queued, run by the worker, valued from coin and recorded', async () => {
+    const { ProcurementAdmin } = await import('../dist/procurement/admin.js');
+    const procurement = new ProcurementAdmin(session, {});
+    const before = await supplierCalls();
+    const pending = await procurement.quote(actor, { offerId, accountId, quantity: 1 });
+    assert.deepEqual({ pending: pending.pending, kind: pending.kind, state: pending.state }, { pending: true, kind: 'QUOTE', state: 'QUEUED' });
+    assert.equal(await supplierCalls(), before, 'the Admin request made no supplier call');
+    assert.equal((await connectors.getTest(actor, pending.requestId)).state, 'QUEUED');
+    const expected = await value(worker, 'SELECT procurement_credit_value($1,$2) AS result', [walletId, UNIT.toString()]);
+    assert.ok(await drainRequests(makeWorker()) >= 1);
+    const done = await connectors.getTest(actor, pending.requestId);
+    assert.equal(done.state, 'PASSED', JSON.stringify(done));
+    const quote = done.result.quote;
+    assert.equal(quote.currency, 'VND');
+    assert.equal(quote.totalMinor, expected.vndMinor, 'the VND total is the FIFO valuation of the native quote');
+    assert.equal(BigInt(quote.unitMinor) + BigInt(quote.feeMinor) - BigInt(quote.discountMinor), BigInt(quote.totalMinor));
+    assert.deepEqual({ currency: quote.native.currency, scale: quote.native.scale, total: quote.native.totalMinor },
+      { currency: 'COIN', scale: 6, total: UNIT.toString() });
+    const row = (await owner.query('SELECT * FROM procurement_quotes WHERE id=$1', [quote.id])).rows[0];
+    assert.equal(row.total_minor, quote.totalMinor);
+    assert.equal(row.requested_by, actor);
+    // The recorded quote is an ordinary Admin quote: a batch can be created from it.
+    await quiesce();
+    const batchResult = await value(admin, 'SELECT procurement_create_batch($1,$2,1,$3,$4,$5) AS result',
+      [actor, quote.id, '60000', 'VND', at(3600)]);
+    assert.equal(batchResult.state, 'PREPARING', JSON.stringify(batchResult));
+    await quiesce();
+    // Refusals at request time: bad quantity, emergency stop; a revoked binding is reported, not bypassed.
+    await assert.rejects(procurement.quote(actor, { offerId, accountId, quantity: 0 }), error => error.status === 400 || error.getStatus?.() === 400);
+    await owner.query('UPDATE procurement_controls SET emergency_connection_stop=true');
+    await assert.rejects(procurement.quote(actor, { offerId, accountId, quantity: 1 }), error => error.reason === 'EMERGENCY_CONNECTION_STOP');
+    await owner.query('UPDATE procurement_controls SET emergency_connection_stop=false');
+    // A supplier refusal finishes the request as FAILED with a fixed code and Vietnamese text, nothing recorded.
+    const quotes = Number(await value(owner, 'SELECT count(*) AS result FROM procurement_quotes', []));
+    const failing = await procurement.quote(actor, { offerId, accountId, quantity: 1 });
+    assert.ok(await drainRequests(makeWorker({ key: 'quote-wrong-key' })) >= 1);
+    const failed = await connectors.getTest(actor, failing.requestId);
+    assert.equal(failed.state, 'FAILED');
+    assert.equal(failed.result.errors[0].code, 'SUPPLIER_UNAVAILABLE');
+    assert.equal(failed.result.errors[0].message, 'Không đọc được từ nhà cung cấp');
+    assert.doesNotMatch(inspect(failed), /quote-wrong-key/);
+    assert.equal(Number(await value(owner, 'SELECT count(*) AS result FROM procurement_quotes', [])), quotes);
+    await resume();
+    // Every attempt passes the request gate: a binding revoked after queueing stops the quote before any send.
+    const queuedBefore = await procurement.quote(actor, { offerId, accountId, quantity: 1 });
+    await connectors.revokeBinding(actor, binding.id, { reason: 'Đổi khóa' });
+    const calls = await supplierCalls();
+    assert.ok(await drainRequests(makeWorker()) >= 1);
+    const blocked = await connectors.getTest(actor, queuedBefore.requestId);
+    assert.equal(blocked.state, 'FAILED');
+    assert.equal(blocked.result.errors[0].code, 'CONNECTOR_BINDING_REVOKED', JSON.stringify(blocked.result));
+    assert.equal(await supplierCalls(), calls, 'nothing was sent');
+    await assert.rejects(procurement.quote(actor, { offerId, accountId, quantity: 1 }), error => error.reason === 'CONNECTOR_BINDING_REVOKED');
+    binding = await connectors.activateBinding(actor, { accountId, revisionId, secretRef: 'sky-world.partner', scope: 'CREATE' });
+    await assert.rejects(value(worker, 'SELECT procurement_connector_quote_request($1,$2,$3,1) AS result', [actor, accountId, offerId]), /permission denied/);
+    await assert.rejects(value(admin, "SELECT procurement_connector_request_finish($1,'x',true,'{}') AS result", [pending.requestId]), /permission denied/);
+  });
+
+  // W6 follow-up items 3 and 5: Admin closes of coin jobs and later explicit coin actions.
+  const { ProcurementResolutions } = await import('../dist/procurement/resolutions.js');
+  const resolutions = new ProcurementResolutions(session);
+  async function reviewJob(native) {
+    await quiesce();
+    const id = await batch();
+    const reserved = await value(owner, 'SELECT procurement_credit_reserve($1,$2) AS result', [id, native.toString()]);
+    assert.equal(reserved.ok, true, JSON.stringify(reserved));
+    await owner.query(`UPDATE procurement_jobs SET state='RECONCILE_REVIEW',review_required=true,dispatch_prepared_at=clock_timestamp(),
+      dispatch_connector_revision=repeat('a',64),dispatch_quote='{"totalMinor":"20000"}',
+      last_reason='TEST_REVIEW',lease_owner=NULL,lease_expires_at=NULL WHERE id=$1`, [id]);
+    return id;
+  }
+  const dispute = extra => ({ requestId: randomUUID(), action: 'CHARGED_NO_GOODS', note: 'Nhà cung cấp đã trừ coin',
+    evidence: { kind: 'TRANSACTION', ref: 'sky-tx-1' }, ...extra });
+  const remaining = async () => BigInt(await value(owner, `SELECT sum(native_remaining)::text AS result
+    FROM procurement_credit_lot_balances($1)`, [walletId]));
+  let settledJob;
+
+  await t.test('coin close: a known native charge settles the coin reservation and is the VND charge; overrun refused', async () => {
+    const id = await reviewJob(5n * COIN);
+    await assert.rejects(resolutions.resolve(actor, id, dispute({ nativeChargeMinor: (6n * COIN).toString() })),
+      error => error.reason === 'CREDIT_OVERRUN');
+    assert.equal((await creditState(id)).state, 'RESERVED', 'a refused close changes nothing');
+    const body = dispute({ nativeChargeMinor: (3n * COIN).toString() });
+    const closed = await resolutions.resolve(actor, id, body);
+    assert.equal(closed.outcome, 'SUPPLIER_DISPUTE');
+    const state = await creditState(id);
+    assert.equal(state.state, 'SETTLED');
+    assert.equal(state.settledNativeMinor, (3n * COIN).toString());
+    assert.equal(closed.coin.state, 'SETTLED');
+    assert.equal(closed.hold.actualMinor, state.settledVndMinor, 'the hold settles at the FIFO VND cost of the native charge');
+    assert.equal((await job(id)).charged_minor, state.settledVndMinor);
+    assert.equal((await resolutions.resolve(actor, id, body)).replayed, true);
+    // A VND charge that disagrees with the native charge is refused.
+    const other = await reviewJob(5n * COIN);
+    await assert.rejects(resolutions.resolve(actor, other, dispute({ nativeChargeMinor: (1n * COIN).toString(), chargeMinor: '1' })),
+      error => error.reason === 'CHARGE_EVIDENCE_CONFLICT');
+    await resolutions.resolve(actor, other, dispute({ nativeChargeMinor: (1n * COIN).toString() }));
+    settledJob = id;
+  });
+
+  await t.test('coin close: NOT_CHARGED releases the coin reservation; a native charge with it is refused', async () => {
+    const id = await reviewJob(5n * COIN);
+    const before = await remaining();
+    const body = { requestId: randomUUID(), action: 'NOT_CHARGED', note: 'Không bị trừ', confirmNoCharge: true,
+      evidence: { kind: 'BALANCE', ref: 'sky-balance', beforeMinor: '100', afterMinor: '100' } };
+    await assert.rejects(resolutions.resolve(actor, id, { ...body, requestId: randomUUID(), nativeChargeMinor: '1' }),
+      error => error.reason === 'CHARGE_EVIDENCE_CONFLICT');
+    const closed = await resolutions.resolve(actor, id, body);
+    assert.equal(closed.outcome, 'NOT_CHARGED');
+    assert.equal((await creditState(id)).state, 'RELEASED');
+    assert.equal(await remaining(), before + 5n * COIN);
+    assert.equal((await hold(id)).state, 'RELEASED');
+  });
+
+  await t.test('coin close: a dispute with an unknown native charge keeps the coin visibly held until an explicit action', async () => {
+    const id = await reviewJob(5n * COIN);
+    await assert.rejects(resolutions.resolve(actor, id, { requestId: randomUUID(), action: 'GOODS_RECEIVED', note: 'Đã nhận hàng',
+      evidence: { kind: 'SUPPLIER_ORDER', ref: 'sky-order' }, chargeMinor: '7000' }), error => error.reason === 'CHARGE_REQUIRED');
+    const closed = await resolutions.resolve(actor, id, dispute({ chargeMinor: '7000' }));
+    assert.equal(closed.state, 'CLOSED');
+    assert.equal(closed.coin.state, 'RESERVED', 'the coin reservation is kept');
+    assert.equal((await hold(id)).state, 'SETTLED');
+    const detail = await resolutions.detail(actor, id);
+    assert.equal(detail.coin.held, true);
+    assert.equal(detail.coin.label, 'coin đang giữ');
+    assert.equal(detail.coin.openNativeMinor, (5n * COIN).toString());
+    assert.deepEqual(detail.coin.eligibleActions, ['CREDIT_SETTLE', 'CREDIT_RELEASE']);
+    const alert = (await alerts('CREDIT_HELD')).find(a => a.job_id === id);
+    assert.ok(alert, 'never a silent orphan reservation');
+    assert.match(renderAlert({ id: alert.id, kind: alert.kind, reason: alert.reason, payload: alert.payload }), /coin vẫn đang giữ/);
+    // The later explicit action settles it; replay returns the same result; a different body is refused.
+    const action = { requestId: randomUUID(), action: 'CREDIT_SETTLE', nativeMinor: (4n * COIN).toString(), note: 'Đối soát xong' };
+    await assert.rejects(resolutions.creditAction(actor, id, { ...action, requestId: randomUUID(), nativeMinor: (6n * COIN).toString() }),
+      error => error.reason === 'CREDIT_OVERRUN');
+    const settled = await resolutions.creditAction(actor, id, action);
+    assert.equal(settled.replayed, false);
+    assert.equal(settled.state.state, 'SETTLED');
+    assert.equal(settled.state.settledNativeMinor, (4n * COIN).toString());
+    assert.equal((await resolutions.creditAction(actor, id, action)).replayed, true);
+    await assert.rejects(resolutions.creditAction(actor, id, { ...action, note: 'Nội dung khác' }), error => error.reason === 'CREDIT_REQUEST_CONFLICT');
+    await assert.rejects(resolutions.creditAction(actor, id, { ...action, requestId: randomUUID() }), error => error.reason === 'CREDIT_NOT_HELD');
+    assert.equal((await resolutions.detail(actor, id)).coin.held, false);
+    assert.equal(Number(await value(owner, "SELECT count(*) AS result FROM admin_audit_logs WHERE action='procurement.credit.settle'")), 1);
+    // The same path can release instead.
+    const kept = await reviewJob(5n * COIN);
+    await resolutions.resolve(actor, kept, dispute({ chargeMinor: '7000' }));
+    const before = await remaining();
+    const released = await resolutions.creditAction(actor, kept, { requestId: randomUUID(), action: 'CREDIT_RELEASE', note: 'Không bị trừ coin' });
+    assert.equal(released.state.state, 'RELEASED');
+    assert.equal(await remaining(), before + 5n * COIN);
+    // An open (unresolved) job cannot be decided this way.
+    const open = await reviewJob(5n * COIN);
+    await assert.rejects(resolutions.creditAction(actor, open, { requestId: randomUUID(), action: 'CREDIT_RELEASE', note: 'Thử trả coin' }),
+      error => error.reason === 'CREDIT_NOT_HELD');
+    await assert.rejects(value(worker, 'SELECT procurement_credit_resolve($1,$2,$3,$4) AS result', [actor, id, randomUUID(), {}]), /permission denied/);
+  });
+
+  await t.test('CREDIT_REFUND re-credits a lot at the settled rate of the job, idempotently, never above the settled amount', async () => {
+    const id = settledJob;
+    const state = await creditState(id);
+    const before = await remaining();
+    const action = { requestId: randomUUID(), action: 'CREDIT_REFUND', nativeMinor: (1n * COIN).toString(), note: 'NCC hoàn 1 coin' };
+    const refunded = await resolutions.creditAction(actor, id, action);
+    const expectedVnd = BigInt(state.settledVndMinor) / 3n; // one third of the slice, rounded down
+    assert.equal(refunded.credit.vndMinor, expectedVnd.toString());
+    assert.equal(refunded.state.refundedNativeMinor, (1n * COIN).toString());
+    assert.equal(await remaining(), before + 1n * COIN);
+    assert.equal((await resolutions.creditAction(actor, id, action)).replayed, true);
+    assert.equal(await remaining(), before + 1n * COIN, 'a replay re-credits nothing');
+    await assert.rejects(resolutions.creditAction(actor, id, { ...action, nativeMinor: (2n * COIN).toString() }),
+      error => error.reason === 'CREDIT_REQUEST_CONFLICT');
+    await assert.rejects(resolutions.creditAction(actor, id, { ...action, requestId: randomUUID(), nativeMinor: (3n * COIN).toString() }),
+      error => error.reason === 'CREDIT_REFUND_EXCEEDS');
+    const rest = await resolutions.creditAction(actor, id, { ...action, requestId: randomUUID(), nativeMinor: (2n * COIN).toString() });
+    assert.equal(BigInt(rest.credit.vndMinor) + expectedVnd, BigInt(state.settledVndMinor), 'the last slice returns the exact remainder');
+    assert.equal((await resolutions.detail(actor, id)).coin.eligibleActions.length, 0);
+    const report = await value(owner, 'SELECT procurement_credit_summary($1,$2) AS result', [actor, walletId]);
+    assert.equal(report.reconciliation.vndBalanced, true);
+    assert.equal(report.reconciliation.nativeBalanced, true);
   });
 });

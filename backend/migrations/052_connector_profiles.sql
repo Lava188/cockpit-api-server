@@ -555,22 +555,28 @@ FOR EACH ROW EXECUTE FUNCTION public.catalog_forbid_history_change();
 CREATE TABLE public.procurement_credit_entries (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   lot_id uuid NOT NULL REFERENCES public.procurement_credit_lots,
-  kind text NOT NULL CHECK (kind IN ('RESERVE','RELEASE','SETTLE','MANUAL_DEBIT','CORRECTION')),
+  kind text NOT NULL CHECK (kind IN ('RESERVE','RELEASE','SETTLE','MANUAL_DEBIT','CORRECTION','REFUND')),
   job_id uuid REFERENCES public.procurement_jobs,
   manual_purchase_id uuid REFERENCES public.procurement_manual_purchases,
   native_minor bigint NOT NULL,
   vnd_minor bigint NOT NULL,
   reason text CHECK (reason IS NULL OR (length(reason) BETWEEN 3 AND 300 AND reason !~ '[[:cntrl:]]')),
   actor uuid REFERENCES public.admin_users,
+  -- W6 follow-up: the Admin request that wrote a CORRECTION or REFUND entry (idempotency key).
+  request_id uuid,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  CHECK ((request_id IS NOT NULL)=(kind IN ('CORRECTION','REFUND'))),
   CHECK (CASE kind
     WHEN 'CORRECTION' THEN job_id IS NULL AND manual_purchase_id IS NULL AND actor IS NOT NULL AND reason IS NOT NULL
       AND (native_minor<>0 OR vnd_minor<>0)
+    WHEN 'REFUND' THEN job_id IS NOT NULL AND manual_purchase_id IS NULL AND actor IS NOT NULL AND reason IS NOT NULL
+      AND native_minor>0 AND vnd_minor>=0
     WHEN 'MANUAL_DEBIT' THEN job_id IS NULL AND manual_purchase_id IS NOT NULL AND actor IS NOT NULL AND native_minor<0 AND vnd_minor<=0
     WHEN 'RELEASE' THEN job_id IS NOT NULL AND manual_purchase_id IS NULL AND native_minor>0 AND vnd_minor>=0
     ELSE job_id IS NOT NULL AND manual_purchase_id IS NULL AND native_minor<0 AND vnd_minor<=0 END)
 );
 CREATE INDEX procurement_credit_entry_lot ON public.procurement_credit_entries(lot_id);
+CREATE UNIQUE INDEX procurement_credit_entry_request ON public.procurement_credit_entries(request_id,lot_id) WHERE request_id IS NOT NULL;
 CREATE INDEX procurement_credit_entry_job ON public.procurement_credit_entries(job_id) WHERE job_id IS NOT NULL;
 CREATE INDEX procurement_credit_entry_manual ON public.procurement_credit_entries(manual_purchase_id) WHERE manual_purchase_id IS NOT NULL;
 CREATE TRIGGER procurement_credit_entry_immutable BEFORE UPDATE OR DELETE ON public.procurement_credit_entries
@@ -653,7 +659,9 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
       -sum(e.native_minor) FILTER (WHERE e.kind IN ('RESERVE','RELEASE')) AS open_native,
       -sum(e.vnd_minor) FILTER (WHERE e.kind IN ('RESERVE','RELEASE')) AS open_vnd,
       -sum(e.native_minor) FILTER (WHERE e.kind='SETTLE') AS settled_native,
-      -sum(e.vnd_minor) FILTER (WHERE e.kind='SETTLE') AS settled_vnd
+      -sum(e.vnd_minor) FILTER (WHERE e.kind='SETTLE') AS settled_vnd,
+      sum(e.native_minor) FILTER (WHERE e.kind='REFUND') AS refunded_native,
+      sum(e.vnd_minor) FILTER (WHERE e.kind='REFUND') AS refunded_vnd
     FROM public.procurement_credit_entries e JOIN public.procurement_credit_lots l ON l.id=e.lot_id
     WHERE e.job_id=job_key AND e.id>=(SELECT id FROM round_start) GROUP BY e.lot_id,l.credited_at)
   SELECT CASE WHEN count(*)=0 THEN NULL ELSE jsonb_build_object(
@@ -661,6 +669,7 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
     'nativeMinor',coalesce(sum(reserved_native),0)::text,'vndMinor',coalesce(sum(reserved_vnd),0)::text,
     'openNativeMinor',coalesce(sum(open_native),0)::text,'openVndMinor',coalesce(sum(open_vnd),0)::text,
     'settledNativeMinor',coalesce(sum(settled_native),0)::text,'settledVndMinor',coalesce(sum(settled_vnd),0)::text,
+    'refundedNativeMinor',coalesce(sum(refunded_native),0)::text,'refundedVndMinor',coalesce(sum(refunded_vnd),0)::text,
     'state',CASE WHEN coalesce(sum(open_native),0)>0 THEN 'RESERVED'
       WHEN bool_or(settled_native IS NOT NULL) THEN 'SETTLED' ELSE 'RELEASED' END,
     'allocations',jsonb_agg(jsonb_build_object('lotId',lot_id,'nativeMinor',coalesce(reserved_native,0)::text,
@@ -799,28 +808,43 @@ BEGIN
     'nativeCurrency',n.native_currency,'nativeScale',n.native_scale,'replayed',existing.id IS NOT NULL);
 END $$;
 
-CREATE FUNCTION public.procurement_credit_correction(actor uuid, lot_key uuid, native_delta bigint, vnd_delta bigint, reason text)
+-- W6 follow-up: request_key is a required idempotency key. The same request with the same body returns the same
+-- entry; any other body (or a key already used by another credit request) is refused.
+CREATE FUNCTION public.procurement_credit_correction(actor uuid, lot_key uuid, request_key uuid, native_delta bigint,
+  vnd_delta bigint, reason text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE l public.procurement_credit_lots; b record; clean text := btrim(reason); created public.procurement_credit_entries;
+  prior public.procurement_credit_entries;
 BEGIN
   PERFORM public.procurement_admin_actor(actor);
-  IF native_delta IS NULL OR vnd_delta IS NULL OR (native_delta=0 AND vnd_delta=0)
+  IF request_key IS NULL OR native_delta IS NULL OR vnd_delta IS NULL OR (native_delta=0 AND vnd_delta=0)
     OR clean IS NULL OR length(clean) NOT BETWEEN 3 AND 300 OR clean ~ '[[:cntrl:]]' THEN
     RAISE EXCEPTION 'CREDIT_CORRECTION_INVALID' USING ERRCODE='22023';
   END IF;
   SELECT * INTO l FROM public.procurement_credit_lots WHERE id=lot_key;
   IF l.id IS NULL THEN RAISE EXCEPTION 'Lot not found' USING ERRCODE='P0002'; END IF;
   PERFORM public.procurement_credit_lock(l.wallet_id);
+  SELECT * INTO prior FROM public.procurement_credit_entries WHERE request_id=request_key ORDER BY id LIMIT 1;
+  IF prior.id IS NOT NULL OR EXISTS (SELECT 1 FROM public.procurement_credit_requests r WHERE r.request_id=request_key) THEN
+    IF prior.kind IS DISTINCT FROM 'CORRECTION' OR prior.lot_id<>l.id OR prior.native_minor<>native_delta
+      OR prior.vnd_minor<>vnd_delta OR prior.reason IS DISTINCT FROM clean THEN
+      RAISE EXCEPTION 'CREDIT_REQUEST_CONFLICT' USING ERRCODE='55000';
+    END IF;
+    SELECT * INTO STRICT b FROM public.procurement_credit_lot_balances(l.wallet_id) x WHERE x.lot_id=l.id;
+    RETURN jsonb_build_object('id',prior.id,'lotId',l.id,'requestId',request_key,'nativeDeltaMinor',native_delta::text,
+      'vndDelta',vnd_delta::text,'nativeRemainingMinor',b.native_remaining::text,'vndRemaining',b.vnd_remaining::text,'replayed',true);
+  END IF;
   SELECT * INTO STRICT b FROM public.procurement_credit_lot_balances(l.wallet_id) x WHERE x.lot_id=l.id;
   -- Never negative; never VND left on a lot without native units to carry it.
   IF b.native_remaining+native_delta<0 OR b.vnd_remaining+vnd_delta<0
     OR (b.native_remaining+native_delta=0 AND b.vnd_remaining+vnd_delta>0) THEN
     RAISE EXCEPTION 'CREDIT_NEGATIVE' USING ERRCODE='55000';
   END IF;
-  INSERT INTO public.procurement_credit_entries(lot_id,kind,native_minor,vnd_minor,reason,actor)
-  VALUES(l.id,'CORRECTION',native_delta,vnd_delta,clean,actor) RETURNING * INTO created;
-  RETURN jsonb_build_object('id',created.id,'lotId',l.id,'nativeDeltaMinor',native_delta::text,'vndDelta',vnd_delta::text,
-    'nativeRemainingMinor',(b.native_remaining+native_delta)::text,'vndRemaining',(b.vnd_remaining+vnd_delta)::text);
+  INSERT INTO public.procurement_credit_entries(lot_id,kind,native_minor,vnd_minor,reason,actor,request_id)
+  VALUES(l.id,'CORRECTION',native_delta,vnd_delta,clean,actor,request_key) RETURNING * INTO created;
+  RETURN jsonb_build_object('id',created.id,'lotId',l.id,'requestId',request_key,'nativeDeltaMinor',native_delta::text,
+    'vndDelta',vnd_delta::text,'nativeRemainingMinor',(b.native_remaining+native_delta)::text,
+    'vndRemaining',(b.vnd_remaining+vnd_delta)::text,'replayed',false);
 END $$;
 
 CREATE FUNCTION public.procurement_credit_manual_debit(actor uuid, purchase_key uuid, wallet_key uuid, native_amount bigint)
@@ -877,8 +901,11 @@ BEGIN
       coalesce(sum(e.vnd_minor) FILTER (WHERE e.kind='CORRECTION'),0)::bigint AS corr_vnd,
       coalesce(-sum(e.native_minor) FILTER (WHERE e.kind IN ('RESERVE','RELEASE')),0)::bigint AS open_native,
       coalesce(-sum(e.vnd_minor) FILTER (WHERE e.kind IN ('RESERVE','RELEASE')),0)::bigint AS open_vnd,
-      coalesce(-sum(e.native_minor) FILTER (WHERE e.kind='SETTLE'),0)::bigint AS settled_native,
-      coalesce(-sum(e.vnd_minor) FILTER (WHERE e.kind='SETTLE'),0)::bigint AS settled_vnd,
+      -- W6 follow-up: an Admin CREDIT_REFUND (REFUND, > 0) reduces the consumed cost of its lot.
+      coalesce(-sum(e.native_minor) FILTER (WHERE e.kind IN ('SETTLE','REFUND')),0)::bigint AS settled_native,
+      coalesce(-sum(e.vnd_minor) FILTER (WHERE e.kind IN ('SETTLE','REFUND')),0)::bigint AS settled_vnd,
+      coalesce(sum(e.native_minor) FILTER (WHERE e.kind='REFUND'),0)::bigint AS refunded_native,
+      coalesce(sum(e.vnd_minor) FILTER (WHERE e.kind='REFUND'),0)::bigint AS refunded_vnd,
       coalesce(-sum(e.native_minor) FILTER (WHERE e.kind='MANUAL_DEBIT'),0)::bigint AS manual_native,
       coalesce(-sum(e.vnd_minor) FILTER (WHERE e.kind='MANUAL_DEBIT'),0)::bigint AS manual_vnd,
       (l.native_credited_minor+coalesce(sum(e.native_minor),0))::bigint AS remaining_native,
@@ -893,6 +920,7 @@ BEGIN
       'correctionNativeMinor',p.corr_native::text,'correctionVnd',p.corr_vnd::text,
       'reservedNativeMinor',p.open_native::text,'reservedVnd',p.open_vnd::text,
       'settledNativeMinor',p.settled_native::text,'settledVnd',p.settled_vnd::text,
+      'refundedNativeMinor',p.refunded_native::text,'refundedVnd',p.refunded_vnd::text,
       'manualNativeMinor',p.manual_native::text,'manualVnd',p.manual_vnd::text,
       'remainingNativeMinor',p.remaining_native::text,'remainingVnd',p.remaining_vnd::text) ORDER BY p.credited_at,p.id),'[]'),
     coalesce(sum(p.vnd_paid),0)::bigint, coalesce(sum(p.native_credited_minor),0)::bigint,
@@ -1519,7 +1547,13 @@ CREATE TABLE public.procurement_connector_tests (
   environment text NOT NULL CHECK (environment IN ('FIXTURE','SANDBOX','LIVE')),
   account_id uuid REFERENCES public.procurement_accounts,
   secret_ref text COLLATE "C" NOT NULL CHECK (secret_ref ~ '^[a-z][a-z0-9._-]{2,63}$'),
-  kind text NOT NULL CHECK (kind IN ('CONNECTION','CATALOG_PREVIEW')),
+  -- W6 follow-up: QUOTE and CATALOG_SYNC are Admin quotes and catalog syncs of profiled suppliers. The Admin only
+  -- queues them; the worker (the only supplier egress) reads the supplier and records the result.
+  kind text NOT NULL CHECK (kind IN ('CONNECTION','CATALOG_PREVIEW','QUOTE','CATALOG_SYNC')),
+  offer_id uuid REFERENCES public.procurement_offers,
+  quantity integer CHECK (quantity IS NULL OR quantity BETWEEN 1 AND 1000),
+  result jsonb CHECK (result IS NULL OR (jsonb_typeof(result)='object' AND octet_length(result::text)<=16384
+    AND public.procurement_connector_secret_free(result))),
   state text NOT NULL DEFAULT 'QUEUED' CHECK (state IN ('QUEUED','RUNNING','PASSED','FAILED','EXPIRED')),
   summary jsonb CHECK (summary IS NULL OR (jsonb_typeof(summary)='object' AND octet_length(summary::text)<=16384
     AND public.procurement_connector_secret_free(summary))),
@@ -1533,7 +1567,8 @@ CREATE TABLE public.procurement_connector_tests (
   lease_until timestamptz,
   CHECK ((state IN ('PASSED','FAILED','EXPIRED'))=(finished_at IS NOT NULL)),
   CHECK ((lease_owner IS NULL)=(lease_until IS NULL)),
-  CHECK (state='RUNNING' OR lease_owner IS NULL)
+  CHECK (state='RUNNING' OR lease_owner IS NULL),
+  CHECK ((kind='QUOTE')=(offer_id IS NOT NULL AND quantity IS NOT NULL AND account_id IS NOT NULL))
 );
 CREATE INDEX procurement_connector_test_queue ON public.procurement_connector_tests(created_at,id) WHERE state IN ('QUEUED','RUNNING');
 CREATE INDEX procurement_connector_test_revision ON public.procurement_connector_tests(revision_id,created_at);
@@ -1547,7 +1582,7 @@ $$;
 CREATE FUNCTION public.procurement_connector_test_json(t public.procurement_connector_tests) RETURNS jsonb
 LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
   SELECT jsonb_build_object('testId',t.id,'kind',t.kind,'state',t.state,'environment',t.environment,
-    'summary',t.summary,'preview',t.preview,'createdAt',t.created_at,'finishedAt',t.finished_at);
+    'summary',t.summary,'preview',t.preview,'result',t.result,'createdAt',t.created_at,'finishedAt',t.finished_at);
 $$;
 
 CREATE FUNCTION public.procurement_connector_test_request(actor uuid, revision_key uuid, test_kind text, env text,
@@ -1583,7 +1618,7 @@ BEGIN
   END IF;
   IF chosen IS NULL THEN RAISE EXCEPTION 'CONNECTOR_SECRET_REF_INVALID' USING ERRCODE='22023'; END IF;
   PERFORM public.procurement_connector_tests_expire();
-  IF (SELECT count(*) FROM public.procurement_connector_tests WHERE revision_id=r.id
+  IF (SELECT count(*) FROM public.procurement_connector_tests WHERE revision_id=r.id AND kind IN ('CONNECTION','CATALOG_PREVIEW')
       AND created_at>clock_timestamp()-interval '1 hour')>=10 THEN
     RAISE EXCEPTION 'CONNECTOR_TEST_RATE_LIMITED' USING ERRCODE='55000';
   END IF;
@@ -1622,7 +1657,12 @@ BEGIN
   SELECT s2.* INTO STRICT s FROM public.procurement_suppliers s2 JOIN public.procurement_connector_profiles p ON p.supplier_id=s2.id
     WHERE p.id=r.profile_id;
   RETURN jsonb_build_object('testId',t.id,'kind',t.kind,'environment',t.environment,'revisionId',r.id,'digest',r.digest,
-    'document',r.document,'secretRef',t.secret_ref,
+    'document',r.document,'secretRef',t.secret_ref,'quantity',t.quantity,
+    'sku',(SELECT o.sku FROM public.procurement_offers o WHERE o.id=t.offer_id),
+    'offerCurrency',(SELECT o.currency FROM public.procurement_offers o WHERE o.id=t.offer_id),
+    'walletId',(SELECT a.wallet_id FROM public.procurement_accounts a WHERE a.id=t.account_id),
+    'native',(SELECT jsonb_build_object('currency',n.native_currency,'scale',n.native_scale) FROM public.procurement_accounts a
+      JOIN public.procurement_native_wallets n ON n.wallet_id=a.wallet_id WHERE a.id=t.account_id),
     'target',jsonb_build_object('supplier',s.code,'connector',s.connector,'environment',s.environment,
       'account',coalesce((SELECT a.external_ref FROM public.procurement_accounts a WHERE a.id=t.account_id),''),
       'wallet',coalesce((SELECT w.external_ref FROM public.procurement_accounts a JOIN public.procurement_wallets w ON w.id=a.wallet_id
@@ -1640,7 +1680,9 @@ BEGIN
   IF passed IS NULL THEN RAISE EXCEPTION 'CONNECTOR_TEST_INVALID' USING ERRCODE='22023'; END IF;
   PERFORM public.procurement_connector_tests_expire();
   SELECT * INTO t FROM public.procurement_connector_tests WHERE id=test_key FOR UPDATE;
-  IF t.id IS NULL OR t.state<>'RUNNING' OR t.lease_owner IS DISTINCT FROM worker THEN RETURN false; END IF;
+  IF t.id IS NULL OR t.state<>'RUNNING' OR t.lease_owner IS DISTINCT FROM worker OR t.kind NOT IN ('CONNECTION','CATALOG_PREVIEW') THEN
+    RETURN false;
+  END IF;
   UPDATE public.procurement_connector_tests SET state=CASE WHEN passed THEN 'PASSED' ELSE 'FAILED' END,summary=result_summary,
     preview=CASE WHEN t.kind='CATALOG_PREVIEW' THEN result_preview END,finished_at=clock_timestamp(),lease_owner=NULL,lease_until=NULL
   WHERE id=t.id;
@@ -1663,7 +1705,7 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
       'topupCashVnd',coalesce((SELECT sum(l.vnd_paid) FROM public.procurement_credit_lots l WHERE l.wallet_id=n.wallet_id
         AND (l.credited_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date=day),0)::text,
       'consumedCostVnd',coalesce((SELECT -sum(e.vnd_minor) FROM public.procurement_credit_entries e
-        JOIN public.procurement_credit_lots l ON l.id=e.lot_id WHERE l.wallet_id=n.wallet_id AND e.kind IN ('SETTLE','MANUAL_DEBIT')
+        JOIN public.procurement_credit_lots l ON l.id=e.lot_id WHERE l.wallet_id=n.wallet_id AND e.kind IN ('SETTLE','MANUAL_DEBIT','REFUND')
         AND (e.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date=day),0)::text,
       'remainingNativeMinor',(SELECT coalesce(sum(b.native_remaining),0) FROM public.procurement_credit_lot_balances(n.wallet_id) b)::text,
       'remainingVnd',(SELECT coalesce(sum(b.vnd_remaining),0) FROM public.procurement_credit_lot_balances(n.wallet_id) b)::text) AS item
@@ -1719,6 +1761,501 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------------
+-- ---------------------------------------------------------------------------
+-- Task 3.10 W6 follow-up.
+-- 1/2. Admin quotes and catalog syncs of profiled suppliers run through the worker queue (QUOTE, CATALOG_SYNC):
+--      the Admin process never contacts a profiled supplier.
+-- 3.   Admin closes of coin jobs settle, release or (dispute with unknown native charge) visibly keep the coin
+--      reservation; later explicit Admin credit actions settle or release it.
+-- 4.   Credit corrections are idempotent by request id (above).
+-- 5.   CREDIT_REFUND re-credits a lot after a settlement at the settled rate of the job's slices.
+-- ---------------------------------------------------------------------------
+
+-- The Admin quote path needs to know whether the account is profiled (any binding, active or revoked).
+CREATE OR REPLACE FUNCTION public.procurement_quote_target(account_key uuid, offer_key uuid) RETURNS jsonb
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+  SELECT public.procurement_connection_target(a.id)||jsonb_build_object('sku',o.sku,'offerCurrency',o.currency,
+    'purchaseMode',s.purchase_mode,'minQuantity',c.min_quantity,'maxQuantity',c.max_quantity,
+    'pinned',EXISTS (SELECT 1 FROM public.procurement_account_bindings b WHERE b.account_id=a.id))
+  FROM public.procurement_accounts a JOIN public.procurement_offers o ON o.supplier_id=a.supplier_id
+  JOIN public.procurement_suppliers s ON s.id=o.supplier_id
+  LEFT JOIN public.procurement_catalog_items c ON c.id=o.catalog_item_id
+  WHERE a.id=account_key AND o.id=offer_key;
+$$;
+
+-- Supplier reads queued by the Admin: at most 60 quotes and syncs per revision and hour.
+CREATE FUNCTION public.procurement_connector_request_limit(revision_key uuid) RETURNS void
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+  PERFORM 1 FROM public.procurement_connector_revisions WHERE id=revision_key FOR UPDATE;
+  PERFORM public.procurement_connector_tests_expire();
+  IF (SELECT count(*) FROM public.procurement_connector_tests WHERE revision_id=revision_key AND kind IN ('QUOTE','CATALOG_SYNC')
+      AND created_at>clock_timestamp()-interval '1 hour')>=60 THEN
+    RAISE EXCEPTION 'CONNECTOR_TEST_RATE_LIMITED' USING ERRCODE='55000';
+  END IF;
+END $$;
+
+-- Admin: queue a quote for a profiled account. It is read with the account's own active binding (READ approval
+-- required); the worker values a native quote in VND and records it as an ordinary procurement quote.
+CREATE FUNCTION public.procurement_connector_quote_request(actor uuid, account_key uuid, offer_key uuid, qty integer) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE a public.procurement_accounts; o public.procurement_offers; s public.procurement_suppliers;
+  b public.procurement_account_bindings; created public.procurement_connector_tests;
+BEGIN
+  PERFORM public.procurement_admin_actor(actor);
+  SELECT * INTO a FROM public.procurement_accounts WHERE id=account_key;
+  SELECT * INTO o FROM public.procurement_offers WHERE id=offer_key;
+  IF a.id IS NULL OR o.id IS NULL OR a.supplier_id<>o.supplier_id THEN RAISE EXCEPTION 'Quote unavailable' USING ERRCODE='P0002'; END IF;
+  SELECT * INTO STRICT s FROM public.procurement_suppliers WHERE id=a.supplier_id;
+  IF s.purchase_mode='MANUAL' THEN RAISE EXCEPTION 'MANUAL_SUPPLIER' USING ERRCODE='23514'; END IF;
+  IF qty IS NULL OR NOT public.procurement_offer_quantity_allowed(o.id,qty) THEN
+    RAISE EXCEPTION 'QUANTITY_OUT_OF_RANGE' USING ERRCODE='23514';
+  END IF;
+  IF (SELECT emergency_connection_stop FROM public.procurement_controls WHERE singleton) THEN
+    RAISE EXCEPTION 'EMERGENCY_CONNECTION_STOP' USING ERRCODE='55000';
+  END IF;
+  SELECT * INTO b FROM public.procurement_account_bindings WHERE account_id=a.id AND revoked_at IS NULL;
+  IF b.id IS NULL THEN
+    RAISE EXCEPTION '%',CASE WHEN EXISTS (SELECT 1 FROM public.procurement_account_bindings x WHERE x.account_id=a.id)
+      THEN 'CONNECTOR_BINDING_REVOKED' ELSE 'CONNECTOR_NOT_APPROVED' END USING ERRCODE='55000';
+  END IF;
+  IF NOT public.procurement_connector_approved(b.revision_id,b.environment,'READ') THEN
+    RAISE EXCEPTION 'CONNECTOR_NOT_APPROVED' USING ERRCODE='55000';
+  END IF;
+  PERFORM public.procurement_connector_request_limit(b.revision_id);
+  INSERT INTO public.procurement_connector_tests(revision_id,environment,account_id,secret_ref,kind,offer_id,quantity,requested_by)
+  VALUES(b.revision_id,b.environment,a.id,b.secret_ref,'QUOTE',o.id,qty,actor) RETURNING * INTO created;
+  RETURN jsonb_build_object('requestId',created.id,'kind','QUOTE','state',created.state);
+END $$;
+
+-- Admin: queue a catalog sync of a profiled supplier through its READ-capable binding.
+CREATE FUNCTION public.procurement_catalog_sync_request(actor uuid, supplier_key uuid) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE s public.procurement_suppliers; read jsonb; created public.procurement_connector_tests;
+BEGIN
+  PERFORM public.procurement_admin_actor(actor);
+  SELECT * INTO s FROM public.procurement_suppliers WHERE id=supplier_key;
+  IF s.id IS NULL THEN RAISE EXCEPTION 'Supplier unavailable' USING ERRCODE='P0002'; END IF;
+  IF s.purchase_mode<>'API' THEN RAISE EXCEPTION 'Manual suppliers are not synchronized' USING ERRCODE='23514'; END IF;
+  IF (SELECT emergency_connection_stop FROM public.procurement_controls WHERE singleton) THEN
+    RAISE EXCEPTION 'EMERGENCY_CONNECTION_STOP' USING ERRCODE='55000';
+  END IF;
+  read := public.procurement_supplier_read_pin(s.id);
+  IF NOT (read->>'pinned')::boolean OR jsonb_typeof(read->'pin') IS DISTINCT FROM 'object' THEN
+    RAISE EXCEPTION 'CONNECTOR_NOT_APPROVED' USING ERRCODE='55000';
+  END IF;
+  PERFORM public.procurement_connector_request_limit((read#>>'{pin,revisionId}')::uuid);
+  INSERT INTO public.procurement_connector_tests(revision_id,environment,account_id,secret_ref,kind,requested_by)
+  VALUES((read#>>'{pin,revisionId}')::uuid,read#>>'{pin,environment}',(read#>>'{pin,accountId}')::uuid,read#>>'{pin,secretRef}',
+    'CATALOG_SYNC',actor) RETURNING * INTO created;
+  RETURN jsonb_build_object('requestId',created.id,'kind','CATALOG_SYNC','state',created.state);
+END $$;
+
+-- Worker: the gate every supplier attempt of a QUOTE or CATALOG_SYNC request passes (beforeAttempt). NULL when the
+-- attempt may go out; otherwise the reason: lease lost, emergency stop, or the binding it was queued with is no
+-- longer active and READ-approved.
+CREATE FUNCTION public.procurement_connector_request_gate(test_key uuid, worker text) RETURNS text
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE t public.procurement_connector_tests;
+BEGIN
+  SELECT * INTO t FROM public.procurement_connector_tests WHERE id=test_key;
+  IF t.id IS NULL OR t.state<>'RUNNING' OR t.lease_owner IS DISTINCT FROM worker OR t.lease_until<=clock_timestamp() THEN
+    RETURN 'LEASE_LOST';
+  END IF;
+  IF (SELECT emergency_connection_stop FROM public.procurement_controls WHERE singleton) THEN RETURN 'EMERGENCY_CONNECTION_STOP'; END IF;
+  IF t.kind IN ('QUOTE','CATALOG_SYNC') AND NOT EXISTS (SELECT 1 FROM public.procurement_account_bindings b
+      WHERE b.account_id=t.account_id AND b.revision_id=t.revision_id AND b.environment=t.environment
+        AND b.secret_ref=t.secret_ref AND b.revoked_at IS NULL
+        AND public.procurement_connector_approved(b.revision_id,b.environment,'READ')) THEN
+    RETURN 'CONNECTOR_BINDING_REVOKED';
+  END IF;
+  RETURN NULL;
+END $$;
+
+-- Fixed code and short Vietnamese text for a refused QUOTE or CATALOG_SYNC result.
+CREATE FUNCTION public.procurement_connector_request_error(code text) RETURNS jsonb
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT jsonb_build_array(jsonb_build_object('code',code,'message',CASE code
+    WHEN 'QUANTITY_OUT_OF_RANGE' THEN 'Số lượng ngoài khoảng nhà cung cấp cho phép'
+    WHEN 'MANUAL_SUPPLIER' THEN 'Nhà cung cấp chỉ mua thủ công'
+    WHEN 'CURRENCY_MISMATCH' THEN 'Tiền tệ báo giá không khớp gói nguồn'
+    WHEN 'CATALOG_SNAPSHOT_STALE' THEN 'Đã có lần đồng bộ mới hơn'
+    WHEN 'CATALOG_DUPLICATE_CODE' THEN 'Danh mục có mã trùng'
+    WHEN 'EMERGENCY_CONNECTION_STOP' THEN 'Đang dừng khẩn mọi kết nối'
+    WHEN 'CONNECTOR_BINDING_REVOKED' THEN 'Kết nối của tài khoản đã bị thu hồi'
+    WHEN 'CREDIT_INSUFFICIENT' THEN 'Không đủ coin đã nạp để định giá'
+    ELSE 'Không thực hiện được yêu cầu với nhà cung cấp' END));
+$$;
+
+-- Worker: the outcome of a QUOTE or CATALOG_SYNC request. A quote is recorded as the requesting Admin's
+-- procurement quote (VND, with the native evidence kept in the result); a sync replaces the supplier catalog with
+-- the snapshot started at the claim. Refusals are stored as fixed codes; the request then shows FAILED.
+CREATE FUNCTION public.procurement_connector_request_finish(test_key uuid, worker text, ok boolean, payload jsonb) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE t public.procurement_connector_tests; q jsonb; res jsonb; passed boolean := false; quote_key uuid; synced jsonb;
+  supplier_key uuid; code text;
+BEGIN
+  IF ok IS NULL OR (payload IS NOT NULL AND jsonb_typeof(payload)<>'object') THEN
+    RAISE EXCEPTION 'CONNECTOR_TEST_INVALID' USING ERRCODE='22023';
+  END IF;
+  PERFORM public.procurement_connector_tests_expire();
+  SELECT * INTO t FROM public.procurement_connector_tests WHERE id=test_key FOR UPDATE;
+  IF t.id IS NULL OR t.state<>'RUNNING' OR t.lease_owner IS DISTINCT FROM worker OR t.kind NOT IN ('QUOTE','CATALOG_SYNC') THEN
+    RETURN false;
+  END IF;
+  IF NOT ok THEN
+    code := coalesce(payload#>>'{errors,0,code}','REQUEST_FAILED');
+    IF code !~ '^[A-Z][A-Z0-9_]{1,79}$' THEN code := 'REQUEST_FAILED'; END IF;
+    res := jsonb_build_object('errors',jsonb_build_array(jsonb_build_object('code',code,
+      'message',coalesce(left(payload#>>'{errors,0,message}',200),public.procurement_connector_request_error(code)#>>'{0,message}'))));
+  ELSIF t.kind='QUOTE' THEN
+    q := payload->'quote';
+    BEGIN
+      IF jsonb_typeof(q) IS DISTINCT FROM 'object' OR coalesce(q->>'totalMinor','') !~ '^[0-9]{1,18}$'
+        OR coalesce(q->>'unitMinor','') !~ '^[0-9]{1,18}$' OR coalesce(q->>'feeMinor','') !~ '^[0-9]{1,18}$'
+        OR coalesce(q->>'discountMinor','') !~ '^[0-9]{1,18}$'
+        OR (q->>'unitMinor')::numeric*t.quantity+(q->>'feeMinor')::numeric-(q->>'discountMinor')::numeric<>(q->>'totalMinor')::numeric THEN
+        RAISE EXCEPTION 'QUOTE_ARITHMETIC_MISMATCH' USING ERRCODE='22023';
+      END IF;
+      quote_key := public.procurement_record_quote(t.requested_by,t.offer_id,t.account_id,t.quantity,(q->>'unitMinor')::bigint,
+        (q->>'feeMinor')::bigint,(q->>'discountMinor')::bigint,(q->>'totalMinor')::bigint,q->>'currency',q->>'ref',
+        (q->>'observedAt')::timestamptz,(q->>'expiresAt')::timestamptz);
+      res := jsonb_build_object('quote',jsonb_build_object('id',quote_key,'offerId',t.offer_id,'accountId',t.account_id,
+        'quantity',t.quantity,'unitMinor',q->>'unitMinor','feeMinor',q->>'feeMinor','discountMinor',q->>'discountMinor',
+        'totalMinor',q->>'totalMinor','currency',q->>'currency','supplierQuoteRef',q->>'ref','observedAt',q->'observedAt',
+        'expiresAt',q->'expiresAt','validitySeconds',q->'validitySeconds','native',q->'native'));
+      passed := true;
+    EXCEPTION WHEN others THEN
+      code := CASE WHEN SQLERRM IN ('QUANTITY_OUT_OF_RANGE','MANUAL_SUPPLIER','QUOTE_ARITHMETIC_MISMATCH') THEN SQLERRM
+        WHEN SQLERRM='Quote outside supplier scope' THEN 'CURRENCY_MISMATCH' ELSE 'REQUEST_FAILED' END;
+      res := jsonb_build_object('errors',public.procurement_connector_request_error(code));
+    END;
+  ELSE
+    SELECT p.supplier_id INTO STRICT supplier_key FROM public.procurement_connector_revisions r
+      JOIN public.procurement_connector_profiles p ON p.id=r.profile_id WHERE r.id=t.revision_id;
+    BEGIN
+      synced := public.procurement_sync_catalog(t.requested_by,supplier_key,coalesce(payload->'items','[]'),t.started_at);
+      res := jsonb_build_object('sync',synced);
+      passed := true;
+    EXCEPTION WHEN others THEN
+      code := CASE SQLERRM WHEN 'Stale catalog snapshot' THEN 'CATALOG_SNAPSHOT_STALE'
+        WHEN 'Duplicate catalog code' THEN 'CATALOG_DUPLICATE_CODE' WHEN 'Emergency connection stop' THEN 'EMERGENCY_CONNECTION_STOP'
+        ELSE 'REQUEST_FAILED' END;
+      res := jsonb_build_object('errors',public.procurement_connector_request_error(code));
+    END;
+  END IF;
+  UPDATE public.procurement_connector_tests SET state=CASE WHEN passed THEN 'PASSED' ELSE 'FAILED' END,result=res,
+    finished_at=clock_timestamp(),lease_owner=NULL,lease_until=NULL WHERE id=t.id;
+  RETURN true;
+END $$;
+
+-- Explicit Admin credit actions on one coin job, idempotent by request id:
+--   CREDIT_SETTLE / CREDIT_RELEASE: a closed job (goods received or supplier dispute) whose coin is still held;
+--   CREDIT_REFUND: re-credit refunded native units after a settlement, at the settled rate of the job's slices.
+CREATE TABLE public.procurement_credit_requests (
+  request_id uuid PRIMARY KEY,
+  job_id uuid NOT NULL REFERENCES public.procurement_jobs,
+  action text NOT NULL CHECK (action IN ('CREDIT_SETTLE','CREDIT_RELEASE','CREDIT_REFUND')),
+  digest text NOT NULL CHECK (digest ~ '^[a-f0-9]{64}$'),
+  note text NOT NULL CHECK (length(note) BETWEEN 3 AND 300 AND note !~ '[[:cntrl:]]'),
+  result jsonb NOT NULL,
+  actor uuid NOT NULL REFERENCES public.admin_users,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX procurement_credit_request_job ON public.procurement_credit_requests(job_id,created_at);
+CREATE TRIGGER procurement_credit_request_immutable BEFORE UPDATE OR DELETE ON public.procurement_credit_requests
+FOR EACH ROW EXECUTE FUNCTION public.catalog_forbid_history_change();
+
+CREATE FUNCTION public.procurement_credit_resolve(actor uuid, job_key uuid, request_key uuid, fields jsonb) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  j public.procurement_jobs; n public.procurement_native_wallets; prior public.procurement_credit_requests;
+  act text := fields->>'action'; memo text := btrim(fields->>'note'); native bigint; dig text; st jsonb; r jsonb;
+  refundable bigint; left_native bigint; s record; take bigint; v bigint; total_vnd bigint := 0; slices jsonb := '[]';
+  result jsonb;
+BEGIN
+  PERFORM public.procurement_admin_actor(actor);
+  IF request_key IS NULL OR jsonb_typeof(fields) IS DISTINCT FROM 'object' OR act IS NULL
+    OR act NOT IN ('CREDIT_SETTLE','CREDIT_RELEASE','CREDIT_REFUND')
+    OR memo IS NULL OR length(memo) NOT BETWEEN 3 AND 300 OR memo ~ '[[:cntrl:]]'
+    OR (fields->>'nativeMinor' IS NOT NULL AND fields->>'nativeMinor' !~ '^[1-9][0-9]{0,17}$') THEN
+    RAISE EXCEPTION 'CREDIT_AMOUNT_INVALID' USING ERRCODE='22023';
+  END IF;
+  native := (fields->>'nativeMinor')::bigint;
+  IF (act='CREDIT_RELEASE')<>(native IS NULL) THEN RAISE EXCEPTION 'CREDIT_AMOUNT_INVALID' USING ERRCODE='22023'; END IF;
+  PERFORM public.commerce_lock();
+  SELECT * INTO j FROM public.procurement_jobs WHERE id=job_key FOR UPDATE;
+  IF j.id IS NULL THEN RAISE EXCEPTION 'Procurement job not found' USING ERRCODE='P0002'; END IF;
+  n := public.procurement_credit_job_wallet(j.id);
+  dig := encode(sha256(convert_to(jsonb_build_object('job',j.id,'action',act,'native',native,'note',memo)::text,'UTF8')),'hex');
+  SELECT * INTO prior FROM public.procurement_credit_requests WHERE request_id=request_key;
+  IF prior.request_id IS NOT NULL THEN
+    IF prior.digest<>dig THEN RAISE EXCEPTION 'CREDIT_REQUEST_CONFLICT' USING ERRCODE='55000'; END IF;
+    RETURN prior.result||jsonb_build_object('replayed',true);
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.procurement_credit_entries WHERE request_id=request_key) THEN
+    RAISE EXCEPTION 'CREDIT_REQUEST_CONFLICT' USING ERRCODE='55000';
+  END IF;
+  st := public.procurement_credit_job_state(j.id);
+  IF act IN ('CREDIT_SETTLE','CREDIT_RELEASE') THEN
+    IF j.state<>'CLOSED' OR j.resolution_outcome NOT IN ('GOODS_RECEIVED','SUPPLIER_DISPUTE') OR st->>'state' IS DISTINCT FROM 'RESERVED' THEN
+      RAISE EXCEPTION 'CREDIT_NOT_HELD' USING ERRCODE='55000';
+    END IF;
+    IF act='CREDIT_SETTLE' THEN
+      r := public.procurement_credit_settle(j.id,native);
+      IF NOT (r->>'ok')::boolean THEN RAISE EXCEPTION 'CREDIT_OVERRUN' USING ERRCODE='55000'; END IF;
+    ELSE
+      r := public.procurement_credit_release(j.id);
+    END IF;
+  ELSE
+    refundable := coalesce((st->>'settledNativeMinor')::bigint,0)-coalesce((st->>'refundedNativeMinor')::bigint,0);
+    IF native>refundable THEN RAISE EXCEPTION 'CREDIT_REFUND_EXCEEDS' USING ERRCODE='55000'; END IF;
+    left_native := native;
+    -- The most recently credited slices are returned first, each at its own settled VND rate (rounded down).
+    FOR s IN SELECT e.lot_id,
+        (-sum(e.native_minor) FILTER (WHERE e.kind='SETTLE')-coalesce(sum(e.native_minor) FILTER (WHERE e.kind='REFUND'),0))::bigint AS nat,
+        (-sum(e.vnd_minor) FILTER (WHERE e.kind='SETTLE')-coalesce(sum(e.vnd_minor) FILTER (WHERE e.kind='REFUND'),0))::bigint AS vnd
+      FROM public.procurement_credit_entries e JOIN public.procurement_credit_lots l ON l.id=e.lot_id
+      WHERE e.job_id=j.id AND e.kind IN ('SETTLE','REFUND') GROUP BY e.lot_id,l.credited_at
+      HAVING -sum(e.native_minor) FILTER (WHERE e.kind='SETTLE')-coalesce(sum(e.native_minor) FILTER (WHERE e.kind='REFUND'),0)>0
+      ORDER BY l.credited_at DESC,e.lot_id DESC LOOP
+      EXIT WHEN left_native=0;
+      take := least(left_native,s.nat);
+      v := CASE WHEN take=s.nat THEN s.vnd ELSE floor(s.vnd::numeric*take/s.nat)::bigint END;
+      INSERT INTO public.procurement_credit_entries(lot_id,kind,job_id,native_minor,vnd_minor,reason,actor,request_id)
+      VALUES(s.lot_id,'REFUND',j.id,take,v,memo,actor,request_key);
+      slices := slices||jsonb_build_object('lotId',s.lot_id,'nativeMinor',take::text,'vndMinor',v::text);
+      total_vnd := total_vnd+v;
+      left_native := left_native-take;
+    END LOOP;
+    IF left_native<>0 THEN RAISE EXCEPTION 'CREDIT_REFUND_EXCEEDS' USING ERRCODE='55000'; END IF;
+    r := jsonb_build_object('ok',true,'nativeMinor',native::text,'vndMinor',total_vnd::text,'allocations',slices);
+  END IF;
+  result := jsonb_build_object('requestId',request_key,'jobId',j.id,'action',act,'credit',r,
+    'state',public.procurement_credit_job_state(j.id));
+  INSERT INTO public.procurement_credit_requests(request_id,job_id,action,digest,note,result,actor)
+  VALUES(request_key,j.id,act,dig,memo,result,actor);
+  RETURN result||jsonb_build_object('replayed',false);
+END $$;
+
+-- Coin view of a job for the resolution screen: what is held ("coin đang giữ"), settled and refunded, and which
+-- explicit credit actions apply. NULL for a VND job.
+CREATE FUNCTION public.procurement_resolution_credit(actor uuid, job_key uuid) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE j public.procurement_jobs; n public.procurement_native_wallets; st jsonb; held boolean; refundable bigint;
+BEGIN
+  PERFORM public.procurement_admin_actor(actor);
+  SELECT * INTO j FROM public.procurement_jobs WHERE id=job_key;
+  IF j.id IS NULL THEN RAISE EXCEPTION 'Procurement job not found' USING ERRCODE='P0002'; END IF;
+  SELECT * INTO n FROM public.procurement_native_wallets WHERE wallet_id=j.wallet_id;
+  IF n.wallet_id IS NULL THEN RETURN NULL; END IF;
+  st := public.procurement_credit_job_state(j.id);
+  held := st->>'state'='RESERVED';
+  refundable := coalesce((st->>'settledNativeMinor')::bigint,0)-coalesce((st->>'refundedNativeMinor')::bigint,0);
+  RETURN jsonb_build_object('nativeCurrency',n.native_currency,'nativeScale',n.native_scale,'state',st->>'state',
+    'held',held,'label',CASE WHEN held THEN 'coin đang giữ' END,
+    'openNativeMinor',coalesce(st->>'openNativeMinor','0'),'openVndMinor',coalesce(st->>'openVndMinor','0'),
+    'settledNativeMinor',coalesce(st->>'settledNativeMinor','0'),'settledVndMinor',coalesce(st->>'settledVndMinor','0'),
+    'refundedNativeMinor',coalesce(st->>'refundedNativeMinor','0'),'refundedVndMinor',coalesce(st->>'refundedVndMinor','0'),
+    'eligibleActions',(SELECT coalesce(jsonb_agg(a),'[]') FROM unnest(ARRAY[
+        CASE WHEN held AND j.state='CLOSED' AND j.resolution_outcome IN ('GOODS_RECEIVED','SUPPLIER_DISPUTE') THEN 'CREDIT_SETTLE' END,
+        CASE WHEN held AND j.state='CLOSED' AND j.resolution_outcome IN ('GOODS_RECEIVED','SUPPLIER_DISPUTE') THEN 'CREDIT_RELEASE' END,
+        CASE WHEN refundable>0 THEN 'CREDIT_REFUND' END]) a WHERE a IS NOT NULL),
+    'requests',coalesce((SELECT jsonb_agg(jsonb_build_object('requestId',r.request_id,'action',r.action,'note',r.note,
+        'credit',r.result->'credit','actorId',r.actor,'createdAt',r.created_at) ORDER BY r.created_at)
+      FROM public.procurement_credit_requests r WHERE r.job_id=j.id),'[]'));
+END $$;
+
+-- Coin side of an Admin settling resolution. Returns the VND charge the hold settles at.
+--   reservation open + native charge known -> settle FIFO, the exact VND cost is the charge;
+--   reservation open + GOODS_RECEIVED without native charge -> CHARGE_REQUIRED;
+--   reservation open + dispute without native charge -> the reservation stays open (alerted, shown as
+--     "coin đang giữ"); the Admin VND charge settles the hold; CREDIT_SETTLE / CREDIT_RELEASE decide the coin later;
+--   already settled by the worker -> must match; never reserved -> no native charge allowed.
+CREATE FUNCTION public.procurement_resolution_coin(j public.procurement_jobs, act text, native_charge bigint, charge bigint)
+RETURNS bigint LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE st jsonb; r jsonb;
+BEGIN
+  PERFORM public.procurement_credit_job_wallet(j.id);
+  st := public.procurement_credit_job_state(j.id);
+  IF st IS NULL OR (st->>'state'='RELEASED' AND (st->>'settledNativeMinor')::bigint=0) THEN
+    IF coalesce(native_charge,0)<>0 THEN RAISE EXCEPTION 'CHARGE_EVIDENCE_CONFLICT' USING ERRCODE='55000'; END IF;
+    RETURN charge;
+  END IF;
+  IF st->>'state'<>'RESERVED' THEN
+    IF (native_charge IS NOT NULL AND native_charge<>(st->>'settledNativeMinor')::bigint)
+      OR (charge IS NOT NULL AND charge<>(st->>'settledVndMinor')::bigint) THEN
+      RAISE EXCEPTION 'CHARGE_EVIDENCE_CONFLICT' USING ERRCODE='55000';
+    END IF;
+    RETURN (st->>'settledVndMinor')::bigint;
+  END IF;
+  IF native_charge IS NULL THEN
+    IF act='GOODS_RECEIVED' THEN RAISE EXCEPTION 'CHARGE_REQUIRED' USING ERRCODE='22023'; END IF;
+    RETURN charge;
+  END IF;
+  r := public.procurement_credit_settle(j.id,native_charge);
+  IF NOT (r->>'ok')::boolean THEN RAISE EXCEPTION 'CREDIT_OVERRUN' USING ERRCODE='55000'; END IF;
+  IF charge IS NOT NULL AND charge<>(r->>'vndMinor')::bigint THEN RAISE EXCEPTION 'CHARGE_EVIDENCE_CONFLICT' USING ERRCODE='55000'; END IF;
+  RETURN (r->>'vndMinor')::bigint;
+END $$;
+
+-- Admin resolution, replaced from 051 with the same signature. W6 follow-up: fields may carry nativeChargeMinor for a
+-- coin job; the coin reservation is settled, released (NOT_CHARGED, by trigger) or kept open and shown.
+CREATE OR REPLACE FUNCTION public.procurement_resolve(actor uuid, job_key uuid, request_key uuid, fields jsonb) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  j public.procurement_jobs;
+  prior public.procurement_resolutions;
+  act text := fields->>'action';
+  note_text text := btrim(fields->>'note');
+  ev_kind text := fields#>>'{evidence,kind}';
+  ev_ref text := btrim(fields#>>'{evidence,ref}');
+  before_amt bigint;
+  after_amt bigint;
+  charge bigint;
+  sum_digest text;
+  block text;
+  linked integer;
+  received integer;
+  result jsonb;
+  resolution_key uuid := gen_random_uuid();
+  prev_state text;
+  prev_reason text;
+  native_charge bigint;
+  coin boolean;
+  coin_state jsonb;
+BEGIN
+  PERFORM public.procurement_admin_actor(actor);
+  IF request_key IS NULL OR act IS NULL OR act NOT IN ('RELOOKUP','GOODS_RECEIVED','CHARGED_NO_GOODS','NOT_CHARGED')
+    OR note_text IS NULL OR length(note_text) NOT BETWEEN 3 AND 1000
+    OR ev_kind IS NULL OR ev_kind NOT IN ('SUPPLIER_ORDER','TRANSACTION','BALANCE','OTHER')
+    OR ev_ref IS NULL OR length(ev_ref) NOT BETWEEN 1 AND 300 OR ev_ref ~ '[[:cntrl:]]' THEN
+    RAISE EXCEPTION 'Invalid resolution' USING ERRCODE='22023';
+  END IF;
+  BEGIN
+    before_amt := (fields#>>'{evidence,beforeMinor}')::bigint;
+    after_amt := (fields#>>'{evidence,afterMinor}')::bigint;
+    charge := (fields->>'chargeMinor')::bigint;
+    native_charge := (fields->>'nativeChargeMinor')::bigint;
+  EXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range THEN
+    RAISE EXCEPTION 'Invalid resolution' USING ERRCODE='22023';
+  END;
+  IF charge<0 OR native_charge<0 THEN RAISE EXCEPTION 'Invalid resolution' USING ERRCODE='22023'; END IF;
+  PERFORM public.commerce_lock();
+  SELECT * INTO j FROM public.procurement_jobs WHERE id=job_key FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Procurement job not found' USING ERRCODE='P0002'; END IF;
+  coin := EXISTS (SELECT 1 FROM public.procurement_native_wallets n WHERE n.wallet_id=j.wallet_id);
+  -- W6 follow-up: a native charge only exists for a coin job; it is part of the request digest when given.
+  IF native_charge IS NOT NULL AND NOT coin THEN RAISE EXCEPTION 'Invalid resolution' USING ERRCODE='22023'; END IF;
+  -- The digest binds the request to the goods linked to the job (immutable once settled).
+  sum_digest := encode(sha256(convert_to((jsonb_build_object('actor',actor,'job',job_key,'action',act,'note',note_text,
+    'kind',ev_kind,'ref',ev_ref,'before',before_amt,'after',after_amt,'charge',charge,
+    'confirm',coalesce((fields->>'confirmNoCharge')::boolean,false),
+    'goods',CASE WHEN act='GOODS_RECEIVED' THEN (SELECT jsonb_agg(l.source_id ORDER BY l.ordinal)
+      FROM public.procurement_job_sources l WHERE l.job_id=job_key) END)
+    ||CASE WHEN native_charge IS NOT NULL THEN jsonb_build_object('native',native_charge) ELSE '{}'::jsonb END)::text,'UTF8')),'hex');
+  -- Replay first: an identical retry returns the recorded result even though the job has moved on.
+  SELECT * INTO prior FROM public.procurement_resolutions WHERE request_id=request_key;
+  IF FOUND THEN
+    IF prior.job_id<>job_key OR prior.digest<>sum_digest THEN RAISE EXCEPTION 'RESOLUTION_REPLAY_MISMATCH' USING ERRCODE='55000'; END IF;
+    RETURN prior.result||jsonb_build_object('replayed',true);
+  END IF;
+  prev_state := j.state;
+  prev_reason := j.last_reason;
+  -- A worker whose lease expired is fenced out by the action below.
+  block := public.procurement_resolution_block(j);
+  IF block IS NOT NULL THEN RAISE EXCEPTION '%',block USING ERRCODE='55000'; END IF;
+
+  -- W6 follow-up: a coin job settles or keeps its coin reservation consistently with the recorded charge.
+  IF coin AND act IN ('GOODS_RECEIVED','CHARGED_NO_GOODS') THEN
+    charge := public.procurement_resolution_coin(j,act,native_charge,charge);
+  ELSIF coin AND act='NOT_CHARGED' THEN
+    coin_state := public.procurement_credit_job_state(j.id);
+    IF coalesce(native_charge,0)<>0 OR coalesce((coin_state->>'settledNativeMinor')::bigint,0)>0 THEN
+      RAISE EXCEPTION 'CHARGE_EVIDENCE_CONFLICT' USING ERRCODE='55000';
+    END IF;
+  ELSIF native_charge IS NOT NULL THEN
+    RAISE EXCEPTION 'Invalid resolution' USING ERRCODE='22023';
+  END IF;
+
+  SELECT count(*) INTO linked FROM public.procurement_job_sources WHERE job_id=j.id;
+  SELECT count(*) INTO received FROM public.procurement_job_items WHERE job_id=j.id AND source_id IS NOT NULL;
+
+  IF act='RELOOKUP' THEN
+    IF charge IS NOT NULL OR before_amt IS NOT NULL OR after_amt IS NOT NULL THEN
+      RAISE EXCEPTION 'Invalid resolution' USING ERRCODE='22023';
+    END IF;
+    -- Goods the Admin already imported for this job must be settled, not raced by automatic delivery import.
+    IF linked>0 THEN RAISE EXCEPTION 'GOODS_ALREADY_LINKED' USING ERRCODE='55000'; END IF;
+    UPDATE public.procurement_jobs SET state='UNKNOWN',review_required=true,last_reason='RELOOKUP_REQUESTED',
+      next_attempt_at=clock_timestamp(),relookup_until=clock_timestamp()+interval '15 minutes',relookup_left=3,
+      lease_owner=NULL,lease_expires_at=NULL,fencing=fencing+1,relookup_fence=fencing+1,updated_at=clock_timestamp()
+      WHERE id=j.id RETURNING * INTO j;
+    -- No Buyer deadline extension: a Buyer still waiting gets the standard notice; found goods go to stock.
+    WITH failed AS (UPDATE public.procurement_intents SET state='FAILED',reason='RECONCILE_REVIEW',updated_at=clock_timestamp()
+      WHERE id=j.intent_id AND state='OPEN' RETURNING *)
+    INSERT INTO public.procurement_outbox(intent_id,kind,bot_id,buyer_id)
+      SELECT id,'PREPARATION_FAILED',bot_id,buyer_id FROM failed WHERE kind='BUYER_DEMAND' ON CONFLICT DO NOTHING;
+  ELSIF act='GOODS_RECEIVED' THEN
+    IF charge IS NULL THEN RAISE EXCEPTION 'CHARGE_REQUIRED' USING ERRCODE='22023'; END IF;
+    IF linked+received=0 THEN RAISE EXCEPTION 'GOODS_NOT_LINKED' USING ERRCODE='55000'; END IF;
+    IF charge=0 AND ev_kind='OTHER' THEN RAISE EXCEPTION 'CHARGE_REQUIRED' USING ERRCODE='22023'; END IF;
+    -- Every linked Source must still be usable at settlement.
+    IF EXISTS (SELECT 1 FROM public.procurement_job_sources l JOIN public.sources src ON src.id=l.source_id
+      WHERE l.job_id=j.id AND src.status<>'ACTIVE') THEN RAISE EXCEPTION 'SOURCE_VALIDATION_FAILED' USING ERRCODE='55000'; END IF;
+    IF j.charged_minor IS NOT NULL AND j.charged_minor<>charge THEN RAISE EXCEPTION 'CHARGE_EVIDENCE_CONFLICT' USING ERRCODE='55000'; END IF;
+    -- Received items are linked to the job; they stay QUARANTINED here and sell through normal inventory.
+    INSERT INTO public.procurement_job_items(job_id,ordinal,state,supplier_item_id,source_id,reason)
+    SELECT j.id,l.ordinal,'QUARANTINED','admin:'||resolution_key||':'||l.ordinal,l.source_id,'ADMIN_RECEIVED'
+    FROM public.procurement_job_sources l WHERE l.job_id=j.id
+    ON CONFLICT (job_id,ordinal) DO UPDATE SET state='QUARANTINED',supplier_item_id=EXCLUDED.supplier_item_id,
+      source_id=EXCLUDED.source_id,reason='ADMIN_RECEIVED',updated_at=clock_timestamp()
+      WHERE public.procurement_job_items.state IN ('PENDING','MISSING','FAILED') AND public.procurement_job_items.source_id IS NULL;
+    PERFORM public.procurement_resolution_close(j,'GOODS_RECEIVED',charge,false);
+  ELSIF act='CHARGED_NO_GOODS' THEN
+    IF charge IS NULL OR charge<=0 THEN RAISE EXCEPTION 'CHARGE_REQUIRED' USING ERRCODE='22023'; END IF;
+    IF ev_kind='OTHER' THEN RAISE EXCEPTION 'BALANCE_EVIDENCE_REQUIRED' USING ERRCODE='22023'; END IF;
+    IF linked+received>0 OR EXISTS (SELECT 1 FROM public.procurement_deliveries WHERE job_id=j.id)
+      OR (j.charged_minor IS NOT NULL AND j.charged_minor<>charge) THEN
+      RAISE EXCEPTION 'CHARGE_EVIDENCE_CONFLICT' USING ERRCODE='55000';
+    END IF;
+    PERFORM public.procurement_resolution_close(j,'SUPPLIER_DISPUTE',charge,false);
+  ELSE
+    IF coalesce((fields->>'confirmNoCharge')::boolean,false) IS NOT TRUE OR ev_kind<>'BALANCE'
+      OR before_amt IS NULL OR after_amt IS NULL OR before_amt<>after_amt THEN
+      RAISE EXCEPTION 'BALANCE_EVIDENCE_REQUIRED' USING ERRCODE='22023';
+    END IF;
+    IF charge IS NOT NULL AND charge<>0 THEN RAISE EXCEPTION 'Invalid resolution' USING ERRCODE='22023'; END IF;
+    IF coalesce(j.charged_minor,0)>0 OR linked+received>0 OR EXISTS (SELECT 1 FROM public.procurement_deliveries WHERE job_id=j.id)
+      OR EXISTS (SELECT 1 FROM public.procurement_observations o WHERE o.job_id=j.id AND o.kind IN ('CREATE','LOOKUP')
+        AND coalesce(o.payload->>'chargedMinor','') ~ '^[1-9][0-9]*$')
+      OR EXISTS (SELECT 1 FROM public.procurement_balances b WHERE b.wallet_id=j.wallet_id
+        AND b.observed_at>j.dispatch_prepared_at AND j.reference=ANY(b.reflected_references)) THEN
+      RAISE EXCEPTION 'CHARGE_EVIDENCE_CONFLICT' USING ERRCODE='55000';
+    END IF;
+    PERFORM public.procurement_resolution_close(j,'NOT_CHARGED',NULL,true);
+  END IF;
+
+  SELECT * INTO STRICT j FROM public.procurement_jobs WHERE id=job_key;
+  IF coin THEN
+    coin_state := public.procurement_credit_job_state(j.id);
+    -- A dispute without a known native charge keeps the coin reservation open, visibly and with an alert.
+    IF j.state='CLOSED' AND coin_state->>'state'='RESERVED' THEN
+      PERFORM public.procurement_alert_enqueue('JOB','CREDIT_HELD','credit-held:'||j.id,j.id,
+        public.procurement_alert_job_payload(j.id)||jsonb_build_object('openNativeMinor',coin_state->>'openNativeMinor'));
+    END IF;
+  END IF;
+  result := jsonb_build_object('id',resolution_key,'jobId',j.id,'action',act,'state',j.state,'outcome',j.resolution_outcome,
+    'hold',(SELECT jsonb_build_object('state',h.state,'actualMinor',h.actual_minor::text) FROM public.procurement_holds h WHERE h.job_id=j.id),
+    'relookupUntil',j.relookup_until,
+    'coin',CASE WHEN coin THEN public.procurement_credit_job_state(j.id) END);
+  INSERT INTO public.procurement_resolutions(id,job_id,request_id,digest,action,note,evidence_kind,evidence_ref,before_minor,
+    after_minor,charge_minor,previous_state,previous_reason,result,actor_id)
+  VALUES (resolution_key,j.id,request_key,sum_digest,act,note_text,ev_kind,ev_ref,before_amt,after_amt,charge,
+    prev_state,prev_reason,result,actor);
+  RETURN result||jsonb_build_object('replayed',false);
+END $$;
+
 -- Privileges. Tables have no direct grants; every entry point is a definer function.
 -- ---------------------------------------------------------------------------
 REVOKE ALL ON TABLE public.procurement_native_wallets, public.procurement_connector_profiles, public.procurement_connector_revisions,
@@ -1743,7 +2280,7 @@ REVOKE ALL ON FUNCTION public.procurement_connector_secret_free(jsonb), public.p
   public.procurement_credit_entry_guard(), public.procurement_credit_lock(uuid), public.procurement_credit_lot_balances(uuid),
   public.procurement_credit_allocate(uuid,bigint), public.procurement_credit_job_wallet(uuid), public.procurement_credit_job_state(uuid),
   public.procurement_credit_reserve(uuid,bigint), public.procurement_credit_settle(uuid,bigint), public.procurement_credit_release(uuid),
-  public.procurement_credit_topup(uuid,uuid,jsonb), public.procurement_credit_correction(uuid,uuid,bigint,bigint,text),
+  public.procurement_credit_topup(uuid,uuid,jsonb), public.procurement_credit_correction(uuid,uuid,uuid,bigint,bigint,text),
   public.procurement_credit_manual_debit(uuid,uuid,uuid,bigint), public.procurement_credit_summary(uuid,uuid) FROM PUBLIC;
 -- Task 3.10 W6.
 REVOKE ALL ON TABLE public.procurement_native_balances, public.procurement_connector_tests FROM PUBLIC;
@@ -1768,7 +2305,7 @@ DO $$ BEGIN
       public.procurement_connector_binding_revoke(uuid,uuid,text),
       public.procurement_connector_list(uuid), public.procurement_connector_detail(uuid,uuid),
       public.procurement_native_wallet_declare(uuid,uuid,text,integer),
-      public.procurement_credit_topup(uuid,uuid,jsonb), public.procurement_credit_correction(uuid,uuid,bigint,bigint,text),
+      public.procurement_credit_topup(uuid,uuid,jsonb), public.procurement_credit_correction(uuid,uuid,uuid,bigint,bigint,text),
       public.procurement_credit_manual_debit(uuid,uuid,uuid,bigint), public.procurement_credit_summary(uuid,uuid),
       public.procurement_credit_low_set(uuid,bigint), public.procurement_catalog_pin(uuid,uuid),
       public.procurement_record_manual_coin_purchase(uuid,jsonb,uuid,bigint),
@@ -1782,5 +2319,26 @@ DO $$ BEGIN
       public.procurement_job_review(uuid,text,bigint,text), public.procurement_credential_rejected(uuid,text,bigint), public.procurement_credit_short(uuid,text,bigint,bigint),
       public.procurement_recheck_pin(text), public.procurement_connector_test_claim(text,integer),
       public.procurement_connector_test_finish(uuid,text,boolean,jsonb,jsonb) TO procurement_worker;
+  END IF;
+END $$;
+
+-- Task 3.10 W6 follow-up.
+REVOKE ALL ON TABLE public.procurement_credit_requests FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.procurement_quote_target(uuid,uuid), public.procurement_connector_request_limit(uuid),
+  public.procurement_connector_quote_request(uuid,uuid,uuid,integer), public.procurement_catalog_sync_request(uuid,uuid),
+  public.procurement_connector_request_error(text), public.procurement_connector_request_finish(uuid,text,boolean,jsonb),
+  public.procurement_connector_request_gate(uuid,text), public.procurement_credit_resolve(uuid,uuid,uuid,jsonb), public.procurement_resolution_credit(uuid,uuid),
+  public.procurement_resolution_coin(public.procurement_jobs,text,bigint,bigint),
+  public.procurement_resolve(uuid,uuid,uuid,jsonb) FROM PUBLIC;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='source_admin') THEN
+    GRANT EXECUTE ON FUNCTION public.procurement_quote_target(uuid,uuid),
+      public.procurement_connector_quote_request(uuid,uuid,uuid,integer), public.procurement_catalog_sync_request(uuid,uuid),
+      public.procurement_credit_resolve(uuid,uuid,uuid,jsonb), public.procurement_resolution_credit(uuid,uuid),
+      public.procurement_resolve(uuid,uuid,uuid,jsonb) TO source_admin;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='procurement_worker') THEN
+    GRANT EXECUTE ON FUNCTION public.procurement_connector_request_finish(uuid,text,boolean,jsonb),
+      public.procurement_connector_request_gate(uuid,text) TO procurement_worker;
   END IF;
 END $$;

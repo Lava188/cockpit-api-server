@@ -77,6 +77,8 @@ export const procurementErrors: Record<string, string> = {
   procurement_resolution_replay_mismatch: "Mã yêu cầu đã được dùng với nội dung khác.",
   procurement_charge_evidence_conflict: "Thông tin đã ghi nhận về khoản trừ hoặc hàng nhận mâu thuẫn với thao tác này.",
   procurement_goods_not_linked: "Hãy nhập ít nhất một mặt hàng đã nhận trước khi xác nhận.",
+  procurement_goods_already_linked: "Đơn đã có hàng nhập tay, hãy chọn Đã nhận hàng",
+  procurement_source_validation_failed: "Nguồn đã nhập không còn dùng được, kiểm tra lại nguồn",
   procurement_balance_evidence_required: "Hãy kiểm tra loại bằng chứng, số dư và xác nhận đối chiếu.",
   procurement_charge_required: "Hãy nhập số tiền thực bị trừ hợp lệ.",
 };

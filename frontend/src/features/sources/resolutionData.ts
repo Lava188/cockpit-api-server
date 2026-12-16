@@ -7,7 +7,7 @@ export const resolutionPath = (jobId: string) => "/admin/procurement/jobs/" + en
 
 export const actionInfo = {
   RELOOKUP: { label: "Tra lại ngay", help: "Hệ thống tra thêm 3 lần trong 15 phút bằng cùng mã đơn và không đặt đơn mới." },
-  GOODS_RECEIVED: { label: "Đã nhận hàng", help: "Nhập ít nhất một mặt hàng đã nhận trước khi xác nhận. Nhập số tiền thực bị trừ, có thể bằng 0." },
+  GOODS_RECEIVED: { label: "Đã nhận hàng", help: "Nhập ít nhất một mặt hàng đã nhận trước khi xác nhận. Nếu số tiền thực bị trừ bằng 0, hãy chọn loại bằng chứng khác mục Khác." },
   CHARGED_NO_GOODS: { label: "Bị trừ tiền nhưng không nhận hàng", help: "Nhập số tiền thực bị trừ lớn hơn 0 và chọn mã đơn, giao dịch hoặc số dư làm bằng chứng. Khoản giữ được quyết toán. Chủ hệ thống yêu cầu nhà cung cấp hoàn tiền ngoài hệ thống." },
   NOT_CHARGED: { label: "Không bị trừ tiền", help: "Dùng bằng chứng số dư. Số dư trước và sau phải bằng nhau và bạn phải xác nhận đã đối chiếu." },
 };

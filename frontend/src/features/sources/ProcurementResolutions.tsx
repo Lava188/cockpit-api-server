@@ -9,7 +9,7 @@ import { operatorTimeZone } from "../../time";
 import { RecordDetails, when } from "../commerce/shared";
 import { sourceKey, useSourceRefresh } from "./data";
 import { workerReason } from "./reasons";
-import { ResolutionForm } from "./ResolutionForm";
+import { hasPendingResolution, ResolutionForm } from "./ResolutionForm";
 import {
   actionInfo, blockLabel, evidenceLabels, resolutionKey, resolutionMoney, resolutionPath,
   type ResolutionAction, type ResolutionDetail, type ResolutionJob, type ResolutionPage,
@@ -104,8 +104,12 @@ function ResolutionDrawer({ jobId, close }: { jobId: string; close: () => void }
   const job = detail?.job;
   const eligible = !query.isError && job && !job.block && !job.relookupUntil && !job.leaseUntil;
   const actions = eligible ? actionOrder.filter(item => detail.eligibleActions.includes(item)) : [];
+  const availableActions = actionOrder.filter(item => actions.includes(item) || hasPendingResolution(jobId, item));
   const ordinals = eligible ? detail.eligibleOrdinals : [];
   const selectedOrdinal = ordinal !== undefined && ordinals.includes(ordinal) ? ordinal : undefined;
+  const blocked = job?.block ? blockLabel(job.block) : job?.leaseUntil || job?.relookupUntil ? statusLabel(job) : undefined;
+  const importBlocked = blocked ?? (query.isError ? "Chưa tải được trạng thái đơn."
+    : importing !== undefined && !ordinals.includes(importing) ? "Mặt hàng này không còn đủ điều kiện nhập." : undefined);
   const done = async () => {
     setAction(undefined);
     void message.success("Đã ghi nhận thao tác xử lý đơn.");
@@ -124,14 +128,16 @@ function ResolutionDrawer({ jobId, close }: { jobId: string; close: () => void }
         <Button disabled={selectedOrdinal === undefined || busy} onClick={() => setImporting(selectedOrdinal)}>Nhập nguồn đã nhận</Button>
       </Space>}
       <h3>Xử lý đơn</h3>
-      {actions.length ? <Space wrap>
-        {actions.map(item => <Button key={item} disabled={busy || !!action} onClick={() => setAction(item)}>{actionInfo[item].label}</Button>)}
-      </Space> : <p>{job?.block ? blockLabel(job.block) : job?.relookupUntil || job?.leaseUntil ? statusLabel(job) : "Không có thao tác xử lý khả dụng."}</p>}
+      {blocked && <p>{blocked}</p>}
+      {availableActions.length ? <Space wrap>
+        {availableActions.map(item => <Button key={item} disabled={busy || !!action} onClick={() => setAction(item)}>{actionInfo[item].label}</Button>)}
+      </Space> : !blocked && <p>Không có thao tác xử lý khả dụng.</p>}
     </>}
     {action && job && <ResolutionForm key={action} jobId={jobId} currency={job.currency} action={action}
       allowed={actions.includes(action)} busy={busy} setBusy={setBusy} reload={query.refetch} done={done} cancel={() => setAction(undefined)} />}
     {importing !== undefined && job && <ImportPurchasedSource target={{ procurementJobId: jobId }}
-      ordinal={importing} reference={job.reference} title={job.offer.name} close={() => setImporting(undefined)} />}
+      ordinal={importing} reference={job.reference} title={job.offer.name} blockedReason={importBlocked}
+      close={() => setImporting(undefined)} />}
   </Drawer>;
 }
 

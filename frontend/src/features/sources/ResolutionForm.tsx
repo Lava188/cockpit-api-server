@@ -12,18 +12,29 @@ const unsigned = /^(0|[1-9][0-9]{0,17})$/;
 const signed = /^-?(0|[1-9][0-9]{0,17})$/;
 const invalidReference = /[\x00-\x1f\x7f]/;
 
+// A response can be lost after the action commits. Retain the last attempt for each job and action in this Admin session.
+const attempts = new Map<string, { fields: Fields; signature: string; requestId: string }>();
+api.subscribe(() => attempts.clear());
+
+const attemptKeyFor = (jobId: string, action: ResolutionAction) => jobId + ":" + action;
+
+export function hasPendingResolution(jobId: string, action: ResolutionAction) {
+  return attempts.has(attemptKeyFor(jobId, action));
+}
+
 export function ResolutionForm({ jobId, currency, action, allowed, busy, setBusy, reload, done, cancel }: {
   jobId: string; currency: string; action: ResolutionAction; allowed: boolean; busy: boolean;
   setBusy: (busy: boolean) => void; reload: () => Promise<unknown>; done: () => Promise<unknown>; cancel: () => void;
 }) {
   const [error, setError] = useState<string>();
   const submitting = useRef(false);
-  // An unanswered request may already have committed. Retry its exact payload with the original UUID.
-  const attempts = useRef(new Map<string, { requestId: string; uncertain: boolean }>());
-  const [canReplay, setCanReplay] = useState(false);
+  const attemptKey = attemptKeyFor(jobId, action);
+  const pending = attempts.get(attemptKey);
   const notCharged = action === "NOT_CHARGED";
   const dispute = action === "CHARGED_NO_GOODS";
-  const needsCharge = dispute || action === "GOODS_RECEIVED";
+  const received = action === "GOODS_RECEIVED";
+  const needsCharge = dispute || received;
+  const [initialValues] = useState(() => pending?.fields ?? (notCharged ? { kind: "BALANCE" } : undefined));
   const unit = currency === "VND" ? "đồng" : `đơn vị nhỏ nhất của ${currency}`;
   const kinds = (Object.keys(evidenceLabels) as EvidenceKind[]).filter(
     kind => notCharged ? kind === "BALANCE" : !dispute || kind !== "OTHER",
@@ -39,22 +50,24 @@ export function ResolutionForm({ jobId, currency, action, allowed, busy, setBusy
       ...(notCharged && { confirmNoCharge: fields.confirmNoCharge }),
     };
     const signature = JSON.stringify(payload);
-    const previous = attempts.current.get(signature);
-    if (!allowed && !previous?.uncertain) {
+    const previous = attempts.get(attemptKey);
+    const retry = previous?.signature === signature ? previous : undefined;
+    if (!allowed && !retry) {
       setError("Hãy khôi phục đúng nội dung đã gửi để thử lại yêu cầu.");
       return;
     }
-    const attempt = previous ?? { requestId: crypto.randomUUID(), uncertain: false };
-    attempts.current.set(signature, attempt);
+    const attempt = retry ?? { requestId: crypto.randomUUID(), fields: { ...fields }, signature };
+    attempts.set(attemptKey, attempt);
     submitting.current = true;
     setBusy(true);
     setError(undefined);
     try {
       await api.request(resolutionPath(jobId), { method: "POST", body: { requestId: attempt.requestId, ...payload } });
+      if (attempts.get(attemptKey) === attempt) attempts.delete(attemptKey);
       await done();
     } catch (failure) {
-      attempt.uncertain = !(failure instanceof ApiError && failure.statusCode >= 400 && failure.statusCode < 500);
-      setCanReplay(Array.from(attempts.current.values()).some(entry => entry.uncertain));
+      if (failure instanceof ApiError && failure.statusCode >= 400 && failure.statusCode < 500 &&
+        attempts.get(attemptKey) === attempt) attempts.delete(attemptKey);
       setError(errorText(failure));
       if (failure instanceof ApiError && failure.statusCode === 409) await reload();
     } finally {
@@ -64,11 +77,11 @@ export function ResolutionForm({ jobId, currency, action, allowed, busy, setBusy
   }
 
   return <Form name="procurement-resolution" layout="vertical" onFinish={submit} disabled={busy}
-    initialValues={notCharged ? { kind: "BALANCE" } : undefined}>
+    initialValues={initialValues}>
     <h3>{actionInfo[action].label}</h3>
     <p>{actionInfo[action].help}</p>
     {error && <Alert type="error" showIcon title={error} />}
-    {!allowed && canReplay && <p>Có thể gửi lại yêu cầu chưa nhận được kết quả với đúng nội dung đã gửi.</p>}
+    {!allowed && pending && <p>Có thể gửi lại yêu cầu chưa nhận được kết quả với đúng nội dung đã gửi.</p>}
     <Form.Item name="note" label="Ghi chú xử lý" rules={[{ required: true, transform: value => value?.trim(), min: 3, max: 1000,
       message: "Nhập ghi chú từ 3 đến 1.000 ký tự." }]}>
       <Input.TextArea maxLength={1000} autoSize />
@@ -83,10 +96,14 @@ export function ResolutionForm({ jobId, currency, action, allowed, busy, setBusy
     ]}>
       <Input maxLength={300} />
     </Form.Item>
-    {needsCharge && <Form.Item name="chargeMinor" label="Số tiền thực bị trừ" extra={unit}
+    {needsCharge && <Form.Item name="chargeMinor" label="Số tiền thực bị trừ" extra={unit} dependencies={received ? ["kind"] : undefined}
       rules={[{ required: true, pattern: unsigned, message: "Nhập số nguyên không âm, tối đa 18 chữ số." },
         ...(dispute ? [{ validator: (_: unknown, value?: string) => value === "0"
-          ? Promise.reject(new Error("Số tiền phải lớn hơn 0.")) : Promise.resolve() }] : [])]}>
+          ? Promise.reject(new Error("Số tiền phải lớn hơn 0.")) : Promise.resolve() }] : []),
+        ...(received ? [({ getFieldValue }: { getFieldValue: (name: string) => unknown }) => ({
+          validator: (_: unknown, value?: string) => value === "0" && getFieldValue("kind") === "OTHER"
+            ? Promise.reject(new Error("Khi số tiền bằng 0, hãy chọn loại bằng chứng khác mục Khác.")) : Promise.resolve(),
+        })] : [])]}>
       <Input inputMode="numeric" maxLength={18} />
     </Form.Item>}
     {notCharged && <>
@@ -111,7 +128,7 @@ export function ResolutionForm({ jobId, currency, action, allowed, busy, setBusy
     </>}
     <Space>
       <Button onClick={cancel}>Hủy</Button>
-      <Button type="primary" htmlType="submit" loading={busy} disabled={!allowed && !canReplay}>Xác nhận xử lý</Button>
+      <Button type="primary" htmlType="submit" loading={busy} disabled={!allowed && !pending}>Xác nhận xử lý</Button>
     </Space>
   </Form>;
 }

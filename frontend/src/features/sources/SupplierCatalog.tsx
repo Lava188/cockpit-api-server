@@ -532,9 +532,9 @@ function ImportPurchased({ purchase, offer, close }: { purchase: ManualPurchase;
     onSaved={id => navigate(`/sources/${id}?tab=models`)} />;
 }
 
-export function ImportPurchasedSource({ target, ordinal, title, reference, baseUrl, close, onSaved }: {
+export function ImportPurchasedSource({ target, ordinal, title, reference, baseUrl, blockedReason, close, onSaved }: {
   target: { manualPurchaseId: string } | { procurementJobId: string };
-  ordinal: number; title: string; reference: string; baseUrl?: string;
+  ordinal: number; title: string; reference: string; baseUrl?: string; blockedReason?: string;
   close: () => void; onSaved?: (id: string) => void;
 }) {
   const [form] = Form.useForm<ImportValues>();
@@ -545,7 +545,7 @@ export function ImportPurchasedSource({ target, ordinal, title, reference, baseU
   const refreshCatalog = useRefresh();
   const refreshSources = useSourceRefresh();
   async function submit(values: ImportValues) {
-    if (submitting.current) return;
+    if (submitting.current || blockedReason) return;
     submitting.current = true;
     setSaving(true);
     setError(undefined);
@@ -574,10 +574,11 @@ export function ImportPurchasedSource({ target, ordinal, title, reference, baseU
   }
   return <Drawer open title={`Nhập nguồn #${ordinal} · ${title}`} size={500} onClose={saving ? undefined : close} closable={!saving}
     footer={<Space><Button onClick={close} disabled={saving}>Hủy</Button>
-      <Button type="primary" loading={saving} onClick={() => form.submit()}>Kiểm tra và lưu nguồn</Button></Space>}>
-    <Form form={form} layout="vertical" disabled={saving} onFinish={submit} initialValues={{ name: `${title} · ${reference} #${ordinal}` }}
+      <Button type="primary" loading={saving} disabled={!!blockedReason} onClick={() => form.submit()}>Kiểm tra và lưu nguồn</Button></Space>}>
+    <Form form={form} layout="vertical" disabled={saving || !!blockedReason} onFinish={submit} initialValues={{ name: `${title} · ${reference} #${ordinal}` }}
       onValuesChange={changes => { if ("apiKey" in changes) { setModels([]); form.setFieldValue("validationModel", undefined); } }}>
       {error ? <SourceActionError error={error} close={close} /> : null}
+      {blockedReason && <Alert type="warning" showIcon title={blockedReason} />}
       <Alert type="info" showIcon title={`Lần mua ${reference}, mặt hàng #${ordinal}. ${baseUrl ? `Địa chỉ API: ${baseUrl}. ` : ""}Nguồn được lưu và gắn vào lần mua sau khi kiểm thử thành công.`} />
       <SourceNameField />
       <Form.Item name="apiKey" label="Khóa API nhận từ nhà cung cấp" rules={[{ required: true }]}>

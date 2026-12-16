@@ -1,11 +1,11 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "antd";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, api } from "../../api/client";
 import { ProcurementResolutions } from "./ProcurementResolutions";
-import { actionInfo, resolutionPath, type ResolutionAction, type ResolutionDetail, type ResolutionJob } from "./resolutionData";
+import { actionInfo, resolutionKey, resolutionPath, type ResolutionAction, type ResolutionDetail, type ResolutionJob } from "./resolutionData";
 
 const job: ResolutionJob = {
   jobId: "2873e6dd-4898-447c-bdac-735cfc8d5004",
@@ -37,25 +37,28 @@ async function mount(current = () => detail, post = vi.fn<(body: unknown) => Pro
   });
   render(<QueryClientProvider client={client}><MemoryRouter><App><ProcurementResolutions /></App></MemoryRouter></QueryClientProvider>);
   fireEvent.click(await screen.findByRole("button", { name: "Chi tiết" }));
-  return { drawer: within(await screen.findByRole("dialog")), post, request, invalidate };
+  return { drawer: within(await screen.findByRole("dialog")), post, request, invalidate, client };
 }
 
 type Drawer = ReturnType<typeof within>;
 const note = "Đã đối chiếu hồ sơ với nhà cung cấp.";
 const reference = "BANK-42";
 
-async function fill(drawer: Drawer, action: ResolutionAction) {
+async function fill(drawer: Drawer, action: ResolutionAction, evidence = "Giao dịch") {
   fireEvent.click(await drawer.findByRole("button", { name: actionInfo[action].label }));
   fireEvent.change(drawer.getByLabelText("Ghi chú xử lý"), { target: { value: note } });
   fireEvent.change(drawer.getByLabelText("Tham chiếu bằng chứng"), { target: { value: reference } });
   if (action !== "NOT_CHARGED") {
     fireEvent.mouseDown(drawer.getByLabelText("Loại bằng chứng"));
-    fireEvent.click(await screen.findByTitle("Giao dịch"));
+    fireEvent.click(await screen.findByTitle(evidence));
   }
 }
 
 const submit = (drawer: Drawer) => fireEvent.click(drawer.getByRole("button", { name: "Xác nhận xử lý" }));
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  api.clear();
+});
 
 it("reuses the same requestId when retrying after a network error", async () => {
   const post = vi.fn<(body: unknown) => Promise<unknown>>()
@@ -68,6 +71,71 @@ it("reuses the same requestId when retrying after a network error", async () => 
   await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
   expect(post.mock.calls[0][0]).toEqual(expect.objectContaining({ requestId: expect.stringMatching(/^[a-f0-9-]{36}$/) }));
   expect(post.mock.calls[1][0]).toEqual(post.mock.calls[0][0]);
+});
+
+it("keeps the requestId when the detail drawer is reopened after a lost response", async () => {
+  let current = detail;
+  const post = vi.fn<(body: unknown) => Promise<unknown>>()
+    .mockRejectedValueOnce(new ApiError(0, "Mất kết nối.")).mockResolvedValueOnce({});
+  const { drawer } = await mount(() => current, post);
+  await fill(drawer, "RELOOKUP");
+  submit(drawer);
+  expect(await drawer.findByText("Mất kết nối.")).toBeTruthy();
+  fireEvent.click(drawer.getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  current = { ...detail, eligibleActions: [], eligibleOrdinals: [], job: { ...job, block: "RELOOKUP_ACTIVE" } };
+  fireEvent.click(screen.getByRole("button", { name: "Chi tiết" }));
+  const reopened = within(await screen.findByRole("dialog"));
+  expect(await reopened.findAllByText("Đang tra lại đơn.")).toHaveLength(2);
+  fireEvent.click(reopened.getByRole("button", { name: "Tra lại ngay" }));
+  expect((reopened.getByLabelText("Ghi chú xử lý") as HTMLTextAreaElement).value).toBe(note);
+  submit(reopened);
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+  expect(post.mock.calls[1][0]).toEqual(post.mock.calls[0][0]);
+});
+
+it.each([
+  ["leaseUntil", { leaseUntil: "2026-12-14T10:15:00Z" }, "Worker đang xử lý"],
+  ["relookupUntil", { relookupUntil: "2026-12-14T10:15:00Z" }, "Đang tra lại đến 17:15"],
+  ["block", { block: "LIVE_WORKER_LEASE" }, "Worker đang xử lý."],
+] as const)("locks the open import drawer when refreshed detail sets %s", async (_, block, reason) => {
+  let current = detail;
+  const { drawer, client, request } = await mount(() => current);
+  fireEvent.mouseDown(await drawer.findByLabelText("Mặt hàng đã nhận"));
+  fireEvent.click(await screen.findByTitle("Mặt hàng #2"));
+  fireEvent.click(drawer.getByRole("button", { name: "Nhập nguồn đã nhận" }));
+  const dialogs = await screen.findAllByRole("dialog");
+  const importer = within(dialogs[dialogs.length - 1]);
+  const key = importer.getByLabelText("Khóa API nhận từ nhà cung cấp") as HTMLInputElement;
+  const save = importer.getByRole("button", { name: "Kiểm tra và lưu nguồn" }) as HTMLButtonElement;
+  fireEvent.change(key, { target: { value: "test-key" } });
+  expect(save.disabled).toBe(false);
+
+  current = { ...detail, job: { ...job, ...block } };
+  await act(() => client.refetchQueries({ queryKey: [...resolutionKey, api.sessionRevision(), job.jobId] }));
+  expect(await importer.findByText(reason)).toBeTruthy();
+  expect(key.disabled).toBe(true);
+  expect(save.disabled).toBe(true);
+  fireEvent.click(save);
+  expect(request.mock.calls.find(([url]) => url === "/admin/sources/validate-and-save")).toBeUndefined();
+});
+
+it("rejects a zero GOODS_RECEIVED charge with OTHER evidence", async () => {
+  const { drawer, post } = await mount();
+  await fill(drawer, "GOODS_RECEIVED", "Khác");
+  expect(drawer.getByText(/Nếu số tiền thực bị trừ bằng 0/)).toBeTruthy();
+  fireEvent.change(drawer.getByLabelText("Số tiền thực bị trừ"), { target: { value: "0" } });
+  submit(drawer);
+  expect(await drawer.findByText("Khi số tiền bằng 0, hãy chọn loại bằng chứng khác mục Khác.")).toBeTruthy();
+  expect(post).not.toHaveBeenCalled();
+
+  fireEvent.mouseDown(drawer.getByLabelText("Loại bằng chứng"));
+  fireEvent.click(await screen.findByTitle("Giao dịch"));
+  submit(drawer);
+  await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({ chargeMinor: "0",
+    evidence: { kind: "TRANSACTION", ref: reference },
+  })));
 });
 
 it("blocks NOT_CHARGED without both the checkbox and equal balances", async () => {

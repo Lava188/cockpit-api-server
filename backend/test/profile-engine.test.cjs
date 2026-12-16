@@ -116,13 +116,26 @@ test('capabilities distinguish ceiling, native, and manual-only profiles', () =>
   assert.throws(() => engine.renderRequest(panel, 'create', { reference, sku: 'x', quantity: 1 }));
 });
 
+test('profile v1 rejects non-GET methods on every read endpoint', () => {
+  const cases = ['catalog', 'balance', 'deliveries', 'verify'].map(name => [skyDocument, [name]]);
+  cases.push([skyDocument, ['lookup', 'ORDER_ID']], [skyDocument, ['lookup', 'REFERENCE']], [nestedDocument, ['quote']]);
+  for (const [document, route] of cases) {
+    const copy = structuredClone(document);
+    route.reduce((operations, key) => operations[key], copy.operations).request.method = 'POST';
+    const result = engine.validateProfile(copy);
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some(error => error.code === 'READ_METHOD_NOT_GET'
+      && error.path === '/operations/' + route.join('/') + '/request/method'));
+  }
+});
+
 test('requests select one lookup route, keep query pairs unencoded for transport, and encode path segments', () => {
   assert.deepEqual(engine.renderRequest(sky, 'catalog', { etag: '"previous"' }).headers, [['If-None-Match', '"previous"']]);
   assert.equal(engine.renderRequest(sky, 'lookup', { orderId: 'one?é#' }).path, '/orders/one%3F%C3%A9%23');
   for (const orderId of ['..', '../secret', '%2f', '%252f', 'foo\\bar']) {
     assert.throws(() => engine.renderRequest(sky, 'lookup', { orderId }));
   }
-  assert.throws(() => engine.renderRequest(sky, 'lookup', { orderId, reference }));
+  assert.equal(engine.renderRequest(sky, 'lookup', { orderId, reference }).path, '/orders/' + orderId);
   assert.throws(() => engine.renderRequest(sky, 'catalog', { lang: 'en' }));
   assert.throws(() => engine.renderRequest(sky, 'catalog', { etag: 'evil\r\nHeader: value' }));
   const lookup = engine.renderRequest(sky, 'lookup', { reference: 'literal&query=a+b/%2f' });
@@ -155,7 +168,7 @@ test('money is exact at scale 6 and malformed JSON numbers fail closed', () => {
   }
 });
 
-test('Sky order statuses and net charges require explicit well-formed financial evidence', () => {
+test('Sky normalizes only omitted refunds on healthy order shapes', () => {
   for (const status of ['delivered', 'processing', 'cancelled']) {
     const result = map(sky, 'create', 201, { ...order, status, refundedCoins: status === 'cancelled' ? 120 : 1.25 }, createInputs);
     assert.deepEqual(result, { kind: 'success', operation: 'create', deliverySuppressed: false, value: {
@@ -163,11 +176,22 @@ test('Sky order statuses and net charges require explicit well-formed financial 
       chargedMinor: status === 'cancelled' ? 0n : 118750000n,
     } });
   }
-  for (const body of [order, { ...order, coinsSpent: undefined, refundedCoins: 0 },
+  for (const status of ['delivered', 'processing']) {
+    const body = { ...order, status };
+    assert.equal(map(sky, 'create', 200, body, createInputs).value.chargedMinor, 120000000n);
+    assert.equal(map(sky, 'lookup', 200, body, { orderId }).value.chargedMinor, 120000000n);
+  }
+  for (const body of [{ ...order, coinsSpent: undefined, refundedCoins: 0 },
     { ...order, refundedCoins: 120.000001 }, { ...order, status: 'unrecognized', refundedCoins: 0 },
-    { ...order, refundedCoins: '0' }]) {
+    { ...order, refundedCoins: '0' }, { ...order, refundedCoins: null }, { ...order, status: 'cancelled' },
+    { ...order, content: ' RF ' }, { ...order, content: ' RF ', refundedCoins: 1 }]) {
     assert.equal(map(sky, 'create', 200, body, createInputs).kind, 'uncertain');
     assert.equal(map(sky, 'lookup', 200, body, { orderId }).kind, 'uncertain');
+  }
+  for (const patch of [{ refundedCoins: null }, { content: 'RF', refundedCoins: 1 },
+    { status: 'cancelled', refundedCoins: 1 }]) {
+    assert.deepEqual(map(sky, 'create', 200, { ...order, ...patch }, createInputs),
+      { kind: 'uncertain', reason: 'INVALID_REFUND', reviewRequired: true });
   }
 });
 
@@ -255,13 +279,52 @@ test('response envelopes enforce limits and reject duplicate or oversized catalo
 test('Sky lookup matches exact reference and requires a complete list to report absence', () => {
   const match = { ...order, refundedCoins: 0 };
   const mismatch = { ...match, requestId: reference + '-other' };
-  assert.equal(map(sky, 'lookup', 200, { orders: [mismatch, match], total: 100 }, { reference }).value.orderId, orderId);
-  assert.deepEqual(map(sky, 'lookup', 200, { orders: [mismatch], total: 1 }, { reference }).value, { found: false });
-  assert.equal(map(sky, 'lookup', 200, { orders: [mismatch], total: 100 }, { reference }).kind, 'uncertain');
-  assert.equal(map(sky, 'lookup', 200, { orders: [match, match], total: 2 }, { reference }).kind, 'uncertain');
-  assert.equal(map(sky, 'lookup', 200, { orders: [], total: '0' }, { reference }).kind, 'uncertain');
+  const { sku, quantity } = createInputs;
+  const lookup = (orders, total, pageSize = 50) => map(sky, 'lookup', 200, { orders, total, pageSize }, { reference, sku, quantity });
+  assert.equal(lookup([mismatch, match], 2).value.orderId, orderId);
+  assert.deepEqual(lookup([mismatch], 1).value, { found: false });
+  for (const [rows, total, pageSize] of [[[match], 100], [[mismatch], 100], [[match, match], 2],
+    [[mismatch], 0], [[mismatch, match], 2, 1], [[], '0'], [[], -1], [[], 0, 0]]) {
+    assert.equal(lookup(rows, total, pageSize).kind, 'uncertain');
+  }
   assert.equal(map(sky, 'lookup', 200, match, { orderId: 'wrong' }).kind, 'uncertain');
   assert.deepEqual(map(sky, 'lookup', 404, { code: 'order_not_found' }, { orderId }).value, { found: false });
+});
+
+test('Sky requires exact create and lookup echoes when comparing order identity', () => {
+  const lookupInputs = { reference, sku: createInputs.sku, quantity: 1 };
+  const mismatch = { kind: 'uncertain', reason: 'ORDER_ECHO_MISMATCH', reviewRequired: true };
+  for (const patch of [{ requestId: 'wrong-reference' }, { productId: 'other' }, { variantId: 'other' }, { quantity: 2 }]) {
+    const wrong = { ...order, ...patch };
+    assert.deepEqual(map(sky, 'create', 200, wrong, createInputs), mismatch);
+    assert.deepEqual(map(sky, 'lookup', 200, wrong, { orderId, ...lookupInputs }), mismatch);
+    if (!patch.requestId) {
+      assert.deepEqual(map(sky, 'lookup', 200, { orders: [wrong], total: 1, pageSize: 50 }, lookupInputs), mismatch);
+    }
+  }
+  assert.deepEqual(map(sky, 'lookup', 200, { orders: [order], total: 1, pageSize: 50 }, { reference }), mismatch);
+  assert.deepEqual(map(sky, 'create', 201, order, { ...createInputs, sku: 'gpt-plus' }), mismatch);
+  const { variantId, ...withoutVariant } = order;
+  assert.equal(map(sky, 'create', 201, withoutVariant, { ...createInputs, sku: 'gpt-plus' }).kind, 'success');
+});
+
+test('Sky ignores additive fields and rejects currency or unit on money rows', () => {
+  const variant = { id: '10', label: '10 USD', coins: 1, maxBuyQuantity: 50, newField: true };
+  const product = { id: 'key-credit-pool', label: 'Pool', variants: [variant] };
+  assert.equal(map(sky, 'create', 200, { ...order, newField: true }, createInputs).kind, 'success');
+  assert.equal(map(sky, 'catalog', 200, { products: [product] }).value.items[0].maxQuantity, 1);
+  assert.throws(() => engine.renderRequest(sky, 'create', { ...createInputs, sku: 'key-credit-pool:10', quantity: 2 }), /QUANTITY_LIMIT/);
+  for (const key of ['currency', 'unit']) {
+    for (const row of [{ ...product, [key]: 'other' }, { ...product, variants: [{ ...variant, [key]: 'other' }] }]) {
+      assert.equal(map(sky, 'catalog', 200, { products: [row] }).reason, 'UNEXPECTED_MONEY_FIELD');
+    }
+    const conflicting = { ...order, [key]: 'other' };
+    const review = { kind: 'uncertain', reason: 'UNEXPECTED_MONEY_FIELD', reviewRequired: true };
+    assert.deepEqual(map(sky, 'create', 200, conflicting, createInputs), review);
+    assert.deepEqual(map(sky, 'lookup', 200, conflicting, { orderId }), review);
+    assert.deepEqual(map(sky, 'lookup', 200, { orders: [conflicting], total: 1, pageSize: 50 },
+      { reference, sku: createInputs.sku, quantity: 1 }), review);
+  }
 });
 
 test('Sky delivers only matched pool keys and suppresses refunded content', () => {
@@ -291,10 +354,12 @@ test('Sky verification requires one exact resource, known state and expiry', () 
   }
 });
 
-test('panel renders structured form POST with body credential slot and maps VND', () => {
+test('panel renders a GET query with header authentication and maps VND', () => {
   const request = engine.renderRequest(panel, 'lookup', { orderId: 'fixed/12 + &%' });
-  assert.deepEqual(request.body, { kind: 'form', fields: [['action', 'status'], ['order', 'fixed/12 + &%']] });
-  assert.deepEqual(request.auth, { kind: 'body', name: 'key', secretRef: 'fixture.panel' });
+  assert.equal(request.method, 'GET');
+  assert.equal(request.body, null);
+  assert.deepEqual(request.query, [['action', 'status'], ['order', 'fixed/12 + &%']]);
+  assert.deepEqual(request.auth, { kind: 'header', name: 'X-Panel-Key', secretRef: 'fixture.panel' });
   assert.equal(map(panel, 'balance', 200, { balance: '100' }).value.availableMinor, 100n);
   assert.equal(map(panel, 'balance', 200, { balance: '100.0' }).kind, 'readFailure');
   const catalog = map(panel, 'catalog', 200, { services: [

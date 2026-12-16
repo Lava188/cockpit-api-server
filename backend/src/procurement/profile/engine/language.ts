@@ -64,7 +64,10 @@ export interface Endpoint {
   outcomes: Outcome[];
   documentedOutcomes?: Pick<Outcome, "status" | "code">[];
   mapping: Record<string, Expression>;
-  selection?: { items: Expression; field: string; input: InputName; total: Expression };
+  selection?: { items: Expression; field: string; input: InputName; total: Expression; pageSize: Expression };
+  echo?: Partial<Record<'reference' | 'product' | 'variant' | 'quantity', string>> & { requireContext?: true };
+  forbidKeys?: string[];
+  zeroRefundStatuses?: (typeof orderStatuses)[number][];
   refundFlagInput?: InputName;
   quantityInput?: InputName;
 }
@@ -77,6 +80,7 @@ export interface ProfileDocument {
   money: { currency: string; minorScale: number; numberFormat: 'json-number' | 'decimal-string' };
   quote: { kind: 'NATIVE' | 'CATALOG_CEILING' | null; quoteTtlSeconds: number };
   idempotency: { createDeduplicates: boolean; windowSeconds: number };
+  quantityCap?: { products: string[]; maxQuantity: number };
   operations: Partial<Record<Exclude<OperationName, 'lookup'>, Endpoint>> & {
     lookup?: Partial<Record<LookupMode, Endpoint>>;
   };

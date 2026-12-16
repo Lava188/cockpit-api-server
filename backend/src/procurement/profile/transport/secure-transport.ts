@@ -5,6 +5,8 @@ import { connect as tlsConnect, type ConnectionOptions, type TLSSocket } from 'n
 import { Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
+import { once } from 'node:events';
+import type { Socket } from 'node:net';
 import { TransportFailure } from '../contract.js';
 import type {
   ProfileTransport, RenderedRequest, TransportFailureKind, TransportResponse, TransportTarget,
@@ -239,13 +241,16 @@ export class SecureTransport implements ProfileTransport {
     this.connect = options.connect ?? tlsConnect;
   }
 
-  async send(target: TransportTarget, request: RenderedRequest, secret: string, caller: AbortSignal): Promise<TransportResponse> {
+  async send(target: TransportTarget, request: RenderedRequest, secret: string, caller: AbortSignal,
+    beforeWrite?: () => Promise<void>): Promise<TransportResponse> {
     let stage: TransportFailureKind = 'DESTINATION_REJECTED';
     let sent = false;
     const connectDeadline = new AbortController();
     let connectTimer: NodeJS.Timeout | undefined;
     let signal = caller;
     let agent: http.Agent | undefined;
+    let socket: Socket | undefined;
+    let gateFailure: TransportFailure | undefined;
     try {
       if (caller.aborted) throw new TransportFailure('ABORTED', false);
       if (![target.connectTimeoutMs, target.totalTimeoutMs, target.maxResponseBytes].every(Number.isSafeInteger) ||
@@ -271,20 +276,35 @@ export class SecureTransport implements ProfileTransport {
       if (signal.aborted) throw new Error();
       stage = 'CONNECT';
       const client = loopback ? http : https;
-      // This agent is private to the attempt and opens only the checked address. No proxy or second lookup.
+      const connected = loopback ? tcpConnect({ host: address, port }) :
+        this.connect({ host: address, port, servername: host, rejectUnauthorized: true });
+      socket = connected;
+      // Keep socket errors handled while awaiting authorization, before an HTTP request owns the socket.
+      connected.on('error', () => {});
+      if (!loopback) connected.once('connect', () => { stage = 'TLS'; });
+      await once(connected, loopback ? 'connect' : 'secureConnect', { signal });
+      clearTimeout(connectTimer);
+      stage = 'CONNECT';
+      if (signal.aborted || connected.destroyed) throw new Error();
+      if (beforeWrite) {
+        async function authorize(gate: () => Promise<void>) {
+          try { await gate(); }
+          catch (cause) {
+            const failure = new TransportFailure('ABORTED', false);
+            Object.defineProperty(failure, 'cause', { value: cause, configurable: true, writable: true });
+            throw failure;
+          }
+        }
+        try { await untilAborted(authorize(beforeWrite), signal); }
+        catch (error) {
+          if (error instanceof TransportFailure) gateFailure = error;
+          throw error;
+        }
+      }
+      if (signal.aborted || connected.destroyed) throw new Error();
+      // Hand the already authenticated socket to HTTP without a proxy or a second connection.
       agent = new client.Agent({ keepAlive: false });
-      agent.createConnection = () => {
-        const socket = loopback ? tcpConnect({ host: address, port }) :
-          this.connect({ host: address, port, servername: host, rejectUnauthorized: true });
-        if (!loopback) socket.once('connect', () => { stage = 'TLS'; });
-        socket.once(loopback ? 'connect' : 'secureConnect', () => {
-          // Node can flush queued request bytes once the socket is ready.
-          sent = true;
-          stage = 'CONNECT';
-          clearTimeout(connectTimer);
-        });
-        return socket;
-      };
+      agent.createConnection = () => connected;
       return await new Promise<TransportResponse>((resolve, reject) => {
         const outgoing = client.request({ hostname: host, port, path, method: request.method, headers, agent, signal }, response => {
           sent = true;
@@ -292,9 +312,11 @@ export class SecureTransport implements ProfileTransport {
           readResponse(response, target.maxResponseBytes, signal, containsSecret).then(resolve, reject);
         });
         outgoing.once('error', reject);
+        sent = true;
         outgoing.end(payload);
       });
     } catch (error) {
+      if (gateFailure) throw gateFailure;
       if (caller.aborted) throw new TransportFailure('ABORTED', sent);
       if (signal.aborted) throw new TransportFailure('TIMEOUT', sent);
       // Only our own sanitized error fields cross this boundary. Never retain causes.
@@ -305,6 +327,7 @@ export class SecureTransport implements ProfileTransport {
     } finally {
       clearTimeout(connectTimer);
       agent?.destroy();
+      socket?.destroy();
     }
   }
 }

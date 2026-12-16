@@ -107,6 +107,7 @@ test('orders deduplicate by identical payload, list by exact ID or requestId, an
   assert.equal(first.status, 201);
   assert.equal(first.body.status, 'processing');
   assert.equal(first.body.coinsSpent, 21.825002);
+  assert.equal(Object.hasOwn(first.body, 'refundedCoins'), false);
   const duplicate = await api.create('first', { quantity: 2, maxCoins: 24.250002 });
   assert.equal(duplicate.status, 200);
   assert.equal(duplicate.body.id, first.body.id);
@@ -124,6 +125,7 @@ test('orders deduplicate by identical payload, list by exact ID or requestId, an
   assert.equal((await order('missing')).code, 'order_not_found');
   const delivered = await order(first.body.id);
   assert.equal(delivered.status, 'delivered');
+  assert.equal(Object.hasOwn(delivered, 'refundedCoins'), false);
   assert.deepEqual(delivered.files, []);
   const pool = (await api.send('/pool-keys')).body;
   assert.equal(pool.keys[0].id, delivered.id);

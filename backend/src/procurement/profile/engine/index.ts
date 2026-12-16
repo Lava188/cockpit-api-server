@@ -5,9 +5,9 @@ import {
 import type { OperationName, TransportResponse } from '../contract.js';
 import { array, boolean, date, evaluate, filterItems, integer, readPath, Row, string, type Evaluation } from './evaluate.js';
 import { inspectJson, sha256 } from './json.js';
-import { orderStatuses, referencePattern, type Endpoint, type OperationInputs } from './language.js';
-import { checkedMinor } from './money.js';
-import { selectEndpoint, validateInputs } from './request.js';
+import { orderStatuses, record, referencePattern, skuPartPattern, type Endpoint, type OperationInputs } from './language.js';
+import { checkedMinor, decimalToMinor } from './money.js';
+import { quantityCap, selectEndpoint, validateInputs } from './request.js';
 import { capabilitiesOf, type CompiledProfile } from './validate.js';
 
 export { canonicalDigest } from './json.js';
@@ -67,7 +67,34 @@ function rf(value: string): boolean {
   return /^rf$/i.test(value.trim());
 }
 
-function normalized(operation: OperationName, endpoint: Endpoint, scope: Evaluation): OperationResult {
+class ReviewEvidence extends Error {}
+
+function forbidKeys(endpoint: Endpoint, item: unknown) {
+  if (record(item) && endpoint.forbidKeys?.some(key => Object.hasOwn(item, key))) {
+    throw new ReviewEvidence('UNEXPECTED_MONEY_FIELD');
+  }
+}
+
+function checkEcho(endpoint: Endpoint, scope: Evaluation) {
+  const { echo } = endpoint;
+  if (!echo) return;
+  const { reference, sku, quantity } = scope.inputs;
+  const parts = sku?.split(':');
+  if (parts && (parts.length > 2 || !parts.every(part => skuPartPattern.test(part)))) throw new ReviewEvidence('ORDER_ECHO_MISMATCH');
+  const fields = [
+    [echo.reference, reference, reference !== undefined],
+    [echo.product, parts?.[0], sku !== undefined],
+    [echo.variant, parts?.[1], sku !== undefined],
+    [echo.quantity, quantity, quantity !== undefined],
+  ] as const;
+  for (const [path, expected, hasContext] of fields) {
+    if (!path) continue;
+    if (!hasContext && !echo.requireContext) continue;
+    if (!hasContext || readPath(path, scope) !== expected) throw new ReviewEvidence('ORDER_ECHO_MISMATCH');
+  }
+}
+
+function normalized(profile: CompiledProfile, operation: OperationName, endpoint: Endpoint, scope: Evaluation): OperationResult {
   const { inputs, money, now } = scope;
   const { currency, minorScale } = money;
   const get = (key: string, environment = scope) => evaluate(endpoint.mapping[key], environment);
@@ -76,9 +103,13 @@ function normalized(operation: OperationName, endpoint: Endpoint, scope: Evaluat
     case 'catalog': {
       const items = array(get('items')).map((item, index) => {
         const environment = row(item, index);
+        forbidKeys(endpoint, environment.row?.item);
+        forbidKeys(endpoint, environment.row?.parent);
+        const code = string(get('code', environment));
         return {
-          code: get('code', environment), title: get('title', environment), category: get('category', environment),
-          minQuantity: integer(get('minQuantity', environment), 1), maxQuantity: integer(get('maxQuantity', environment), 1),
+          code, title: get('title', environment), category: get('category', environment),
+          minQuantity: integer(get('minQuantity', environment), 1),
+          maxQuantity: Math.min(integer(get('maxQuantity', environment), 1), quantityCap(profile, code)),
           available: boolean(get('available', environment)), unitMinor: checkedMinor(get('unitMinor', environment)).toString(),
           currency, minorScale,
         };
@@ -114,21 +145,35 @@ function normalized(operation: OperationName, endpoint: Endpoint, scope: Evaluat
         const selection = endpoint.selection;
         const items = array(evaluate(selection.items, scope));
         const total = integer(evaluate(selection.total, scope));
+        const pageSize = integer(evaluate(selection.pageSize, scope), 1);
+        if (items.length !== total || items.length > pageSize) return mappingFailure(operation, 'INCOMPLETE_REFERENCE_PAGE');
+        for (const item of items) forbidKeys(endpoint, item);
         const matches = filterItems(items, selection.field, inputs[selection.input], scope);
-        if (!matches.length && total <= items.length) {
+        if (!matches.length) {
           return { kind: 'success', operation, value: { found: false } };
         }
         if (matches.length !== 1) throw new Error('AMBIGUOUS_REFERENCE');
         environment = row(matches[0]);
-      }
+      } else forbidKeys(endpoint, scope.root);
+      checkEcho(endpoint, environment);
       const orderId = identifier(get('orderId', environment));
-      if (operation === 'lookup' && inputs.orderId !== undefined && inputs.orderId !== orderId) throw new Error('WRONG_ORDER');
+      if (operation === 'lookup' && inputs.orderId !== undefined && inputs.orderId !== orderId) throw new ReviewEvidence('WRONG_ORDER');
       const status = get('status', environment) as SupplierOrderStatus;
       if (!orderStatuses.includes(status)) throw new Error('UNKNOWN_STATUS');
-      const value = { found: true, orderId, status, chargedMinor: checkedMinor(get('chargedMinor', environment)) };
       const content = endpoint.mapping.refundContent && get('refundContent', environment);
-      if (content === undefined || content === null || content === '') return { kind: 'success', operation, value };
-      return { kind: 'success', operation, value, deliverySuppressed: rf(string(content)) };
+      const deliverySuppressed = content === undefined || content === null || content === '' ? undefined : rf(string(content));
+      let chargedMinor = checkedMinor(get('chargedMinor', environment));
+      if (endpoint.mapping.refundAmount) {
+        try {
+          const refund = get('refundAmount', environment);
+          const zeroAllowed = deliverySuppressed !== true && endpoint.zeroRefundStatuses?.includes(status);
+          chargedMinor = checkedMinor(chargedMinor - (refund === undefined && zeroAllowed ? 0n : decimalToMinor(refund, money)));
+        } catch { throw new ReviewEvidence('INVALID_REFUND'); }
+      }
+      if ((deliverySuppressed || status === 'REJECTED') && chargedMinor !== 0n) throw new ReviewEvidence('INVALID_REFUND');
+      const value = { found: true, orderId, status, chargedMinor };
+      return deliverySuppressed === undefined ? { kind: 'success', operation, value }
+        : { kind: 'success', operation, value, deliverySuppressed };
     }
     case 'deliveries': {
       const quantity = integer(inputs[endpoint.quantityInput!], 1);
@@ -189,7 +234,7 @@ export function mapResponse(
     }
     const reason = outcome.reason!;
     switch (outcome.kind) {
-      case 'success': return normalized(operation, endpoint, scope);
+      case 'success': return normalized(profile, operation, endpoint, scope);
       case 'absent': return { kind: 'success', operation: 'lookup', value: { found: false } };
       case 'definitiveRejection': return outcome.credentialRejected
         ? { kind: 'definitiveRejection', reason, credentialRejected: true } : { kind: 'definitiveRejection', reason };
@@ -197,7 +242,12 @@ export function mapResponse(
         : mappingFailure(operation, reason, response.status >= 500 || response.status === 429);
       case 'readFailure': return { kind: 'readFailure', reason, retryable: outcome.retryable! };
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof ReviewEvidence) {
+      return operation === 'create' || operation === 'lookup'
+        ? { kind: 'uncertain', reason: error.message, reviewRequired: true }
+        : { kind: 'readFailure', reason: error.message, retryable: false };
+    }
     return response.status === 429 ? rateLimit(operation) : mappingFailure(operation, 'MALFORMED_RESPONSE');
   }
 }

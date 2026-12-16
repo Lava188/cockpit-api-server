@@ -18,14 +18,11 @@
     "quote": {
       "inputs": {"sku": "required", "quantity": "required"},
       "request": {
-        "method": "POST",
+        "method": "GET",
         "path": "/quotes",
-        "body": {
-          "kind": "json",
-          "fields": {
-            "product": {"input": "sku"},
-            "count": {"input": "quantity"}
-          }
+        "query": {
+          "product": {"input": "sku"},
+          "count": {"input": "quantity"}
         }
       },
       "codePath": "$.meta.code",
@@ -133,7 +130,8 @@
           "items": {"op": "path", "path": "$.data.purchases"},
           "field": "@.clientRef",
           "input": "reference",
-          "total": {"op": "path", "path": "$.data.total"}
+          "total": {"op": "path", "path": "$.data.total"},
+          "pageSize": {"op": "literal", "value": 2000}
         }
       }
     }

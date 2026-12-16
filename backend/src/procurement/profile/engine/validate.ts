@@ -2,7 +2,7 @@ import { isIP } from 'node:net';
 import { OPERATIONS, type OperationName, type ProfileCapabilities, type ProfileFieldError, type ProfileValidation } from '../contract.js';
 import { canonicalDigest, inspectJson, pointer, type JsonIssue } from './json.js';
 import {
-  inputTypes, mappingFields, namePattern, orderStatuses, outcomeReasons, own, pathPattern, record,
+  inputTypes, mappingFields, namePattern, orderStatuses, outcomeReasons, own, pathPattern, record, skuPartPattern,
   type Endpoint, type ProfileDocument,
 } from './language.js';
 
@@ -136,8 +136,10 @@ export function validateProfile(document: unknown): EngineValidation {
     typeof value === 'string' && own(inputTypes, value) === kind;
 
   function endpoint(value: unknown, path: string, operation: OperationName, auth: unknown, mode?: string) {
-    const optional = operation === 'create' ? ['documentedOutcomes']
-      : operation === 'lookup' && mode === 'REFERENCE' ? [] : operation === 'deliveries' ? ['refundFlagInput'] : [];
+    const order = operation === 'create' || operation === 'lookup';
+    const optional = order ? ['echo', 'forbidKeys', 'zeroRefundStatuses'] : operation === 'catalog' ? ['forbidKeys'] : [];
+    if (operation === 'create') optional.push('documentedOutcomes');
+    if (operation === 'deliveries') optional.push('refundFlagInput');
     const required = ['inputs', 'request', 'codePath', 'outcomes', 'mapping'];
     if (operation === 'lookup' && mode === 'REFERENCE') required.push('selection');
     if (operation === 'deliveries') required.push('quantityInput');
@@ -156,7 +158,8 @@ export function validateProfile(document: unknown): EngineValidation {
       field(ep, path, 'codePath', value => matches(value, /^\$/) && matches(value, pathPattern) && !(value as string).includes('[*]'));
       const requestPath = pointer(path, 'request');
       object(ep.request, requestPath, ['method', 'path'], req => {
-        field(req, requestPath, 'method', value => operation === 'create' ? value === 'POST' : value === 'GET' || value === 'POST');
+        if (operation === 'create') field(req, requestPath, 'method', value => value === 'POST');
+        else if (req.method !== 'GET') error(pointer(requestPath, 'method'), 'READ_METHOD_NOT_GET', 'Thao tác đọc chỉ hỗ trợ GET.');
         field(req, requestPath, 'path', value => matches(value, /^\/(?:[A-Za-z0-9._~-]+|\{[A-Za-z][A-Za-z0-9]*\})(?:\/(?:[A-Za-z0-9._~-]+|\{[A-Za-z][A-Za-z0-9]*\}))*\/?$|^\/$/)
           && !(value as string).split('/').some(segment => segment === '.' || segment === '..'));
         if (typeof req.path === 'string') {
@@ -246,14 +249,16 @@ export function validateProfile(document: unknown): EngineValidation {
         }));
       }
       const fields = mappingFields[operation];
-      const orderFields = operation === 'create' || operation === 'lookup' ? ['refundContent'] : [];
+      const orderFields = order ? ['refundContent', 'refundAmount'] : [];
       const mappingPath = pointer(path, 'mapping');
       object(ep.mapping, mappingPath, fields, mapping => {
         for (const key of [...fields, ...orderFields]) {
           if (Object.hasOwn(mapping, key)) validateExpression(mapping[key], pointer(mappingPath, key), input,
             ['catalog', 'deliveries', 'verify'].includes(operation) && key !== 'items' || mode === 'REFERENCE');
         }
-        if (operation === 'create' || operation === 'lookup') {
+        if (order) {
+          check(!Object.hasOwn(mapping, 'refundAmount') || Object.hasOwn(mapping, 'refundContent'), mappingPath);
+          check(!Object.hasOwn(ep, 'zeroRefundStatuses') || Object.hasOwn(mapping, 'refundAmount'), mappingPath);
           const status = mapping.status;
           const at = pointer(mappingPath, 'status');
           check(own(status, 'op') === 'map', at, 'Cần bảng ánh xạ trạng thái.');
@@ -272,11 +277,29 @@ export function validateProfile(document: unknown): EngineValidation {
           }
         }
       }, orderFields);
+      field(ep, path, 'forbidKeys', v => Array.isArray(v) && v.length > 0 && v.length <= 16
+        && new Set(v).size === v.length && v.every(key => matches(key, namePattern)));
+      field(ep, path, 'zeroRefundStatuses', v => Array.isArray(v) && v.length > 0
+        && new Set(v).size === v.length && v.every(status => orderStatuses.includes(status)));
+      if (Object.hasOwn(ep, 'echo')) {
+        const at = pointer(path, 'echo');
+        const bindings = { reference: 'reference', product: 'sku', variant: 'sku', quantity: 'quantity' };
+        object(ep.echo, at, [], echo => {
+          check(keys(echo).some(key => Object.hasOwn(bindings, key)), at);
+          field(echo, at, 'requireContext', value => value === true);
+          for (const [key, source] of Object.entries(bindings)) {
+            field(echo, at, key, value => matches(value, mode === 'REFERENCE' ? /^@\./ : /^\$\./)
+              && matches(value, pathPattern) && !(value as string).includes('[*]'));
+            if (Object.hasOwn(echo, key)) input(source, pointer(at, key));
+          }
+        }, [...keys(bindings), 'requireContext']);
+      }
       if (Object.hasOwn(ep, 'selection')) {
         const at = pointer(path, 'selection');
-        object(ep.selection, at, ['items', 'field', 'input', 'total'], selection => {
+        object(ep.selection, at, ['items', 'field', 'input', 'total', 'pageSize'], selection => {
           validateExpression(selection.items, pointer(at, 'items'), input, false);
           validateExpression(selection.total, pointer(at, 'total'), input, false);
+          validateExpression(selection.pageSize, pointer(at, 'pageSize'), input, false);
           field(selection, at, 'field', v => matches(v, /^@\./) && matches(v, pathPattern));
           field(selection, at, 'input', v => v === 'reference');
         });
@@ -329,6 +352,13 @@ export function validateProfile(document: unknown): EngineValidation {
       field(idempotency, '/idempotency', 'createDeduplicates', v => typeof v === 'boolean');
       field(idempotency, '/idempotency', 'windowSeconds', v => idempotency.createDeduplicates === true ? int(v, 1, 2592000) : v === 0);
     });
+    if (Object.hasOwn(profile, 'quantityCap')) {
+      object(profile.quantityCap, '/quantityCap', ['products', 'maxQuantity'], cap => {
+        field(cap, '/quantityCap', 'products', v => Array.isArray(v) && v.length > 0
+          && new Set(v).size === v.length && v.every(product => matches(product, skuPartPattern)));
+        field(cap, '/quantityCap', 'maxQuantity', v => int(v, 1, Number.MAX_SAFE_INTEGER));
+      });
+    }
     object(profile.operations, '/operations', [], operations => {
       for (const name of OPERATIONS) {
         if (!Object.hasOwn(operations, name)) continue;
@@ -343,7 +373,7 @@ export function validateProfile(document: unknown): EngineValidation {
         } else endpoint(operations[name], at, name, profile.auth);
       }
     }, OPERATIONS);
-  });
+  }, ['quantityCap']);
 
   if (errors.length) return { ok: false, errors };
   const profile = freeze(structuredClone(document)) as CompiledProfile;

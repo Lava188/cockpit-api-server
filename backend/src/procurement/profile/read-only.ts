@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { DefinitiveRejection, ReadFailure, UncertainOutcome, type CatalogTarget, type SupplierTarget } from '../connector.js';
 import type { OperationName } from './contract.js';
-import { ProfileOperations, type DeliveryOrder, type ProfiledConnectorOptions } from './profiled-connector.js';
+import { ProfileOperations, type DeliveryOrder, type OrderLookupContext, type ProfiledConnectorOptions } from './profiled-connector.js';
 
 function reasonCode(error: unknown): string {
   return error instanceof ReadFailure || error instanceof DefinitiveRejection || error instanceof UncertainOutcome
@@ -27,7 +27,7 @@ export class ReadOnlyExecutor {
     return (await this.#operations.run('balance', target, {}, signal)).value;
   }
 
-  async lookup(target: SupplierTarget, key: { orderId: string } | { reference: string }, signal: AbortSignal) {
+  async lookup(target: SupplierTarget, key: Partial<OrderLookupContext> & ({ orderId: string } | { reference: string }), signal: AbortSignal) {
     const result = await this.#operations.lookup(target, key, signal);
     return result.deliverySuppressed === undefined ? result.value : { ...result.value, deliverySuppressed: result.deliverySuppressed };
   }

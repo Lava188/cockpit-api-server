@@ -114,8 +114,8 @@ function createSkyWorld({ bearer = 'fixture-sky-bearer', products = defaultProdu
   });
 
   const orderView = (order) => {
-    const { revision: _revision, cost, item: _item, product: _product, days: _days, ...fields } = order;
-    return { ...fields, coinsSpent: coin(cost), balance: coin(balance) };
+    const { revision: _revision, cost, item: _item, product: _product, days: _days, refundedCoins, ...fields } = order;
+    return { ...fields, coinsSpent: coin(cost), balance: coin(balance), ...(refundedCoins ? { refundedCoins } : {}) };
   };
   function settle(order, forceCancel, rf = settings.rf) {
     if (!order || order.status !== 'processing') return false;

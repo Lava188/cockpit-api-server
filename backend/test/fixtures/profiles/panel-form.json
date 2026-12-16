@@ -10,7 +10,7 @@
     "totalTimeoutMs": 25000,
     "maxResponseBytes": 1048576
   },
-  "auth": {"kind": "body", "name": "key", "secretRef": "fixture.panel"},
+  "auth": {"kind": "header", "name": "X-Panel-Key", "secretRef": "fixture.panel"},
   "money": {"currency": "VND", "minorScale": 0, "numberFormat": "decimal-string"},
   "quote": {"kind": null, "quoteTtlSeconds": 0},
   "idempotency": {"createDeduplicates": false, "windowSeconds": 0},
@@ -18,12 +18,9 @@
     "catalog": {
       "inputs": {},
       "request": {
-        "method": "POST",
+        "method": "GET",
         "path": "/api",
-        "body": {
-          "kind": "form",
-          "fields": {"action": "services"}
-        }
+        "query": {"action": "services"}
       },
       "codePath": "$.code",
       "outcomes": [
@@ -93,12 +90,9 @@
     "balance": {
       "inputs": {},
       "request": {
-        "method": "POST",
+        "method": "GET",
         "path": "/api",
-        "body": {
-          "kind": "form",
-          "fields": {"action": "balance"}
-        }
+        "query": {"action": "balance"}
       },
       "codePath": "$.code",
       "outcomes": [
@@ -197,15 +191,9 @@
       "ORDER_ID": {
         "inputs": {"orderId": "required"},
         "request": {
-          "method": "POST",
+          "method": "GET",
           "path": "/api",
-          "body": {
-            "kind": "form",
-            "fields": {
-              "action": "status",
-              "order": {"input": "orderId"}
-            }
-          }
+          "query": {"action": "status", "order": {"input": "orderId"}}
         },
         "codePath": "$.code",
         "outcomes": [

@@ -5,7 +5,7 @@ import {
   type CatalogTarget, type CreateOrder, type Environment, type ProcurementConnector,
   type RecheckTarget, type SupplierTarget,
 } from '../connector.js';
-import { TransportFailure, type OperationName, type ProfileTransport, type SecretResolver } from './contract.js';
+import { TransportFailure, type OperationName, type ProfileTransport, type SecretResolver, type SecretScope } from './contract.js';
 import { canonicalDigest, deriveCatalogQuote, mapResponse, renderRequest, validateProfile,
   type OperationInputs, type OperationResult } from './engine/index.js';
 import { selectEndpoint } from './engine/request.js';
@@ -29,6 +29,8 @@ export interface ProfiledConnectorOptions extends ProfilePin {
 }
 
 export type BeforeAttempt = (operation: OperationName, attempt: number, signal: AbortSignal) => Promise<void> | void;
+export type CreateOptions = { replay: boolean; beforeAttempt?: BeforeAttempt };
+export type OrderLookupContext = Pick<CreateOrder, 'sku' | 'quantity'> & { reference?: string };
 
 export interface DeliveryOrder {
   orderId: string;
@@ -47,14 +49,14 @@ export class ReviewRequiredOutcome extends UncertainOutcome {
   readonly reviewRequired = true;
 }
 
-const readOnlyOperations = new Set<OperationName>(['catalog', 'balance', 'lookup', 'deliveries', 'verify']);
+const readOnlyOperations = new Set<OperationName>(['catalog', 'balance', 'quote', 'lookup', 'deliveries', 'verify']);
 const retryableTransport = new Set(['TIMEOUT', 'CONNECT', 'DNS']);
 type Success<K extends OperationName> = Extract<OperationResult<K>, { kind: 'success' }>;
 type CallTarget = CatalogTarget & { account?: string; wallet?: string };
 type AttemptOptions = {
   beforeAttempt?: BeforeAttempt;
   onStatus?: (status: number) => void;
-  onLookupBody?: (body: unknown) => void;
+  replay?: boolean;
 };
 
 export function assertProfileDigest(document: unknown, digest: string) {
@@ -65,6 +67,12 @@ export function assertProfileDigest(document: unknown, digest: string) {
 }
 
 function validatePin(options: ProfiledConnectorOptions) {
+  function compile(document: unknown) {
+    const validation = validateProfile(document);
+    if (!validation.ok) throw new ReadFailure(validation.errors.some(error => error.code === 'READ_METHOD_NOT_GET')
+      ? 'READ_METHOD_NOT_GET' : 'INVALID_PROFILE', false);
+    return validation;
+  }
   if (options.testOnlyLoopbackHttp) {
     if (options.environment !== 'FIXTURE' || process.env.NODE_ENV === 'production'
       || process.env.PROCUREMENT_ALLOW_TEST_TRANSPORT !== '1') {
@@ -81,13 +89,11 @@ function validatePin(options: ProfiledConnectorOptions) {
     const original = { ...target, baseUrl: target.baseUrl!, allowedHosts: ['127.0.0.1'] };
     target.baseUrl = 'https://fixture.invalid' + (match[2] ?? '');
     target.allowedHosts = ['fixture.invalid'];
-    const validation = validateProfile(copy);
-    if (!validation.ok) throw new ReadFailure('INVALID_PROFILE', false);
+    const validation = compile(copy);
     assertProfileDigest(options.document, options.digest);
     return { ...validation, transport: { ...validation.profile.transport, ...original } };
   }
-  const validation = validateProfile(options.document);
-  if (!validation.ok) throw new ReadFailure('INVALID_PROFILE', false);
+  const validation = compile(options.document);
   if (validation.digest !== options.digest) throw new ReadFailure('PROFILE_DIGEST_MISMATCH', false);
   return { ...validation, transport: validation.profile.transport };
 }
@@ -125,8 +131,20 @@ export class ProfileOperations {
     this.clock = options.clock ?? (() => new Date());
   }
 
+  #scope(target: CallTarget, operation: OperationName): SecretScope {
+    return { supplier: target.supplier, account: target.account ?? '', environment: this.#options.environment,
+      host: new URL(this.endpoint).hostname, operation };
+  }
+
+  async credentialVersion(target: SupplierTarget) {
+    if (target.environment !== this.#options.environment || target.connector !== this.#options.name) {
+      throw new ReadFailure('PROFILE_TARGET_MISMATCH', false);
+    }
+    return this.#options.secrets.version(this.#options.secretRef, this.#scope(target, 'create'));
+  }
+
   async run<K extends OperationName>(operation: K, target: CallTarget, inputs: OperationInputs, caller: AbortSignal,
-    { beforeAttempt = this.#options.beforeAttempt, onStatus, onLookupBody }: AttemptOptions = {}): Promise<Success<K>> {
+    { beforeAttempt = this.#options.beforeAttempt, onStatus, replay = false }: AttemptOptions = {}): Promise<Success<K>> {
     if (this.#readOnly && !readOnlyOperations.has(operation)) throw new ReadFailure('READ_ONLY_OPERATION', false);
     const create = operation === 'create';
     const invalid = (reason: string) => create ? new DefinitiveRejection('INVALID_REQUEST') : new ReadFailure(reason, false);
@@ -134,10 +152,13 @@ export class ProfileOperations {
     if (target.environment !== environment || target.connector !== name) throw invalid('PROFILE_TARGET_MISMATCH');
     const signal = AbortSignal.any([caller, AbortSignal.timeout(30_000)]);
     const deadline = performance.now() + 30_000;
+    let endpoint;
+    try { endpoint = selectEndpoint(this.profile, operation, inputs); }
+    catch { throw invalid('INVALID_REQUEST'); }
+    if (!create && endpoint.request.method !== 'GET') throw new ReadFailure('READ_METHOD_NOT_GET', false);
     let request;
     let mappedInputs;
     try {
-      const endpoint = selectEndpoint(this.profile, operation, inputs);
       const supplied = { account: target.account, wallet: target.wallet, ...inputs };
       mappedInputs = Object.fromEntries(Object.entries(supplied).filter(([key, value]) =>
         value !== undefined && Object.hasOwn(endpoint.inputs, key))) as OperationInputs;
@@ -149,12 +170,16 @@ export class ProfileOperations {
       if (signal.aborted) throw invalid('ABORTED');
       let secret;
       try {
-        secret = await abortable(signal, () => secrets.resolve(secretRef, {
-          supplier: target.supplier, account: target.account ?? '', environment,
-          host: new URL(this.endpoint).hostname, operation,
-        }));
-      } catch { throw invalid(signal.aborted ? 'ABORTED' : 'SECRET_UNAVAILABLE'); }
-      await abortable(signal, () => beforeAttempt?.(operation, attempt, signal));
+        secret = await abortable(signal, () => secrets.resolve(secretRef, this.#scope(target, operation)));
+      } catch (error) {
+        const scoped = error instanceof Error && 'code' in error && error.code === 'SECRET_SCOPE_DENIED';
+        throw invalid(signal.aborted ? 'ABORTED' : scoped ? 'SECRET_SCOPE_DENIED' : 'SECRET_UNAVAILABLE');
+      }
+      try { await abortable(signal, () => beforeAttempt?.(operation, attempt, signal)); }
+      catch (error) {
+        if (replay) throw new UncertainOutcome('REPLAY_NOT_CONCLUSIVE');
+        throw error;
+      }
 
       let failure: ReadFailure | UncertainOutcome;
       let retryable = false;
@@ -162,13 +187,17 @@ export class ProfileOperations {
       let response;
       try {
         const remaining = Math.max(1, Math.floor(deadline - performance.now()));
-        response = await abortable(signal, () => transport.send({
+        response = await transport.send({
           ...this.#transportTarget, allowedHosts: [...this.#transportTarget.allowedHosts],
           totalTimeoutMs: Math.min(this.#transportTarget.totalTimeoutMs, remaining),
           connectTimeoutMs: Math.min(this.#transportTarget.connectTimeoutMs, remaining),
-        }, request, secret, signal));
+        }, request, secret, signal, beforeAttempt ? () => abortable(signal, () => beforeAttempt(operation, attempt, signal)) : undefined);
       } catch (error) {
         const kind = error instanceof TransportFailure ? error.kind : signal.aborted ? 'ABORTED' : 'TRANSPORT';
+        if (error instanceof TransportFailure && !error.sent) {
+          if (replay) throw new UncertainOutcome('REPLAY_NOT_CONCLUSIVE');
+          if (kind === 'ABORTED' && error.cause !== undefined) throw error.cause;
+        }
         if (create) {
           if (error instanceof TransportFailure && !error.sent && (kind === 'DESTINATION_REJECTED' || kind === 'DNS')) {
             throw new DefinitiveRejection('INVALID_REQUEST');
@@ -181,10 +210,12 @@ export class ProfileOperations {
       if (response) {
         onStatus?.(response.status);
         const result = mapResponse(this.profile, operation, response, { now: this.clock(), inputs: mappedInputs });
+        if (replay && response.status >= 400 && result.kind !== 'success') {
+          if (result.kind === 'uncertain' && result.reviewRequired) throw new ReviewRequiredOutcome('REPLAY_NOT_CONCLUSIVE');
+          throw new UncertainOutcome('REPLAY_NOT_CONCLUSIVE');
+        }
         switch (result.kind) {
-          case 'success':
-            if (operation === 'lookup') onLookupBody?.(response.body);
-            return result;
+          case 'success': return result;
           case 'definitiveRejection':
             throw result.credentialRejected ? new SupplierCredentialRejected()
               : new DefinitiveRejection(rejectionCode(result.reason));
@@ -206,7 +237,7 @@ export class ProfileOperations {
     }
   }
 
-  lookup(target: CallTarget, key: { reference: string } | { orderId: string }, signal: AbortSignal,
+  lookup(target: CallTarget, key: OperationInputs & ({ reference: string } | { orderId: string }), signal: AbortSignal,
     options?: AttemptOptions) {
     const mode = 'orderId' in key ? 'ORDER_ID' : 'REFERENCE';
     if (!this.profile.operations.lookup?.[mode]) throw new ReadFailure('LOOKUP_UNSUPPORTED', false);
@@ -258,21 +289,36 @@ export class ProfiledConnector implements ProcurementConnector {
     catch { throw new ReadFailure('INVALID_QUOTE', false); }
   }
 
-  async create(target: SupplierTarget, order: CreateOrder, signal: AbortSignal, beforeAttempt?: BeforeAttempt) {
-    if (order.currency !== this.#operations.capabilities.currency) throw new DefinitiveRejection('QUOTE_MISMATCH');
-    const result = await this.#operations.run('create', target, order, signal, { beforeAttempt });
-    return result.deliverySuppressed === undefined ? result.value : { ...result.value, deliverySuppressed: result.deliverySuppressed };
+  credentialVersion(target: SupplierTarget) {
+    return this.#operations.credentialVersion(target);
+  }
+
+  async create(target: SupplierTarget, order: CreateOrder, signal: AbortSignal,
+    gateOrOptions?: BeforeAttempt | CreateOptions, options?: Pick<CreateOptions, 'replay'>) {
+    const beforeAttempt = typeof gateOrOptions === 'function' ? gateOrOptions : gateOrOptions?.beforeAttempt;
+    const replay = options?.replay ?? (typeof gateOrOptions === 'object' && gateOrOptions.replay);
+    try {
+      if (order.currency !== this.#operations.capabilities.currency) throw new DefinitiveRejection('QUOTE_MISMATCH');
+      const result = await this.#operations.run('create', target, order, signal, { beforeAttempt, replay });
+      return result.deliverySuppressed === undefined ? result.value : { ...result.value, deliverySuppressed: result.deliverySuppressed };
+    } catch (error) {
+      // Sky refusal responses describe one attempt. They do not establish the original reference's debit.
+      if (replay && !(error instanceof UncertainOutcome)) throw new UncertainOutcome('REPLAY_NOT_CONCLUSIVE');
+      throw error;
+    }
   }
 
   // Recover an ambiguous create by client reference when supported. Once a
   // supplier order ID is persisted, prefer lookupByOrderId if that mode exists.
-  async lookup(target: SupplierTarget, reference: string, signal: AbortSignal, beforeAttempt?: BeforeAttempt) {
-    const result = await this.#operations.lookup(target, { reference }, signal, { beforeAttempt });
+  async lookup(target: SupplierTarget, reference: string, signal: AbortSignal, beforeAttempt?: BeforeAttempt,
+    context?: Pick<OrderLookupContext, 'sku' | 'quantity'>) {
+    const result = await this.#operations.lookup(target, { ...context, reference }, signal, { beforeAttempt });
     return result.deliverySuppressed === undefined ? result.value : { ...result.value, deliverySuppressed: result.deliverySuppressed };
   }
 
-  async lookupByOrderId(target: SupplierTarget, orderId: string, signal: AbortSignal, beforeAttempt?: BeforeAttempt) {
-    const result = await this.#operations.lookup(target, { orderId }, signal, { beforeAttempt });
+  async lookupByOrderId(target: SupplierTarget, orderId: string, signal: AbortSignal, beforeAttempt?: BeforeAttempt,
+    context?: Partial<OrderLookupContext>) {
+    const result = await this.#operations.lookup(target, { ...context, orderId }, signal, { beforeAttempt });
     return result.deliverySuppressed === undefined ? result.value : { ...result.value, deliverySuppressed: result.deliverySuppressed };
   }
 
@@ -280,30 +326,15 @@ export class ProfiledConnector implements ProcurementConnector {
     return (await this.#operations.run('deliveries', target, order, signal, { beforeAttempt })).value;
   }
 
-  async deliveries(target: SupplierTarget, reference: string, signal: AbortSignal, beforeAttempt?: BeforeAttempt) {
+  async deliveries(target: SupplierTarget, reference: string, signal: AbortSignal, beforeAttempt?: BeforeAttempt,
+    context?: Pick<OrderLookupContext, 'sku' | 'quantity'>) {
     const budget = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
-    let body: unknown;
-    const result = await this.#operations.lookup(target, { reference }, budget, {
-      beforeAttempt, onLookupBody: value => { body = value; },
-    });
+    const result = await this.#operations.lookup(target, { ...context, reference }, budget, { beforeAttempt });
     const { orderId, status } = result.value;
-    if (!orderId || status === 'REJECTED' || result.deliverySuppressed === true) return { resources: [], complete: false };
-    // Sky's compatibility route recovers the order context from the same
-    // response that passed the engine's exact REFERENCE match.
-    type OrderRow = { id?: unknown; requestId?: unknown; productId?: unknown; variantId?: unknown; quantity?: number };
-    const rows = (body as { orders?: OrderRow[] } | undefined)?.orders;
-    const row = Array.isArray(rows) ? rows.find(item => item?.id === orderId && item?.requestId === reference) : undefined;
-    const skuPart = /^[A-Za-z0-9][A-Za-z0-9._-]{0,126}$/;
-    if (this.#operations.profile.operations.deliveries?.request.path !== '/pool-keys'
-      || !row || typeof row.productId !== 'string' || !skuPart.test(row.productId)
-      || (row.variantId !== undefined && (typeof row.variantId !== 'string' || !skuPart.test(row.variantId)))
-      || typeof row.quantity !== 'number' || !Number.isSafeInteger(row.quantity) || row.quantity < 1
-      || result.deliverySuppressed !== false) {
-      if (status === 'PENDING') return { resources: [], complete: false };
-      throw new ReadFailure('DELIVERY_CONTEXT_UNAVAILABLE', false);
-    }
-    const sku = row.variantId === undefined ? row.productId : row.productId + ':' + row.variantId;
-    return this.deliveriesForOrder(target, { orderId, quantity: row.quantity, sku,
+    const { deliverySuppressed } = result;
+    if (!orderId || status === 'PENDING' || status === 'REJECTED' || deliverySuppressed === true) return { resources: [], complete: false };
+    if (!context || deliverySuppressed !== false) throw new ReadFailure('DELIVERY_CONTEXT_UNAVAILABLE', false);
+    return this.deliveriesForOrder(target, { ...context, orderId,
       upstreamAccount: target.account, deliverySuppressed: false }, budget, beforeAttempt);
   }
 

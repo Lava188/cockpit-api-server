@@ -99,7 +99,7 @@ export interface SecretResolver {
   // Stable non-secret identity of the credential value currently behind the ref (hex, 32 chars,
   // e.g. first 128 bits of sha256 over a deployment salt + value). Pinned on the dispatch marker so that a
   // replay or reconciliation never runs under a rotated credential (W8 review).
-  version?(secretRef: string, scope: SecretScope): Promise<string>;  // W9 makes this required
+  version(secretRef: string, scope: SecretScope): Promise<string>;
 }
 
 export interface ProfileTransport {

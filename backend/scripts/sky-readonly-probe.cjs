@@ -2,6 +2,7 @@
 'use strict';
 
 const { constants } = require('node:fs');
+const { createHash, randomBytes } = require('node:crypto');
 const { open, readFile } = require('node:fs/promises');
 const { canonicalDigest } = require('../dist/procurement/profile/engine/index.js');
 const { ReadOnlyExecutor } = require('../dist/procurement/profile/read-only.js');
@@ -68,7 +69,8 @@ function summarize(response, operation, requestId, multiQuantityOrders) {
     result.refundedCoinsFieldCount = orders.filter(row => row && Object.hasOwn(row, 'refundedCoins')).length;
     if (operation === 'reference') {
       result.exactMatchCount = orders.filter(row => row?.requestId === requestId).length;
-      result.completePage = Number.isSafeInteger(body?.total) && body.total >= 0 && body.total <= orders.length;
+      result.completePage = Number.isSafeInteger(body?.total) && body.total >= 0 && body.total === orders.length
+        && Number.isSafeInteger(body.pageSize) && body.pageSize > 0 && orders.length <= body.pageSize;
     }
   }
   if (operation === 'poolKeys') {
@@ -118,17 +120,26 @@ async function runProbe({ profilePath, keyPath, outputPath, requestId, testOnlyL
   const transport = testOnlyLoopbackHttp ? new SecureTransport({ testOnlyLoopbackHttp: true }) : createProfileTransport().transport;
   const key = await readKey(keyPath);
   const environment = testOnlyLoopbackHttp ? 'FIXTURE' : 'LIVE';
+  const host = new URL(origin).hostname;
+  const salt = randomBytes(32);
   const target = { supplier: 'sky-world', connector: 'sky-world', environment, account: 'sky-probe',
     wallet: 'sky-probe', currency: 'COIN' };
   const results = [];
   const multiQuantityOrders = new Map();
+  const resolve = async (ref, scope) => {
+    if (ref !== 'sky-probe' || scope.host !== host || scope.supplier !== target.supplier
+      || scope.account !== target.account || scope.environment !== environment
+      || !['balance', 'catalog', 'lookup', 'verify'].includes(scope.operation)) throw new Error('SECRET_SCOPE_DENIED');
+    return key;
+  };
   async function capture(operation, document, path, expectedQuery, run) {
     let result;
     const executor = new ReadOnlyExecutor({
       name: target.connector, revisionId: 'sky-probe', document, digest: canonicalDigest(document),
       secretRef: 'sky-probe', environment, testOnlyLoopbackHttp,
-      secrets: { resolve: async () => key },
-      transport: { async send(destination, request, secret, signal) {
+      secrets: { resolve, version: async (ref, scope) => createHash('sha256').update(salt)
+        .update(await resolve(ref, scope)).digest('hex').slice(0, 32) },
+      transport: { async send(destination, request, secret, signal, beforeWrite) {
         const query = Object.fromEntries(request.query);
         if (destination.baseUrl !== origin || request.method !== 'GET' || request.body !== null || request.path !== path
           || request.auth.kind !== 'bearer' || request.auth.name !== 'Authorization'
@@ -136,7 +147,7 @@ async function runProbe({ profilePath, keyPath, outputPath, requestId, testOnlyL
           || Object.entries(expectedQuery).some(([field, value]) => query[field] !== value)) {
           throw new TransportFailure('DESTINATION_REJECTED', false);
         }
-        const response = await transport.send(destination, request, secret, signal);
+        const response = await transport.send(destination, request, secret, signal, beforeWrite);
         result = summarize(response, operation, requestId, multiQuantityOrders);
         return response;
       } },

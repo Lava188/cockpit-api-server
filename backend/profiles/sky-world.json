@@ -14,6 +14,7 @@
   "money": {"currency": "COIN", "minorScale": 6, "numberFormat": "json-number"},
   "quote": {"kind": "CATALOG_CEILING", "quoteTtlSeconds": 60},
   "idempotency": {"createDeduplicates": true, "windowSeconds": 86400},
+  "quantityCap": {"products": ["key-credit-pool"], "maxQuantity": 1},
   "operations": {
     "catalog": {
       "inputs": {"etag": "optional"},
@@ -72,6 +73,7 @@
         },
         {"status": 429, "code": null, "kind": "readFailure", "reason": "RATE_LIMITED", "retryable": true}
       ],
+      "forbidKeys": ["currency", "unit"],
       "mapping": {
         "items": {
           "op": "flatten",
@@ -237,6 +239,15 @@
         {"status": 502, "code": null, "kind": "uncertain", "reason": "SUPPLIER_UNAVAILABLE"},
         {"status": 504, "code": null, "kind": "uncertain", "reason": "SUPPLIER_UNAVAILABLE"}
       ],
+      "forbidKeys": ["currency", "unit"],
+      "zeroRefundStatuses": ["PENDING", "DELIVERED"],
+      "echo": {
+        "reference": "$.requestId",
+        "product": "$.productId",
+        "variant": "$.variantId",
+        "quantity": "$.quantity",
+        "requireContext": true
+      },
       "mapping": {
         "orderId": {"op": "path", "path": "$.id"},
         "status": {
@@ -245,16 +256,10 @@
           "table": {"processing": "PENDING", "delivered": "DELIVERED", "cancelled": "REJECTED"}
         },
         "chargedMinor": {
-          "op": "subtractMinor",
-          "left": {
-            "op": "decimalToMinor",
-            "value": {"op": "path", "path": "$.coinsSpent"}
-          },
-          "right": {
-            "op": "decimalToMinor",
-            "value": {"op": "path", "path": "$.refundedCoins"}
-          }
+          "op": "decimalToMinor",
+          "value": {"op": "path", "path": "$.coinsSpent"}
         },
+        "refundAmount": {"op": "path", "path": "$.refundedCoins"},
         "refundContent": {"op": "path", "path": "$.content"}
       },
       "documentedOutcomes": [
@@ -307,7 +312,7 @@
     },
     "lookup": {
       "ORDER_ID": {
-        "inputs": {"orderId": "required"},
+        "inputs": {"orderId": "required", "reference": "optional", "sku": "optional", "quantity": "optional"},
         "request": {"method": "GET", "path": "/orders/{orderId}"},
         "codePath": "$.code",
         "outcomes": [
@@ -357,6 +362,14 @@
           {"status": 429, "code": null, "kind": "readFailure", "reason": "RATE_LIMITED", "retryable": true},
           {"status": 404, "code": "order_not_found", "kind": "absent"}
         ],
+        "forbidKeys": ["currency", "unit"],
+        "zeroRefundStatuses": ["PENDING", "DELIVERED"],
+        "echo": {
+          "reference": "$.requestId",
+          "product": "$.productId",
+          "variant": "$.variantId",
+          "quantity": "$.quantity"
+        },
         "mapping": {
           "orderId": {"op": "path", "path": "$.id"},
           "status": {
@@ -365,21 +378,15 @@
             "table": {"processing": "PENDING", "delivered": "DELIVERED", "cancelled": "REJECTED"}
           },
           "chargedMinor": {
-            "op": "subtractMinor",
-            "left": {
-              "op": "decimalToMinor",
-              "value": {"op": "path", "path": "$.coinsSpent"}
-            },
-            "right": {
-              "op": "decimalToMinor",
-              "value": {"op": "path", "path": "$.refundedCoins"}
-            }
+            "op": "decimalToMinor",
+            "value": {"op": "path", "path": "$.coinsSpent"}
           },
+          "refundAmount": {"op": "path", "path": "$.refundedCoins"},
           "refundContent": {"op": "path", "path": "$.content"}
         }
       },
       "REFERENCE": {
-        "inputs": {"reference": "required"},
+        "inputs": {"reference": "required", "sku": "optional", "quantity": "optional"},
         "request": {
           "method": "GET",
           "path": "/orders",
@@ -436,6 +443,15 @@
           },
           {"status": 429, "code": null, "kind": "readFailure", "reason": "RATE_LIMITED", "retryable": true}
         ],
+        "forbidKeys": ["currency", "unit"],
+        "zeroRefundStatuses": ["PENDING", "DELIVERED"],
+        "echo": {
+          "reference": "@.requestId",
+          "product": "@.productId",
+          "variant": "@.variantId",
+          "quantity": "@.quantity",
+          "requireContext": true
+        },
         "mapping": {
           "orderId": {"op": "path", "path": "@.id"},
           "status": {
@@ -444,23 +460,18 @@
             "table": {"processing": "PENDING", "delivered": "DELIVERED", "cancelled": "REJECTED"}
           },
           "chargedMinor": {
-            "op": "subtractMinor",
-            "left": {
-              "op": "decimalToMinor",
-              "value": {"op": "path", "path": "@.coinsSpent"}
-            },
-            "right": {
-              "op": "decimalToMinor",
-              "value": {"op": "path", "path": "@.refundedCoins"}
-            }
+            "op": "decimalToMinor",
+            "value": {"op": "path", "path": "@.coinsSpent"}
           },
+          "refundAmount": {"op": "path", "path": "@.refundedCoins"},
           "refundContent": {"op": "path", "path": "@.content"}
         },
         "selection": {
           "items": {"op": "path", "path": "$.orders"},
           "field": "@.requestId",
           "input": "reference",
-          "total": {"op": "path", "path": "$.total"}
+          "total": {"op": "path", "path": "$.total"},
+          "pageSize": {"op": "path", "path": "$.pageSize"}
         }
       }
     },

@@ -1,5 +1,5 @@
 import type { OperationName, RenderedRequest } from '../contract.js';
-import { inputTypes, own, record, skuPartPattern, type Binding, type Endpoint, type OperationInputs } from './language.js';
+import { inputTypes, own, record, skuPartPattern, type Binding, type Endpoint, type OperationInputs, type ProfileDocument } from './language.js';
 import { encodeMinor } from './money.js';
 import { capabilitiesOf, type CompiledProfile } from './validate.js';
 
@@ -35,10 +35,19 @@ function pathSegment(value: unknown) {
   return encodeURIComponent(value).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
 }
 
+export function quantityCap(profile: ProfileDocument, sku: string): number {
+  const cap = profile.quantityCap;
+  return cap?.products.includes(sku.split(':', 1)[0]) ? cap.maxQuantity : Number.MAX_SAFE_INTEGER;
+}
+
 export function renderRequest(profile: CompiledProfile, operation: OperationName, inputs: OperationInputs): RenderedRequest {
   const endpoint = selectEndpoint(profile, operation, inputs);
   if (operation === 'create' && !capabilitiesOf(profile).create) throw new Error('Cấu hình chưa đủ điều kiện tạo đơn.');
+  if (operation !== 'create' && endpoint.request.method !== 'GET') throw new Error('READ_METHOD_NOT_GET');
   validateInputs(endpoint, inputs);
+  if (operation === 'create' && inputs.sku !== undefined && inputs.quantity! > quantityCap(profile, inputs.sku)) {
+    throw new Error('QUANTITY_LIMIT');
+  }
   const request = endpoint.request;
   const sku = request.skuSplit ? inputs.sku?.split(':') : undefined;
   if (sku && (sku.length > 2 || !sku.every(part => skuPartPattern.test(part)))) throw new Error('Mã hàng không hợp lệ.');

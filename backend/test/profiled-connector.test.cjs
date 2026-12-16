@@ -7,7 +7,7 @@ const { inspect } = require('node:util');
 const { createSkyWorld } = require('./fixtures/sky-world-fake.cjs');
 const sky = require('../profiles/sky-world.json');
 const { canonicalDigest } = require('../dist/procurement/profile/engine/index.js');
-const { SecureTransport } = require('../dist/procurement/profile/transport/index.js');
+const { FileSecretResolver, SecureTransport } = require('../dist/procurement/profile/transport/index.js');
 const { TransportFailure } = require('../dist/procurement/profile/contract.js');
 const { DefinitiveRejection, ReadFailure, UncertainOutcome } = require('../dist/procurement/connector.js');
 const {
@@ -38,22 +38,9 @@ async function setup(t, overrides = {}) {
   Object.assign(document.transport, { baseUrl: base + '/api/partner', allowedHosts: ['127.0.0.1'],
     connectTimeoutMs: 150, totalTimeoutMs: 400, maxResponseBytes: 32768 });
   const secure = new SecureTransport({ testOnlyLoopbackHttp: true });
-  const transport = {
-    async send(...args) {
-      const response = await secure.send(...args);
-      // Exercise the guide's explicit refund-field shape. The fixture also
-      // has tests below for its original shape where the field is omitted.
-      const supplyZero = row => {
-        if (row?.id && !Object.hasOwn(row, 'refundedCoins')) row.refundedCoins = 0;
-      };
-      if (Array.isArray(response.body?.orders)) response.body.orders.forEach(supplyZero);
-      else if (args[1].operation === 'create' || args[1].operation === 'lookup') supplyZero(response.body);
-      return response;
-    },
-  };
   const options = { name: target.connector, revisionId: 'fixture-revision', document, digest: canonicalDigest(document),
-    secretRef: 'actual.fixture.ref', environment: 'FIXTURE', transport, testOnlyLoopbackHttp: true,
-    secrets: { resolve: async () => bearer }, ...overrides };
+    secretRef: 'actual.fixture.ref', environment: 'FIXTURE', transport: secure, testOnlyLoopbackHttp: true,
+    secrets: { resolve: async () => bearer, version: async () => '0'.repeat(32) }, ...overrides };
   const ledger = async () => (await fetch(base + '/__ledger')).json();
   return { fixture, connector: new ProfiledConnector(options), options, ledger, secure };
 }
@@ -67,10 +54,14 @@ test('mapped reads, fresh catalog ceiling and quantity bounds', async t => {
   const catalog = await connector.catalog(target, signal());
   assert.equal(catalog.items.find(row => row.code === sku).unitMinor, unit);
   assert.equal((await connector.balance(target, signal())).availableMinor, 350_500_000n);
-  assert.equal((await connector.quote(target, sku, 2, signal())).totalMinor, 2n * unit);
+  assert.equal(catalog.items.find(row => row.code === sku).maxQuantity, 1);
+  assert.equal((await connector.quote(target, 'fixture-item', 2, signal())).totalMinor, 5_000_000n);
+  const requests = fixture.ledger.length;
+  await assert.rejects(connector.create(target, order({ quantity: 2 }), signal()), reason(DefinitiveRejection, 'INVALID_REQUEST'));
+  assert.equal(fixture.ledger.length, requests);
   fixture.control({ price: 13 });
   assert.equal((await connector.quote(target, sku, 1, signal())).totalMinor, 13_000_000n);
-  for (const quantity of [0, 1.5, 21]) {
+  for (const quantity of [0, 1.5, 2, 21]) {
     await assert.rejects(connector.quote(target, sku, quantity, signal()), reason(ReadFailure, 'SKU_NOT_AVAILABLE'));
   }
   await assert.rejects(connector.quote(target, 'absent', 1, signal()), reason(ReadFailure, 'SKU_NOT_AVAILABLE'));
@@ -82,13 +73,13 @@ test('create, replay, delivery and verification', async t => {
   const first = await connector.create(target, purchase, signal());
   assert.equal(first.status, 'DELIVERED');
   assert.equal(first.chargedMinor, unit);
-  assert.deepEqual(await connector.create(target, purchase, signal()), first);
+  assert.deepEqual(await connector.create(target, purchase, signal(), { replay: true }), first);
   const audit = await ledger();
   assert.equal(audit.orders.length, 1);
   assert.equal(audit.balance, 338.374999);
   assert.equal(audit.ledger.filter(row => row.requestId === purchase.reference).length, 2);
-  assert.deepEqual(await connector.lookupByOrderId(target, first.orderId, signal()), first);
-  const deliveries = await connector.deliveries(target, purchase.reference, signal());
+  assert.deepEqual(await connector.lookupByOrderId(target, first.orderId, signal(), undefined, purchase), first);
+  const deliveries = await connector.deliveries(target, purchase.reference, signal(), undefined, purchase);
   assert.deepEqual({ complete: deliveries.complete, count: deliveries.resources.length }, { complete: true, count: 1 });
   assert.equal(deliveries.resources[0].upstreamAccount, target.account);
   assert.equal((await connector.verify(target, first.orderId, signal())).status, 'VALID');
@@ -99,12 +90,12 @@ test('create, replay, delivery and verification', async t => {
 test('processing, partial POOL rows, RF and cancellation', async t => {
   const { connector, fixture } = await setup(t);
   fixture.control({ deliveryDelayMs: 60_000 });
-  const purchase = order({ quantity: 2, maxTotalMinor: 2n * unit });
+  const purchase = order();
   const pending = await connector.create(target, purchase, signal());
   assert.equal(pending.status, 'PENDING');
-  assert.deepEqual(await connector.deliveries(target, purchase.reference, signal()), { resources: [], complete: false });
+  assert.deepEqual(await connector.deliveries(target, purchase.reference, signal(), undefined, purchase), { resources: [], complete: false });
   fixture.control({ deliver: pending.orderId });
-  assert.equal((await connector.lookup(target, purchase.reference, signal())).status, 'DELIVERED');
+  assert.equal((await connector.lookup(target, purchase.reference, signal(), undefined, purchase)).status, 'DELIVERED');
   const delivery = await connector.deliveriesForOrder(target, { orderId: pending.orderId, quantity: 2, sku,
     upstreamAccount: target.account, deliverySuppressed: false }, signal());
   assert.equal(delivery.complete, false);
@@ -114,12 +105,12 @@ test('processing, partial POOL rows, RF and cancellation', async t => {
   const refund = order();
   const refunded = await connector.create(target, refund, signal());
   assert.equal(refunded.deliverySuppressed, true);
-  assert.deepEqual(await connector.deliveries(target, refund.reference, signal()), { resources: [], complete: false });
+  assert.deepEqual(await connector.deliveries(target, refund.reference, signal(), undefined, refund), { resources: [], complete: false });
   fixture.control({ rf: false, deliveryDelayMs: 60_000 });
   const cancel = order();
   const cancelled = await connector.create(target, cancel, signal());
   fixture.control({ cancel: cancelled.orderId });
-  const result = await connector.lookup(target, cancel.reference, signal());
+  const result = await connector.lookup(target, cancel.reference, signal(), undefined, cancel);
   assert.equal(result.status, 'REJECTED');
   assert.equal(result.chargedMinor, 0n);
 });
@@ -143,16 +134,16 @@ test('currency and supplier refusals are definitive without debits', async t => 
 });
 
 test('ambiguous create outcomes preserve evidence and never retry', async t => {
-  const { connector, fixture, ledger, options, secure } = await setup(t);
+  const { connector, fixture, ledger } = await setup(t);
   const purchase = order();
   await connector.create(target, purchase, signal());
-  await assert.rejects(connector.create(target, { ...purchase, quantity: 2 }, signal()),
+  await assert.rejects(connector.create(target, { ...purchase, maxTotalMinor: unit + 1n }, signal()),
     error => error instanceof ReviewRequiredOutcome && error.reviewRequired === true);
   for (const [fault, exists] of [['before', false], ['after', true]]) {
     fixture.control({ failure: fault });
     const input = order();
     await assert.rejects(connector.create(target, input, signal()), UncertainOutcome);
-    const found = await connector.lookup(target, input.reference, signal());
+    const found = await connector.lookup(target, input.reference, signal(), undefined, input);
     assert.equal(found.found, exists);
     if (exists) assert.equal(found.chargedMinor, unit);
     assert.equal((await ledger()).ledger.filter(row => row.requestId === input.reference).length, 1);
@@ -165,9 +156,78 @@ test('ambiguous create outcomes preserve evidence and never retry', async t => {
     await assert.rejects(connector.create(target, input, signal()), reason(UncertainOutcome, errorCode));
     assert.equal(fixture.ledger.filter(row => row.method === 'POST').length, before + 1);
   }
-  const rawConnector = new ProfiledConnector({ ...options, transport: secure });
-  await assert.rejects(rawConnector.create(target, order(), signal()), reason(UncertainOutcome, 'MALFORMED_RESPONSE'));
   assert.equal(inspect(fixture.ledger).includes(bearer), false);
+});
+
+test('replay refusal cannot close an original debit after a lost acknowledgement', async t => {
+  const { connector, fixture, ledger, options } = await setup(t);
+  fixture.control({ failure: 'after' });
+  const purchase = order();
+  await assert.rejects(connector.create(target, purchase, signal()), UncertainOutcome);
+  const replay = { replay: true };
+  const refused = reason(UncertainOutcome, 'REPLAY_NOT_CONCLUSIVE');
+  const withoutSecret = new ProfiledConnector({ ...options, secrets: { ...options.secrets,
+    resolve: async () => { throw new Error('key rotated'); } } });
+  const invalidKey = new ProfiledConnector({ ...options, secrets: { ...options.secrets,
+    resolve: async () => 'fixture-invalid-key' } });
+  const missingScope = new ProfiledConnector({ ...options, secrets: { ...options.secrets,
+    resolve: async () => { throw Object.assign(new Error(), { code: 'SECRET_SCOPE_DENIED' }); } } });
+  const deniedHost = new ProfiledConnector({ ...options, transport: { send: async () => {
+    throw new TransportFailure('DESTINATION_REJECTED', false);
+  } } });
+  const attempts = fixture.ledger.length;
+  for (const rejected of [withoutSecret, missingScope, deniedHost]) {
+    await assert.rejects(rejected.create(target, purchase, signal(), replay), refused);
+  }
+  await assert.rejects(connector.create(target, purchase, signal(), { ...replay, beforeAttempt: () => {
+    throw new Error('revoked');
+  } }), refused);
+  let gates = 0;
+  await assert.rejects(connector.create(target, purchase, signal(), () => {
+    if (++gates === 2) throw new Error('revoked after connect');
+  }, replay), refused);
+  assert.equal(fixture.ledger.length, attempts);
+  assert.equal(gates, 2);
+  await assert.rejects(invalidKey.create(target, purchase, signal(), replay), refused);
+  fixture.control({ failure: 'before' });
+  await assert.rejects(connector.create(target, purchase, signal(), replay), refused);
+  fixture.control({ price: 99 });
+  await assert.rejects(connector.create(target, order(), signal(), replay), refused);
+  assert.equal((await ledger()).orders.length, 1);
+  assert.equal((await ledger()).balance, 338.374999);
+});
+
+test('changed draft host cannot resolve the existing credential or send a request', async t => {
+  const { options, fixture } = await setup(t);
+  const directory = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'sky-scope-test-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const registryPath = join(directory, 'scopes.json');
+  await fs.writeFile(registryPath, JSON.stringify({ salt: 'a'.repeat(32),
+    [options.secretRef]: { hosts: ['127.0.0.1'], suppliers: [target.supplier], environments: [target.environment] } }), { mode: 0o600 });
+  const keyPath = join(directory, options.secretRef);
+  await fs.writeFile(keyPath, bearer, { mode: 0o600 });
+  const files = new FileSecretResolver(directory);
+  const versionScopes = [];
+  const secrets = { resolve: files.resolve.bind(files), version: (ref, scope) => {
+    versionScopes.push([ref, scope]);
+    return files.version(ref, scope);
+  } };
+  const connector = new ProfiledConnector({ ...options, secrets });
+  const version = await connector.credentialVersion(target);
+  assert.match(version, /^[0-9a-f]{32}$/);
+  assert.deepEqual(versionScopes[0], [options.secretRef, { supplier: target.supplier, account: target.account,
+    environment: target.environment, host: '127.0.0.1', operation: 'create' }]);
+  await fs.writeFile(keyPath, 'rotated-fixture-key');
+  assert.notEqual(await connector.credentialVersion(target), version);
+
+  const draft = structuredClone(options.document);
+  Object.assign(draft.transport, { baseUrl: 'https://different.example/api/partner', allowedHosts: ['different.example'] });
+  let sends = 0;
+  const read = new ReadOnlyExecutor({ ...options, document: draft, digest: canonicalDigest(draft), secrets,
+    testOnlyLoopbackHttp: undefined, transport: { send: async () => { sends++; throw new Error('unexpected send'); } } });
+  assert.deepEqual((await read.previewCatalog(target, signal())).errors, [{ code: 'SECRET_SCOPE_DENIED' }]);
+  assert.equal(sends, 0);
+  assert.equal(fixture.ledger.length, 0);
 });
 
 test('read failures, Retry-After, abort and before-attempt gates', async t => {
@@ -187,7 +247,7 @@ test('read failures, Retry-After, abort and before-attempt gates', async t => {
   });
   replies.push([503, '{}'], [429, '{}', { 'retry-after': '120' }]);
   await connector.balance(target, signal());
-  assert.deepEqual(attempts, [['balance', 1], ['balance', 2], ['balance', 3]]);
+  assert.deepEqual(attempts, [1, 2, 3].flatMap(attempt => [['balance', attempt], ['balance', attempt]]));
   assert.ok(waits[0] >= 200 && waits[0] <= 300);
   assert.equal(waits[1], 10_000);
   for (const [reply, code] of [
@@ -198,12 +258,12 @@ test('read failures, Retry-After, abort and before-attempt gates', async t => {
     attempts.length = 0;
     replies.push(reply);
     await assert.rejects(connector.balance(target, signal()), reason(ReadFailure, code));
-    assert.equal(attempts.length, 1);
+    assert.equal(attempts.length, 2);
   }
   attempts.length = 0;
   replies.push([503, '{}'], [503, '{}'], [503, '{}']);
   await assert.rejects(connector.balance(target, signal()), reason(ReadFailure, 'SUPPLIER_UNAVAILABLE'));
-  assert.equal(attempts.length, 3);
+  assert.equal(attempts.length, 6);
   const aborted = AbortSignal.abort(bearer);
   await assert.rejects(connector.balance(target, aborted), reason(ReadFailure, 'ABORTED'));
   const requestCount = fixture.ledger.length;
@@ -261,10 +321,43 @@ test('read-only entry points and digest/cache boundaries', async t => {
   await assert.rejects(byId.lookup(target, 'fixture-reference', signal()), reason(ReadFailure, 'LOOKUP_UNSUPPORTED'));
 });
 
+test('a draft catalog POST to the order route resolves no secrets and sends zero requests', async t => {
+  const { options, fixture } = await setup(t);
+  const document = structuredClone(options.document);
+  document.operations.catalog.request = { method: 'POST', path: '/orders', body: { kind: 'json', fields: {
+    productId: 'key-credit-pool', variantId: '10', quantity: 1, requestId: 'fixture-draft-write', maxCoins: 13,
+  } } };
+  let resolves = 0;
+  const secrets = { ...options.secrets, resolve: async () => { resolves++; return bearer; } };
+  assert.throws(() => new ReadOnlyExecutor({ ...options, document, digest: canonicalDigest(document), secrets }),
+    reason(ReadFailure, 'READ_METHOD_NOT_GET'));
+  assert.equal(resolves, 0);
+  assert.deepEqual(fixture.ledger, []);
+});
+
+test('connection test rechecks authorization before writing each read', async t => {
+  const { options, fixture } = await setup(t);
+  const gates = [];
+  const testRead = new ReadOnlyExecutor({ ...options, beforeAttempt: operation => {
+    gates.push(operation);
+    if (gates.length === 2) throw new ReadFailure('REVOKED', false);
+  } });
+  const results = await testRead.testConnection(target, signal());
+  assert.deepEqual(gates, ['balance', 'balance', 'catalog', 'catalog']);
+  assert.deepEqual(results.map(({ ok, reason }) => ({ ok, reason })), [{ ok: false, reason: 'REVOKED' }, { ok: true, reason: null }]);
+  assert.deepEqual(fixture.ledger.map(row => row.path), ['/api/partner/products']);
+});
+
 test('probe against the fake writes a mode-0600 shape report with only the allowed reads', async t => {
-  const { connector, fixture, options } = await setup(t);
+  const { fixture, options } = await setup(t);
   const purchase = order({ quantity: 2, maxTotalMinor: 2n * unit });
-  const placed = await connector.create(target, purchase, signal());
+  // Seed a historical multi-unit order directly in the fixture to exercise probe reporting.
+  const seeded = await fetch(options.document.transport.baseUrl + '/orders', { method: 'POST',
+    headers: { authorization: 'Bearer ' + bearer, 'content-type': 'application/json' },
+    body: JSON.stringify({ productId: 'key-credit-pool', variantId: '10', quantity: 2,
+      requestId: purchase.reference, maxCoins: 24.250002 }) });
+  assert.equal(seeded.status, 201);
+  const placed = await seeded.json();
   const directory = await fs.mkdtemp(join(tmpdir(), 'sky-probe-test-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const profilePath = join(directory, 'profile.json');
@@ -291,7 +384,7 @@ test('probe against the fake writes a mode-0600 shape report with only the allow
   assert.deepEqual(results[3].multiQuantityOrderSamples, [{ quantity: 2, poolRowCount: 1 }]);
   assert.equal(results[4].exactMatchCount, 1);
   assert.equal(results[4].completePage, true);
-  for (const secret of [bearer, 'sk-fixture-', purchase.reference, placed.orderId, '326.249998', 'acc_fixture']) {
+  for (const secret of [bearer, 'sk-fixture-', purchase.reference, placed.id, '326.249998', 'acc_fixture']) {
     assert.equal(saved.includes(secret), false);
   }
 });

@@ -6,7 +6,7 @@ const https = require('node:https');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { gzipSync } = require('node:zlib');
 const { test, before } = require('node:test');
 
@@ -176,6 +176,39 @@ test('sanitizes DNS, pre-connect, TLS, post-write, timeout, and abort failures',
   await assert.rejects(transport.send(loop, queryRequest, secret, afterWrite.signal), failure('ABORTED', true));
 });
 
+test('revocation during connection setup aborts after TLS with zero request bytes', async t => {
+  const opened = Promise.withResolvers();
+  let bytes = 0;
+  let pendingSocket;
+  const server = net.createServer(socket => {
+    socket.on('data', data => { bytes += data.length; });
+    opened.resolve(socket);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const transport = new SecureTransport({ resolver: async () => [publicIp], connect: () => {
+    pendingSocket = net.connect(server.address().port, '127.0.0.1');
+    return pendingSocket;
+  } });
+  const revoked = new Error('binding revoked');
+  let gateError;
+  let calls = 0;
+  const pending = transport.send(target, request, secret, signal(), async () => {
+    calls++;
+    if (gateError) throw gateError;
+  });
+  const peer = await opened.promise;
+  const closed = once(peer, 'close');
+  assert.equal(calls, 0);
+  gateError = revoked;
+  pendingSocket.emit('secureConnect');
+  await assert.rejects(pending, error => failure('ABORTED', false)(error) && error.cause === revoked);
+  await closed;
+  assert.equal(calls, 1);
+  assert.equal(bytes, 0);
+});
+
 test('refuses redirects, bounds encoded and decoded responses, and sanitizes echoes', async t => {
   loopbackMode(t);
   let hits = 0;
@@ -293,14 +326,19 @@ test('loopback override requires opt-in and refuses production', t => {
 test('file resolver checks ref, path, permissions, symlinks and value bounds, then observes rotation', async t => {
   const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'supplier-test-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  const scope = { supplier: 'sky', account: 'fixture', environment: 'FIXTURE', host: 'fixture', operation: 'balance' };
+  const scope = { supplier: 'sky', account: 'fixture', environment: 'FIXTURE', host: 'fixture.example', operation: 'balance' };
   const keyPath = path.join(directory, 'sky-key');
+  const registryPath = path.join(directory, 'scopes.json');
+  const salt = randomUUID();
+  const registry = { salt, 'sky-key': { hosts: [scope.host], suppliers: [scope.supplier], environments: [scope.environment] } };
   const checks = (ref, dir = directory) => new FileSecretResolver(dir).resolve(ref, scope);
   const file = async (value, mode = 0o600) => {
     await fs.rm(keyPath, { force: true });
     await fs.writeFile(keyPath, value, { mode });
   };
   await file(' \n' + secret + '\r\n');
+  await assert.rejects(checks('sky-key'), /SECRET_SCOPE_DENIED/);
+  await fs.writeFile(registryPath, JSON.stringify(registry), { mode: 0o600 });
   await assert.rejects(checks('../sky-key'), /INVALID_REF/);
   await assert.rejects(checks('sky-key', 'relative'), /sky-key: INVALID_DIRECTORY/);
   await fs.chmod(directory, 0o750);
@@ -327,13 +365,27 @@ test('file resolver checks ref, path, permissions, symlinks and value bounds, th
 
   await file(' \n' + secret + '\r\n');
   const resolver = new FileSecretResolver(directory);
-  const clock = t.mock.method(performance, 'now', () => 1);
   assert.equal(await resolver.resolve('sky-key', scope), secret);
+  const version = await resolver.version('sky-key', scope);
+  assert.equal(version, createHash('sha256').update(salt).update(secret).digest('hex').slice(0, 32));
+  for (const read of [resolver.resolve.bind(resolver), resolver.version.bind(resolver)]) {
+    await assert.rejects(read('missing', scope), /SECRET_SCOPE_DENIED/);
+    for (const mismatch of [{ supplier: 'other' }, { environment: 'LIVE' }, { host: 'other.example' }]) {
+      await assert.rejects(read('sky-key', { ...scope, ...mismatch }), /SECRET_SCOPE_DENIED/);
+    }
+    await assert.rejects(read('scopes.json', scope), /INVALID_REF/);
+  }
   await file('rotated-fixture-value');
-  clock.mock.mockImplementation(() => 60_000);
-  assert.equal(await resolver.resolve('sky-key', scope), secret);
-  clock.mock.mockImplementation(() => 60_001);
   assert.equal(await resolver.resolve('sky-key', scope), 'rotated-fixture-value');
+  assert.notEqual(await resolver.version('sky-key', scope), version);
+  await fs.chmod(registryPath, 0o640);
+  await assert.rejects(resolver.resolve('sky-key', scope), /SECRET_SCOPE_DENIED/);
+  await fs.chmod(registryPath, 0o600);
+  await fs.writeFile(registryPath, JSON.stringify({ ...registry, salt: 'short' }));
+  await assert.rejects(resolver.version('sky-key', scope), /SECRET_SCOPE_DENIED/);
+  await fs.writeFile(registryPath, JSON.stringify({ salt }));
+  await assert.rejects(resolver.resolve('sky-key', scope), /SECRET_SCOPE_DENIED/);
+  await fs.writeFile(registryPath, JSON.stringify(registry));
   await file(secret);
   await fs.chmod(keyPath, 0o400);
   assert.equal(await checks('sky-key'), secret);

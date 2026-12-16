@@ -1,0 +1,137 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { App } from "antd";
+import { MemoryRouter } from "react-router";
+import { afterEach, expect, it, vi } from "vitest";
+import { ApiError, api } from "../../api/client";
+import { ProcurementResolutions } from "./ProcurementResolutions";
+import { actionInfo, resolutionPath, type ResolutionAction, type ResolutionDetail, type ResolutionJob } from "./resolutionData";
+
+const job: ResolutionJob = {
+  jobId: "2873e6dd-4898-447c-bdac-735cfc8d5004",
+  reference: "ORD-1", state: "RECONCILE_REVIEW", reason: "RELOOKUP_EXHAUSTED",
+  supplier: { id: "supplier", name: "Nhà cung cấp A", code: "A" },
+  offer: { id: "offer", name: "Mặt hàng A", sku: "A-1" },
+  supplierOrderId: null, quantity: 2, heldMinor: "1000", chargedMinor: null, currency: "VND",
+  holdCreatedAt: "2026-12-14T10:00:00Z", dispatchedAt: "2026-12-14T10:00:01Z",
+  leaseUntil: null, relookupUntil: null, relookupLeft: null, linkedSources: 1, deliveries: 0,
+  balances: { before: null, after: null }, block: null,
+};
+const detail: ResolutionDetail = {
+  job, outcome: null, eligibleActions: Object.keys(actionInfo), eligibleOrdinals: [2],
+  linkedSources: [{ ordinal: 1, sourceId: "source", name: "Nguồn đã nhập", linkedAt: job.dispatchedAt }],
+  actions: [], lookupHistory: [],
+};
+const path = resolutionPath(job.jobId);
+
+async function mount(current = () => detail, post = vi.fn<(body: unknown) => Promise<unknown>>().mockResolvedValue({})) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  const request = vi.spyOn(api, "request").mockImplementation(async (url, options) => {
+    if (url === path && options?.method === "POST") return post(options.body);
+    if (url === path) return current();
+    if (url.startsWith("/admin/procurement/resolutions?")) {
+      return { items: [current().job], totals: { VND: job.heldMinor }, nextCursor: null };
+    }
+    throw new Error("Unexpected request " + url);
+  });
+  render(<QueryClientProvider client={client}><MemoryRouter><App><ProcurementResolutions /></App></MemoryRouter></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Chi tiết" }));
+  return { drawer: within(await screen.findByRole("dialog")), post, request, invalidate };
+}
+
+type Drawer = ReturnType<typeof within>;
+const note = "Đã đối chiếu hồ sơ với nhà cung cấp.";
+const reference = "BANK-42";
+
+async function fill(drawer: Drawer, action: ResolutionAction) {
+  fireEvent.click(await drawer.findByRole("button", { name: actionInfo[action].label }));
+  fireEvent.change(drawer.getByLabelText("Ghi chú xử lý"), { target: { value: note } });
+  fireEvent.change(drawer.getByLabelText("Tham chiếu bằng chứng"), { target: { value: reference } });
+  if (action !== "NOT_CHARGED") {
+    fireEvent.mouseDown(drawer.getByLabelText("Loại bằng chứng"));
+    fireEvent.click(await screen.findByTitle("Giao dịch"));
+  }
+}
+
+const submit = (drawer: Drawer) => fireEvent.click(drawer.getByRole("button", { name: "Xác nhận xử lý" }));
+afterEach(() => vi.restoreAllMocks());
+
+it("reuses the same requestId when retrying after a network error", async () => {
+  const post = vi.fn<(body: unknown) => Promise<unknown>>()
+    .mockRejectedValueOnce(new ApiError(0, "Mất kết nối.")).mockResolvedValueOnce({});
+  const { drawer } = await mount(undefined, post);
+  await fill(drawer, "RELOOKUP");
+  submit(drawer);
+  expect(await drawer.findByText("Mất kết nối.")).toBeTruthy();
+  submit(drawer);
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+  expect(post.mock.calls[0][0]).toEqual(expect.objectContaining({ requestId: expect.stringMatching(/^[a-f0-9-]{36}$/) }));
+  expect(post.mock.calls[1][0]).toEqual(post.mock.calls[0][0]);
+});
+
+it("blocks NOT_CHARGED without both the checkbox and equal balances", async () => {
+  const { drawer, post } = await mount();
+  await fill(drawer, "NOT_CHARGED");
+  fireEvent.change(drawer.getByLabelText("Số dư trước"), { target: { value: "-50" } });
+  fireEvent.change(drawer.getByLabelText("Số dư sau"), { target: { value: "-50" } });
+  submit(drawer);
+  expect(await drawer.findByText("Xác nhận đã đối chiếu số dư.")).toBeTruthy();
+  expect(post).not.toHaveBeenCalled();
+
+  fireEvent.click(drawer.getByRole("checkbox", { name: "Tôi đã đối chiếu số dư và xác nhận không bị trừ tiền" }));
+  fireEvent.change(drawer.getByLabelText("Số dư sau"), { target: { value: "-49" } });
+  submit(drawer);
+  expect(await drawer.findByText("Số dư trước và số dư sau phải bằng nhau.")).toBeTruthy();
+  expect(post).not.toHaveBeenCalled();
+
+  fireEvent.change(drawer.getByLabelText("Số dư sau"), { target: { value: "-50" } });
+  submit(drawer);
+  await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({
+    action: "NOT_CHARGED", confirmNoCharge: true, evidence: { kind: "BALANCE", ref: reference, beforeMinor: "-50", afterMinor: "-50" },
+  })));
+});
+
+it("sends money as precise strings instead of converting to numbers", async () => {
+  const { drawer, post, request, invalidate } = await mount();
+  await fill(drawer, "GOODS_RECEIVED");
+  fireEvent.change(drawer.getByLabelText("Số tiền thực bị trừ"), { target: { value: "9007199254740993" } });
+  submit(drawer);
+  await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({ chargeMinor: "9007199254740993" })));
+  await waitFor(() => {
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["admin-sources", "procurement"] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["admin-sources", api.sessionRevision()] });
+    expect(request.mock.calls.filter(([url, options]) => url === path && !options?.method)).toHaveLength(2);
+    expect(request.mock.calls.filter(([url]) => url.startsWith("/admin/procurement/resolutions?"))).toHaveLength(2);
+  });
+});
+
+it("keeps the typed note when a 409 reloads the detail into a read-only state", async () => {
+  let current = detail;
+  const post = vi.fn(async () => {
+    current = { ...detail, eligibleActions: [], eligibleOrdinals: [], job: { ...job, block: "LIVE_WORKER_LEASE" } };
+    throw new ApiError(409, "Đơn đã thay đổi.");
+  });
+  const { drawer, request } = await mount(() => current, post);
+  await fill(drawer, "RELOOKUP");
+  submit(drawer);
+  expect(await drawer.findByText("Đơn đã thay đổi.")).toBeTruthy();
+  expect(await drawer.findAllByText("Worker đang xử lý.")).toHaveLength(2);
+  expect((drawer.getByLabelText("Ghi chú xử lý") as HTMLTextAreaElement).value).toBe(note);
+  expect(request.mock.calls.filter(([url, options]) => url === path && !options?.method)).toHaveLength(2);
+  expect(drawer.queryByRole("button", { name: "Tra lại ngay" })).toBeNull();
+});
+
+it("hides resolution action buttons while a relookup is active", async () => {
+  const { drawer } = await mount(() => ({
+    ...detail,
+    eligibleActions: [],
+    eligibleOrdinals: [],
+    job: { ...job, block: "RELOOKUP_ACTIVE", relookupUntil: "2026-12-14T10:15:00Z", relookupLeft: 2 },
+  }));
+  expect(await drawer.findByText("Đang tra lại đến 17:15 (còn 2 lần)")).toBeTruthy();
+  expect(drawer.getByText("Đang tra lại đơn.")).toBeTruthy();
+  for (const { label } of Object.values(actionInfo)) {
+    expect(drawer.queryByRole("button", { name: label })).toBeNull();
+  }
+});

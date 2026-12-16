@@ -314,7 +314,7 @@ it("maps current SQL and worker reasons with exact matches before anchored famil
     APPROVED_PRICE_MISSING: "Thiếu giá duyệt",
     QUOTE_AMOUNT_MISSING: "Thiếu số tiền báo giá",
     GOODS_RECEIVED: "Đã nhận hàng",
-    SUPPLIER_DISPUTE: "Đã trừ tiền, thiếu hàng",
+    SUPPLIER_DISPUTE: "Bị trừ tiền nhưng không nhận hàng",
     NOT_CHARGED: "Không bị trừ tiền",
     RELOOKUP_ONLY: "Chỉ được tra cứu",
     BALANCE_MISMATCH: "Số dư ví bị lệch",

@@ -524,6 +524,19 @@ interface ImportValues { name: string; apiKey: string; expiry?: string; validati
 // Imports one purchased credential through the validated Source path. The server derives the endpoint, product and
 // supplier reference from the purchase and saves the Source and its link in one transaction; a repeat replays.
 function ImportPurchased({ purchase, offer, close }: { purchase: ManualPurchase; offer: CatalogOffer; close: () => void }) {
+  const navigate = useNavigate();
+  const taken = new Set(purchase.sources.map(x => x.ordinal));
+  const ordinal = Array.from({ length: purchase.quantity }, (_, i) => i + 1).find(n => !taken.has(n)) ?? purchase.quantity;
+  return <ImportPurchasedSource target={{ manualPurchaseId: purchase.id }} ordinal={ordinal} title={offer.title}
+    reference={purchase.reference} baseUrl={offer.baseUrl} close={close}
+    onSaved={id => navigate(`/sources/${id}?tab=models`)} />;
+}
+
+export function ImportPurchasedSource({ target, ordinal, title, reference, baseUrl, close, onSaved }: {
+  target: { manualPurchaseId: string } | { procurementJobId: string };
+  ordinal: number; title: string; reference: string; baseUrl?: string;
+  close: () => void; onSaved?: (id: string) => void;
+}) {
   const [form] = Form.useForm<ImportValues>();
   const [models, setModels] = useState<string[]>([]);
   const [error, setError] = useState<unknown>();
@@ -531,9 +544,6 @@ function ImportPurchased({ purchase, offer, close }: { purchase: ManualPurchase;
   const submitting = useRef(false);
   const refreshCatalog = useRefresh();
   const refreshSources = useSourceRefresh();
-  const navigate = useNavigate();
-  const taken = new Set(purchase.sources.map(x => x.ordinal));
-  const ordinal = Array.from({ length: purchase.quantity }, (_, i) => i + 1).find(n => !taken.has(n)) ?? purchase.quantity;
   async function submit(values: ImportValues) {
     if (submitting.current) return;
     submitting.current = true;
@@ -542,7 +552,7 @@ function ImportPurchased({ purchase, offer, close }: { purchase: ManualPurchase;
     try {
       const source = await api.request<{ status: "SAVED"; id: string } | { status: "MODEL_SELECTION_REQUIRED"; models: string[] }>(
         "/admin/sources/validate-and-save", { method: "POST", body: {
-          manualPurchaseId: purchase.id, itemOrdinal: ordinal, name: values.name, apiKey: values.apiKey,
+          ...target, itemOrdinal: ordinal, name: values.name, apiKey: values.apiKey,
           ...(values.validationModel && { validationModel: values.validationModel }),
           ...(values.expiry && { expiresAt: parseOperatorTime(values.expiry).toISOString() }) } });
       if (source.status === "MODEL_SELECTION_REQUIRED") { setModels(source.models); return; }
@@ -550,7 +560,7 @@ function ImportPurchased({ purchase, offer, close }: { purchase: ManualPurchase;
       void refreshCatalog();
       void refreshSources();
       close();
-      navigate(`/sources/${source.id}?tab=models`);
+      onSaved?.(source.id);
     } catch (failure) {
       if (failure instanceof ApiError && failure.code === "source_validation_model_missing") {
         setModels([]);
@@ -562,13 +572,13 @@ function ImportPurchased({ purchase, offer, close }: { purchase: ManualPurchase;
       setSaving(false);
     }
   }
-  return <Drawer open title={`Nhập nguồn #${ordinal} · ${offer.title}`} size={500} onClose={saving ? undefined : close} closable={!saving}
+  return <Drawer open title={`Nhập nguồn #${ordinal} · ${title}`} size={500} onClose={saving ? undefined : close} closable={!saving}
     footer={<Space><Button onClick={close} disabled={saving}>Hủy</Button>
       <Button type="primary" loading={saving} onClick={() => form.submit()}>Kiểm tra và lưu nguồn</Button></Space>}>
-    <Form form={form} layout="vertical" disabled={saving} onFinish={submit} initialValues={{ name: `${offer.title} · ${purchase.reference} #${ordinal}` }}
+    <Form form={form} layout="vertical" disabled={saving} onFinish={submit} initialValues={{ name: `${title} · ${reference} #${ordinal}` }}
       onValuesChange={changes => { if ("apiKey" in changes) { setModels([]); form.setFieldValue("validationModel", undefined); } }}>
       {error ? <SourceActionError error={error} close={close} /> : null}
-      <Alert type="info" showIcon title={`Lần mua ${purchase.reference}, mặt hàng #${ordinal}. Địa chỉ API: ${offer.baseUrl}. Nguồn được lưu và gắn vào lần mua sau khi kiểm thử thành công.`} />
+      <Alert type="info" showIcon title={`Lần mua ${reference}, mặt hàng #${ordinal}. ${baseUrl ? `Địa chỉ API: ${baseUrl}. ` : ""}Nguồn được lưu và gắn vào lần mua sau khi kiểm thử thành công.`} />
       <SourceNameField />
       <Form.Item name="apiKey" label="Khóa API nhận từ nhà cung cấp" rules={[{ required: true }]}>
         <Input type="password" autoComplete="new-password" maxLength={8192} />

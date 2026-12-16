@@ -69,6 +69,16 @@ export const procurementErrors: Record<string, string> = {
   procurement_catalog_snapshot_stale: "Đã có lần đồng bộ mới hơn. Danh mục hiện tại được giữ nguyên.",
   procurement_alert_recipient_disabled: "Chat ID đang tắt. Bật lại trước khi gửi thử.",
   procurement_purchase_ordinal_occupied: "Vị trí này của lần mua đã có nguồn khác. Hãy tải lại danh sách.",
+  procurement_already_resolved: "Đơn đã được xử lý.",
+  procurement_live_worker_lease: "Worker đang xử lý.",
+  procurement_relookup_active: "Đang tra lại đơn.",
+  procurement_job_not_resolvable: "Trạng thái hiện tại chưa cho phép xử lý đơn.",
+  procurement_hold_not_held: "Khoản tiền này không còn được giữ.",
+  procurement_resolution_replay_mismatch: "Mã yêu cầu đã được dùng với nội dung khác.",
+  procurement_charge_evidence_conflict: "Thông tin đã ghi nhận về khoản trừ hoặc hàng nhận mâu thuẫn với thao tác này.",
+  procurement_goods_not_linked: "Hãy nhập ít nhất một mặt hàng đã nhận trước khi xác nhận.",
+  procurement_balance_evidence_required: "Hãy kiểm tra loại bằng chứng, số dư và xác nhận đối chiếu.",
+  procurement_charge_required: "Hãy nhập số tiền thực bị trừ hợp lệ.",
 };
 export function sourceValidationMessage(code: unknown): string | undefined {
   return typeof code === "string" && Object.hasOwn(sourceValidationErrors, code) ? sourceValidationErrors[code] : undefined;
@@ -241,7 +251,8 @@ export class ApiClient {
         if (typeof code === "string" && Object.hasOwn(telegramRetryErrors, code))
           throw new ApiError(response.status, telegramRetryErrors[code], code);
       }
-      if ([409, 503].includes(response.status) && path.startsWith("/admin/procurement/")) {
+      if (path.startsWith("/admin/procurement/") && ([409, 503].includes(response.status) ||
+        (response.status === 400 && /^\/admin\/procurement\/jobs\/[^/]+\/resolutions$/.test(path)))) {
         const body = await response.json().catch(() => null);
         const code = body?.error?.code;
         if (path.startsWith("/admin/procurement/alerts/") && response.status === 409 &&

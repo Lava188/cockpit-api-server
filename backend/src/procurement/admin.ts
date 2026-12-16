@@ -125,8 +125,14 @@ export class ProcurementAdmin {
       validFrom: body.validFrom === undefined ? undefined : v.date(body.validFrom), validUntil: v.date(body.validUntil, true),
     };
     return auditedMutation(this.db, actor, 'procurement.policy.approve', 'procurement_policy', async c => {
-      const result = (await c.query('SELECT public.procurement_approve_policy($1,$2,$3) AS result', [actor, account, fields])).rows[0].result;
-      return { id: result.id, result, metadata: { accountId: account, revision: result.revision, ...fields } };
+      try {
+        const result = (await c.query('SELECT public.procurement_approve_policy($1,$2,$3) AS result', [actor, account, fields])).rows[0].result;
+        return { id: result.id, result, metadata: { accountId: account, revision: result.revision, ...fields } };
+      } catch (error) {
+        // Task 3.9 (Owner item 7): automatic purchase is approved for VND wallets only.
+        if (error instanceof Error && error.message === 'Automatic purchase requires a VND wallet') throw new ProcurementRefusal('AUTO_WALLET_NOT_VND');
+        throw error;
+      }
     });
   }
 

@@ -1,0 +1,742 @@
+-- Task 3.9: procurement go-live hardening (Owner decisions 2026-12-16).
+--  * Automatic purchase uses VND wallets only (minor scale 0). Non-VND wallets stay readable but cannot buy.
+--  * A supplier quote above the approved catalog price stops the purchase and alerts the Admin.
+--  * No fallback: a Buyer request keeps the highest-priority authorized offer. When that offer cannot buy
+--    (price changed, quantity, caps, balance), the request stops and the Admin is alerted instead of silently
+--    switching to another supplier.
+--  * Only allow-listed Telegram Buyers can trigger automatic purchase (procurement_pilot_buyers).
+--  * Durable Telegram alerts to Admin chats: job problems, review, ageing holds, Source failures, daily digest.
+-- 001–050 are deployed and immutable; everything here is additive or CREATE OR REPLACE with the same signature.
+SELECT pg_advisory_xact_lock(725190133);
+
+-- ---------------------------------------------------------------------------
+-- Pilot allow-list for Buyer-driven automatic purchase (Owner item 9). Empty = nobody.
+-- ---------------------------------------------------------------------------
+CREATE TABLE public.procurement_pilot_buyers (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  bot_id bigint NOT NULL CHECK (bot_id>0),
+  buyer_id bigint NOT NULL CHECK (buyer_id>0),
+  note text CHECK (note IS NULL OR (length(btrim(note)) BETWEEN 1 AND 120 AND note !~ '[[:cntrl:]]')),
+  enabled boolean NOT NULL DEFAULT true,
+  updated_by uuid NOT NULL REFERENCES public.admin_users,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  UNIQUE (bot_id,buyer_id)
+);
+
+CREATE FUNCTION public.procurement_pilot_allowed(bot bigint, buyer bigint) RETURNS boolean
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT EXISTS (SELECT 1 FROM public.procurement_pilot_buyers WHERE bot_id=bot AND buyer_id=buyer AND enabled);
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Admin alerts (Owner items 4 and 6). One row per recipient and dedupe key, delivered by the Backend.
+-- ---------------------------------------------------------------------------
+CREATE TABLE public.procurement_alert_recipients (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  chat_id bigint NOT NULL UNIQUE CHECK (chat_id>0),
+  enabled boolean NOT NULL DEFAULT true,
+  updated_by uuid NOT NULL REFERENCES public.admin_users,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE TABLE public.procurement_alerts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  recipient_id uuid NOT NULL REFERENCES public.procurement_alert_recipients,
+  dedupe_key text NOT NULL CHECK (length(dedupe_key) BETWEEN 1 AND 240),
+  kind text NOT NULL CHECK (kind IN ('JOB','REVIEW','ADMISSION','SOURCE','AGEING','DIGEST','TEST')),
+  reason text NOT NULL CHECK (reason ~ '^[A-Z0-9_]{1,80}$'),
+  job_id uuid REFERENCES public.procurement_jobs,
+  payload jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(payload)='object' AND octet_length(payload::text)<=16384),
+  status text NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','SENT','FAILED','CANCELLED')),
+  attempts integer NOT NULL DEFAULT 0 CHECK (attempts>=0),
+  due_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  lease_token uuid,
+  lease_until timestamptz,
+  last_error text CHECK (last_error IS NULL OR last_error ~ '^[A-Z0-9_]{1,40}$'),
+  telegram_message_id bigint CHECK (telegram_message_id>0),
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  finished_at timestamptz,
+  UNIQUE (recipient_id,dedupe_key),
+  CHECK ((lease_token IS NULL)=(lease_until IS NULL)),
+  CHECK (lease_token IS NULL OR status='PENDING'),
+  CHECK ((status='PENDING')=(finished_at IS NULL)),
+  CHECK ((status='SENT')=(telegram_message_id IS NOT NULL))
+);
+CREATE INDEX procurement_alert_due ON public.procurement_alerts(due_at,id) WHERE status='PENDING';
+CREATE INDEX procurement_alert_recent ON public.procurement_alerts(recipient_id,created_at DESC);
+
+CREATE TABLE public.procurement_alert_schedule (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  next_scan_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  digest_day date,
+  -- Owner (2026-12-16): daily digest at 21:00 Vietnam time; holds older than this many minutes get one ageing alert.
+  digest_local_time time NOT NULL DEFAULT '21:00',
+  ageing_minutes integer NOT NULL DEFAULT 120 CHECK (ageing_minutes BETWEEN 10 AND 10080)
+);
+INSERT INTO public.procurement_alert_schedule DEFAULT VALUES;
+
+-- Fan out to every enabled recipient. Duplicate keys are ignored, so a stuck job never floods the chat.
+CREATE FUNCTION public.procurement_alert_enqueue(alert_kind text, why text, dedupe text, job_key uuid, body jsonb)
+RETURNS integer LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE n integer;
+BEGIN
+  INSERT INTO public.procurement_alerts(recipient_id,dedupe_key,kind,reason,job_id,payload)
+  SELECT r.id,left(dedupe,240),alert_kind,left(regexp_replace(upper(coalesce(why,'ERROR')),'[^A-Z0-9_]','_','g'),80),
+    job_key,coalesce(body,'{}')
+  FROM public.procurement_alert_recipients r WHERE r.enabled
+  ON CONFLICT (recipient_id,dedupe_key) DO NOTHING;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
+END $$;
+
+-- Safe, short facts about a job for an alert: no credentials, customer ids or supplier response text.
+CREATE FUNCTION public.procurement_alert_job_payload(job_key uuid) RETURNS jsonb
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT jsonb_build_object('reference',j.reference,'supplier',s.name,'offer',o.title,'quantity',j.quantity,
+    'state',j.state,'heldMinor',CASE WHEN h.state='HELD' THEN h.amount_minor::text END,
+    'actualMinor',h.actual_minor::text,'currency',j.currency,'minorScale',w.minor_scale,
+    'quoteUnitMinor',j.dispatch_quote->>'unitMinor','quoteTotalMinor',j.dispatch_quote->>'totalMinor',
+    'approvedUnitMinor',o.approved_unit_minor::text)
+  FROM public.procurement_jobs j
+  JOIN public.procurement_offers o ON o.id=j.offer_id
+  JOIN public.procurement_suppliers s ON s.id=o.supplier_id
+  JOIN public.procurement_wallets w ON w.id=j.wallet_id
+  LEFT JOIN public.procurement_holds h ON h.job_id=j.id
+  WHERE j.id=job_key;
+$$;
+
+-- Reasons that are routine waiting, Admin-initiated stops or Buyer-side changes: no Telegram alert.
+CREATE FUNCTION public.procurement_alert_routine(why text) RETURNS boolean
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT why IS NULL OR why LIKE 'STATE\_%' OR why = ANY(ARRAY['LEASE_LOST','REPLAY_SAME_REFERENCE','STOCK_AVAILABLE',
+    'AWAITING_DELIVERY','AWAITING_CHARGE','WORKER_STOPPING','INTENT_CLOSED','ADMIN_CANCELLED','NOT_FOUND_UNPROVEN',
+    'CONCURRENCY_CAP','BALANCE_STALE','PURCHASES_STOPPED','EMERGENCY_STOP','PRE_DISPATCH_EMERGENCY_STOP',
+    'TERMS_CHANGED','BUYER_INACTIVE','SCOPE_CHANGED','PILOT_NOT_ALLOWED','STATE','RELOOKUP_ONLY']);
+$$;
+
+CREATE FUNCTION public.procurement_job_alert() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+  IF NEW.state='RECONCILE_REVIEW' AND OLD.state IS DISTINCT FROM 'RECONCILE_REVIEW' THEN
+    PERFORM public.procurement_alert_enqueue('REVIEW',coalesce(NEW.last_reason,'RECONCILE_REVIEW'),'review:'||NEW.id,NEW.id,
+      public.procurement_alert_job_payload(NEW.id));
+  ELSIF NEW.review_required AND NOT OLD.review_required THEN
+    PERFORM public.procurement_alert_enqueue('REVIEW',coalesce(NEW.last_reason,'RECONCILE_REVIEW'),'review:'||NEW.id,NEW.id,
+      public.procurement_alert_job_payload(NEW.id));
+  ELSIF NEW.last_reason IS DISTINCT FROM OLD.last_reason AND NOT public.procurement_alert_routine(NEW.last_reason) THEN
+    PERFORM public.procurement_alert_enqueue('JOB',NEW.last_reason,'job:'||NEW.id||':'||NEW.last_reason,NEW.id,
+      public.procurement_alert_job_payload(NEW.id));
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER procurement_job_alert AFTER UPDATE OF state,last_reason,review_required ON public.procurement_jobs
+FOR EACH ROW EXECUTE FUNCTION public.procurement_job_alert();
+
+-- A Source re-verification that failed or was inconclusive alerts once per Source, outcome and day.
+CREATE FUNCTION public.procurement_source_alert() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE source_key uuid; source_name text;
+BEGIN
+  IF NEW.outcome='RENEWED' THEN RETURN NULL; END IF;
+  SELECT a.source_id INTO source_key FROM public.source_recheck_attempts a WHERE a.id=NEW.attempt_id;
+  SELECT s.name INTO source_name FROM public.sources s WHERE s.id=source_key;
+  PERFORM public.procurement_alert_enqueue('SOURCE',coalesce(NEW.reason,NEW.outcome),
+    'source:'||source_key||':'||NEW.outcome||':'||coalesce(NEW.reason,'-')||':'||
+      to_char(NEW.recorded_at AT TIME ZONE 'Asia/Ho_Chi_Minh','YYYY-MM-DD'),NULL,
+    jsonb_build_object('source',left(coalesce(source_name,'?'),80),'outcome',NEW.outcome));
+  RETURN NULL;
+END $$;
+CREATE TRIGGER procurement_source_alert AFTER INSERT ON public.source_recheck_results
+FOR EACH ROW EXECUTE FUNCTION public.procurement_source_alert();
+
+-- A Buyer request that cannot use its selected offer alerts once per offer, reason and hour (no Buyer ids).
+CREATE FUNCTION public.procurement_alert_admission(offer_key uuid, why text) RETURNS void
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+  IF public.procurement_alert_routine(why) OR why IN ('SCOPE','OPERATION_USED','NO_PROCUREMENT') THEN RETURN; END IF;
+  PERFORM public.procurement_alert_enqueue('ADMISSION',why,'admission:'||coalesce(offer_key::text,'-')||':'||why||':'||
+      to_char(clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh','YYYY-MM-DD"T"HH24'),NULL,
+    coalesce((SELECT jsonb_build_object('supplier',s.name,'offer',o.title,'approvedUnitMinor',o.approved_unit_minor::text,
+        'currency',o.currency,'minorScale',o.minor_scale)
+      FROM public.procurement_offers o JOIN public.procurement_suppliers s ON s.id=o.supplier_id WHERE o.id=offer_key),'{}'));
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- Quote above the approved price (Owner item 8). Catalog offers carry the Admin-approved unit price; the quote's
+-- unit price and its payable total (fees included, discounts deducted) must both stay within it. Offers created
+-- before 050 without a catalog price keep the 3.7 rule: the confirmed batch ceiling (max_total_minor).
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION public.procurement_quote_price_block(j public.procurement_jobs, quote jsonb) RETURNS text
+LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS $$
+DECLARE unit bigint;
+BEGIN
+  SELECT o.approved_unit_minor INTO unit FROM public.procurement_offers o WHERE o.id=j.offer_id;
+  IF unit IS NULL THEN RETURN NULL; END IF;
+  IF jsonb_typeof(quote) IS DISTINCT FROM 'object' OR coalesce(quote->>'unitMinor','') !~ '^[0-9]{1,18}$'
+    OR coalesce(quote->>'totalMinor','') !~ '^[0-9]{1,18}$' THEN RETURN 'QUOTE_AMOUNT_MISSING'; END IF;
+  IF (quote->>'unitMinor')::numeric>unit OR (quote->>'totalMinor')::numeric>unit::numeric*j.quantity THEN
+    RETURN 'QUOTE_ABOVE_APPROVED_PRICE';
+  END IF;
+  RETURN NULL;
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- VND only (Owner item 7): a new policy revision needs a VND wallet at scale 0. Existing non-VND policies stay
+-- readable; procurement_cap_block refuses every automatic purchase on them (AUTO_WALLET_NOT_VND).
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION public.procurement_guard_policy_vnd() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+  IF NEW.currency<>'VND' OR NOT EXISTS (SELECT 1 FROM public.procurement_accounts a
+      JOIN public.procurement_wallets w ON w.id=a.wallet_id
+      WHERE a.id=NEW.account_id AND w.currency='VND' AND w.minor_scale=0) THEN
+    RAISE EXCEPTION 'Automatic purchase requires a VND wallet' USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER procurement_policy_vnd BEFORE INSERT ON public.procurement_policies
+FOR EACH ROW EXECUTE FUNCTION public.procurement_guard_policy_vnd();
+
+-- ---------------------------------------------------------------------------
+-- Replaced entry points (same signatures; ACLs are kept by CREATE OR REPLACE).
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.procurement_cap_block(p public.procurement_policies, wallet_key uuid, quantity integer,
+  amount bigint, buyer bigint, exclude_job uuid) RETURNS text
+LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  usage jsonb;
+  st public.procurement_spend_settings;
+  scope text;
+BEGIN
+  -- Task 3.9 (Owner item 7): automatic purchase spends only VND wallets at scale 0.
+  IF NOT EXISTS (SELECT 1 FROM public.procurement_wallets w WHERE w.id=wallet_key AND w.currency='VND' AND w.minor_scale=0) THEN
+    RETURN 'AUTO_WALLET_NOT_VND';
+  END IF;
+  IF amount>p.max_per_purchase_minor THEN RETURN 'PER_PURCHASE_CAP'; END IF;
+  IF quantity>p.max_batch_quantity THEN RETURN 'BATCH_QUANTITY_CAP'; END IF;
+  usage := public.procurement_wallet_usage(wallet_key,p.period_timezone,buyer,exclude_job);
+  IF (usage->>'periodTotal')::bigint+amount>p.max_period_total_minor THEN RETURN 'PERIOD_CAP'; END IF;
+  SELECT * INTO STRICT st FROM public.procurement_spend_settings WHERE singleton;
+  SELECT CASE WHEN s.environment='LIVE' THEN 'LIVE' ELSE 'TEST' END INTO scope
+  FROM public.procurement_wallets w JOIN public.procurement_suppliers s ON s.id=w.supplier_id
+  WHERE w.id=wallet_key AND w.currency=st.currency AND w.minor_scale=st.minor_scale;
+  -- Review B3: the cap currency at another minor scale cannot be compared safely, so it is refused.
+  IF scope IS NULL AND EXISTS (SELECT 1 FROM public.procurement_wallets w WHERE w.id=wallet_key
+      AND w.currency=st.currency AND w.minor_scale<>st.minor_scale) THEN
+    RETURN 'DAILY_CAP';
+  END IF;
+  IF scope IS NOT NULL AND public.procurement_automatic_day_total(
+      (clock_timestamp() AT TIME ZONE st.period_timezone)::date,scope,exclude_job)+amount>st.daily_cap_minor THEN
+    RETURN 'DAILY_CAP';
+  END IF;
+  IF (usage->>'exposure')::bigint+amount>p.max_exposure_minor THEN RETURN 'EXPOSURE_CAP'; END IF;
+  IF buyer IS NOT NULL AND (usage->>'buyerExposure')::bigint+amount>p.max_buyer_exposure_minor THEN RETURN 'BUYER_EXPOSURE_CAP'; END IF;
+  IF (usage->>'unsoldUnits')::bigint+quantity>p.max_unsold_units THEN RETURN 'UNSOLD_UNITS_CAP'; END IF;
+  RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.procurement_buyer_offer(version_key uuid, sale_realm text) RETURNS public.procurement_offers
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT o.* FROM public.procurement_offers o
+  JOIN public.procurement_suppliers s ON s.id=o.supplier_id
+  JOIN public.procurement_accounts a ON a.supplier_id=s.id
+  CROSS JOIN LATERAL public.procurement_current_policy(a.id) p
+  WHERE version_key=ANY(o.plan_version_ids) AND p.buyer_demand_enabled
+    AND s.purchase_mode='API'
+    -- Task 3.9 (Owner item 6, no fallback): only the structural authorization picks the offer. Price drift,
+    -- quantity, caps and balance are checked on the chosen offer, and a refusal stops instead of trying the next.
+    AND p.revoked_at IS NULL AND clock_timestamp()>=p.valid_from AND clock_timestamp()<p.valid_until
+    AND o.id=ANY(p.offer_ids)
+    -- R1-02 (3.7): fixture/sandbox suppliers only feed the test realm; the prod realm offers no Buyer preparation.
+    AND CASE sale_realm WHEN 'test' THEN s.environment IN ('FIXTURE','SANDBOX') ELSE false END
+  ORDER BY o.priority,o.sku,o.id LIMIT 1;
+$$;
+
+CREATE OR REPLACE FUNCTION public.procurement_buyer_demand(bot bigint,buyer bigint,version_key uuid,operation text,approved text[],
+  realm text,gateway_url text,rollout_enabled boolean)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  v public.plan_versions;
+  existing public.procurement_intents;
+  pending public.commerce_orders;
+  quote jsonb;
+  customer_active boolean;
+  offer public.procurement_offers;
+  account_key uuid;
+  p public.procurement_policies;
+  i public.procurement_intents;
+  hold bigint;
+  block text;
+  result jsonb;
+BEGIN
+  PERFORM public.commerce_lock();
+  IF public.telegram_realm_for_bot(bot) IS DISTINCT FROM realm OR realm IS NULL THEN
+    RETURN '{"state":"UNAVAILABLE","reason":"SCOPE"}';
+  END IF;
+  IF (bot>0 AND buyer>0 AND operation ~ '^[A-Za-z0-9_-]{16}$') IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'Invalid Telegram checkout identity' USING ERRCODE='22023';
+  END IF;
+  SELECT c.active INTO customer_active FROM public.telegram_customer_identities ci JOIN public.clients c ON c.id=ci.customer_id
+    WHERE ci.telegram_user_id=buyer FOR SHARE OF c;
+  IF customer_active IS FALSE THEN RETURN '{"state":"UNAVAILABLE","reason":"SCOPE"}'; END IF;
+  SELECT * INTO v FROM public.plan_versions WHERE id=version_key AND currency='XTR'
+    AND price_amount BETWEEN 1 AND 999999999999 AND duration_seconds>0;
+  IF NOT FOUND THEN RETURN '{"state":"UNAVAILABLE","reason":"TERMS_CHANGED"}'; END IF;
+  IF realm='prod' AND public.telegram_live_path(bot,buyer,version_key,v.price_amount,gateway_url,rollout_enabled,NULL) IS NULL THEN
+    RETURN '{"state":"UNAVAILABLE","reason":"SCOPE"}';
+  END IF;
+  -- Return to the existing preparation instead of buying again.
+  SELECT * INTO existing FROM public.procurement_intents WHERE kind='BUYER_DEMAND'
+    AND (bot_id,buyer_id,plan_version_id)=(bot,buyer,version_key) AND state IN ('OPEN','READY') FOR UPDATE;
+  IF FOUND THEN
+    IF existing.state='OPEN' THEN
+      RETURN jsonb_build_object('state','PREPARING','intentId',existing.id,'replayed',true);
+    END IF;
+    SELECT * INTO pending FROM public.commerce_orders WHERE id=existing.checkout_id;
+    IF pending.status='PENDING_PAYMENT' AND pending.payment_deadline>clock_timestamp() THEN
+      RETURN jsonb_build_object('state','READY','intentId',existing.id,'checkout',jsonb_build_object('id',pending.id,
+        'amount',pending.price_amount,'duration',pending.duration_seconds,
+        'title',(SELECT pl.name FROM public.plans pl WHERE pl.id=pending.plan_id)));
+    END IF;
+    UPDATE public.procurement_intents SET state='CLOSED',updated_at=clock_timestamp() WHERE id=existing.id;
+  END IF;
+  -- Re-read stock under the same lock. A lost claim never buys immediately. Only stock whose evidence
+  -- covers the sale horizon counts (R1-03), the same rule the continuation reserve applies.
+  PERFORM set_config('shoptns.evidence_horizon','on',true);
+  quote := public.commerce_quote(v.plan_id,v.id,approved,realm='test');
+  PERFORM set_config('shoptns.evidence_horizon','',true);
+  IF (quote->>'planVersionId')::uuid IS DISTINCT FROM v.id THEN RETURN '{"state":"UNAVAILABLE","reason":"TERMS_CHANGED"}'; END IF;
+  IF quote->'candidate' IS NOT NULL AND quote->'candidate'<>'null'::jsonb THEN RETURN '{"state":"RETRY"}'; END IF;
+  IF EXISTS (SELECT 1 FROM public.procurement_intents WHERE kind='BUYER_DEMAND' AND (bot_id,buyer_id,action_key)=(bot,buyer,operation)) THEN
+    RETURN '{"state":"UNAVAILABLE","reason":"OPERATION_USED"}';
+  END IF;
+  -- Task 3.9 (Owner item 9): only allow-listed Buyers can make the shop buy from a supplier.
+  IF NOT public.procurement_pilot_allowed(bot,buyer) THEN RETURN '{"state":"UNAVAILABLE","reason":"PILOT_NOT_ALLOWED"}'; END IF;
+  offer := public.procurement_buyer_offer(version_key,realm);
+  IF offer.id IS NULL THEN RETURN '{"state":"UNAVAILABLE","reason":"NO_PROCUREMENT"}'; END IF;
+  SELECT a.id INTO account_key FROM public.procurement_accounts a
+    CROSS JOIN LATERAL public.procurement_current_policy(a.id) cp
+    WHERE a.supplier_id=offer.supplier_id AND cp.buyer_demand_enabled AND cp.revoked_at IS NULL
+      AND clock_timestamp()>=cp.valid_from AND clock_timestamp()<cp.valid_until AND offer.id=ANY(cp.offer_ids)
+    ORDER BY a.external_ref,a.id LIMIT 1;
+  p := public.procurement_current_policy(account_key);
+  -- No fallback (Owner item 6): the chosen offer must be usable now, otherwise stop and alert the Admin.
+  block := public.procurement_policy_block(p,offer.id);
+  IF block IS NULL AND NOT public.procurement_offer_quantity_allowed(offer.id,1) THEN block := 'QUANTITY_OUT_OF_RANGE'; END IF;
+  IF block IS NOT NULL THEN
+    PERFORM public.procurement_alert_admission(offer.id,block);
+    RETURN jsonb_build_object('state','UNAVAILABLE','reason',block);
+  END IF;
+  -- One sale unit. The hold is the approved per-Buyer ceiling until the supplier confirms the charge.
+  hold := least(p.max_per_purchase_minor,p.max_buyer_exposure_minor);
+  IF hold<=0 THEN RETURN '{"state":"UNAVAILABLE","reason":"BUYER_EXPOSURE_CAP"}'; END IF;
+  i := ROW(gen_random_uuid(),'BUYER_DEMAND',bot,buyer,version_key,operation,realm,
+    CASE WHEN realm='prod' THEN gateway_url END,rollout_enabled AND realm='prod',v.price_amount,v.duration_seconds,
+    offer.id,account_key,p.id,NULL,1,hold,p.currency,clock_timestamp()+interval '1 hour',NULL,'OPEN',NULL,NULL,
+    clock_timestamp(),clock_timestamp())::public.procurement_intents;
+  result := public.procurement_open(i,p);
+  IF result->>'state'='UNAVAILABLE' THEN PERFORM public.procurement_alert_admission(offer.id,result->>'reason'); END IF;
+  RETURN result;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.procurement_send_block(j public.procurement_jobs, send_kind text) RETURNS text
+LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  i public.procurement_intents;
+  p public.procurement_policies;
+  controls public.procurement_controls;
+  block text;
+BEGIN
+  IF send_kind IS NULL OR send_kind NOT IN ('create','replay') THEN RETURN 'STATE'; END IF;
+  SELECT * INTO STRICT controls FROM public.procurement_controls WHERE singleton;
+  IF controls.emergency_connection_stop THEN RETURN 'EMERGENCY_STOP'; END IF;
+  IF controls.stop_new_purchases THEN RETURN 'PURCHASES_STOPPED'; END IF;
+  IF j.state IS DISTINCT FROM 'DISPATCH_PREPARED' OR j.dispatch_quote IS NULL OR j.dispatch_policy_id IS NULL THEN RETURN 'STATE'; END IF;
+  IF send_kind='replay' THEN
+    IF j.last_reason IS DISTINCT FROM 'REPLAY_SAME_REFERENCE' THEN RETURN 'STATE'; END IF;
+    IF j.dispatch_idempotency_until IS NULL OR j.dispatch_idempotency_until<=clock_timestamp() THEN
+      RETURN 'IDEMPOTENCY_WINDOW_CLOSED';
+    END IF;
+  ELSIF j.last_reason IS NOT DISTINCT FROM 'REPLAY_SAME_REFERENCE' OR j.dispatched_at IS NOT NULL OR j.supplier_order_id IS NOT NULL THEN
+    RETURN 'STATE';
+  END IF;
+  IF j.deadline_at<=clock_timestamp() THEN RETURN 'DEADLINE_PASSED'; END IF;
+  IF coalesce(j.dispatch_quote->>'expiresAt','') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
+    OR (j.dispatch_quote->>'expiresAt')::timestamptz<=clock_timestamp() THEN RETURN 'QUOTE_EXPIRED'; END IF;
+  SELECT * INTO STRICT i FROM public.procurement_intents WHERE id=j.intent_id;
+  IF i.state<>'OPEN' THEN RETURN 'INTENT_CLOSED'; END IF;
+  p := public.procurement_current_policy(j.account_id);
+  IF p.id IS DISTINCT FROM j.dispatch_policy_id THEN
+    RETURN coalesce(public.procurement_policy_block(p,j.offer_id),'POLICY_CHANGED');
+  END IF;
+  block := public.procurement_policy_block(p,j.offer_id);
+  IF block IS NULL AND i.kind='BUYER_DEMAND' AND NOT p.buyer_demand_enabled THEN block := 'BUYER_DEMAND_DISABLED'; END IF;
+  IF block IS NULL THEN block := public.procurement_buyer_block(i); END IF;
+  -- Task 3.9: the pilot allow-list and the approved price are rechecked at the final gate before every send.
+  IF block IS NULL AND i.kind='BUYER_DEMAND' AND NOT public.procurement_pilot_allowed(i.bot_id,i.buyer_id) THEN
+    block := 'PILOT_NOT_ALLOWED';
+  END IF;
+  IF block IS NULL THEN block := public.procurement_quote_price_block(j,j.dispatch_quote); END IF;
+  IF block IS NULL THEN block := public.procurement_cap_block(p,j.wallet_id,j.quantity,j.max_total_minor,i.buyer_id,j.id); END IF;
+  RETURN block;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.procurement_prepare_dispatch(job_key uuid, worker text, generation bigint, approved text[],
+  quote_info jsonb, connector_info jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  j public.procurement_jobs;
+  i public.procurement_intents;
+  p public.procurement_policies;
+  v public.plan_versions;
+  controls public.procurement_controls;
+  block text;
+  spendable bigint;
+  in_flight integer;
+  quote_total bigint;
+  reserved jsonb;
+  window_seconds integer;
+BEGIN
+  PERFORM public.commerce_lock();
+  j := public.procurement_leased(job_key,worker,generation);
+  IF j.id IS NULL THEN RETURN '{"ok":false,"reason":"LEASE_LOST"}'; END IF;
+  IF j.state<>'BUDGET_HELD' THEN RETURN jsonb_build_object('ok',false,'reason','STATE_'||j.state); END IF;
+  SELECT * INTO STRICT i FROM public.procurement_intents WHERE id=j.intent_id FOR UPDATE;
+  SELECT * INTO STRICT controls FROM public.procurement_controls WHERE singleton FOR SHARE;
+  -- QA3-02: the emergency stop is reported before stop-new (an emergency also sets stop-new), as in R2.
+  IF controls.emergency_connection_stop THEN RETURN '{"ok":false,"reason":"PRE_DISPATCH_EMERGENCY_STOP"}'; END IF;
+  IF controls.stop_new_purchases THEN RETURN '{"ok":false,"reason":"PURCHASES_STOPPED"}'; END IF;
+  IF i.state<>'OPEN' OR j.deadline_at<=clock_timestamp() THEN
+    PERFORM public.procurement_finish_unsent(j,'CANCELLED','INTENT_CLOSED');
+    RETURN '{"ok":false,"reason":"INTENT_CLOSED","final":true}';
+  END IF;
+  IF i.kind='BUYER_DEMAND' THEN
+    SELECT * INTO v FROM public.plan_versions WHERE id=i.plan_version_id;
+    block := public.procurement_buyer_block(i);
+    IF block IS NOT NULL THEN
+      UPDATE public.procurement_intents SET state='UNFULFILLED',reason=block,updated_at=clock_timestamp() WHERE id=i.id;
+      INSERT INTO public.procurement_outbox(intent_id,kind,bot_id,buyer_id) VALUES(i.id,'TERMS_CHANGED',i.bot_id,i.buyer_id)
+        ON CONFLICT DO NOTHING;
+      PERFORM public.procurement_finish_unsent(j,'CANCELLED',block);
+      RETURN jsonb_build_object('ok',false,'reason',block,'final',true);
+    END IF;
+    -- Stock that became valid after the preparation is sold instead of buying more.
+    reserved := public.telegram_reserve_core(i.bot_id,i.buyer_id,v.id,i.action_key,approved,i.realm,i.gateway_url,
+      i.rollout,true,i.id);
+    IF reserved IS NOT NULL THEN
+      UPDATE public.procurement_intents SET state='READY',checkout_id=(reserved->>'id')::uuid,updated_at=clock_timestamp()
+        WHERE id=i.id;
+      INSERT INTO public.procurement_outbox(intent_id,kind,bot_id,buyer_id,checkout_id)
+        VALUES(i.id,'SOURCE_READY',i.bot_id,i.buyer_id,(reserved->>'id')::uuid) ON CONFLICT DO NOTHING;
+      PERFORM public.procurement_finish_unsent(j,'CANCELLED','STOCK_AVAILABLE');
+      RETURN '{"ok":false,"reason":"STOCK_AVAILABLE","final":true}';
+    END IF;
+    -- Task 3.9: a Buyer removed from the pilot allow-list no longer makes the shop buy.
+    IF NOT public.procurement_pilot_allowed(i.bot_id,i.buyer_id) THEN
+      PERFORM public.procurement_finish_unsent(j,'CANCELLED','PILOT_NOT_ALLOWED');
+      RETURN '{"ok":false,"reason":"PILOT_NOT_ALLOWED","final":true}';
+    END IF;
+  END IF;
+  IF quote_info IS NULL THEN RETURN '{"ok":true,"precheck":true}'; END IF;
+  p := public.procurement_current_policy(j.account_id);
+  block := public.procurement_policy_block(p,j.offer_id);
+  IF block IS NULL AND p.currency<>j.currency THEN block := 'SCOPE_MISMATCH'; END IF;
+  IF block IS NULL AND i.kind='BUYER_DEMAND' AND NOT p.buyer_demand_enabled THEN block := 'BUYER_DEMAND_DISABLED'; END IF;
+  IF block IS NOT NULL THEN
+    PERFORM public.procurement_finish_unsent(j,'CANCELLED',block);
+    RETURN jsonb_build_object('ok',false,'reason',block,'final',true);
+  END IF;
+  -- The quote carried by the create: validated, unexpired after the balance read, within the approved ceiling.
+  IF jsonb_typeof(quote_info) IS DISTINCT FROM 'object'
+    OR coalesce(quote_info->>'ref','') !~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$'
+    OR coalesce(quote_info->>'totalMinor','') !~ '^[0-9]{1,18}$' OR coalesce(quote_info->>'unitMinor','') !~ '^[0-9]{1,18}$'
+    OR coalesce(quote_info->>'feeMinor','') !~ '^[0-9]{1,18}$' OR coalesce(quote_info->>'discountMinor','') !~ '^[0-9]{1,18}$'
+    OR quote_info->>'currency' IS DISTINCT FROM j.currency
+    OR coalesce(quote_info->>'expiresAt','') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' THEN
+    RETURN '{"ok":false,"reason":"QUOTE_UNUSABLE"}';
+  END IF;
+  IF (quote_info->>'expiresAt')::timestamptz<=clock_timestamp() THEN RETURN '{"ok":false,"reason":"QUOTE_EXPIRED"}'; END IF;
+  -- Task 3.9 (Owner item 8): a quote above the approved price stops this purchase and alerts the Admin.
+  block := public.procurement_quote_price_block(j,quote_info);
+  IF block IS NOT NULL THEN
+    PERFORM public.procurement_finish_unsent(j,'CANCELLED',block);
+    RETURN jsonb_build_object('ok',false,'reason',block,'final',true);
+  END IF;
+  quote_total := (quote_info->>'totalMinor')::bigint;
+  IF quote_total<=0 OR quote_total>j.max_total_minor THEN RETURN '{"ok":false,"reason":"QUOTE_ABOVE_LIMIT"}'; END IF;
+  IF jsonb_typeof(connector_info) IS DISTINCT FROM 'object'
+    OR coalesce(connector_info->>'revision','') !~ '^[a-f0-9]{64}$'
+    OR coalesce(connector_info->>'name','') !~ '^[a-z][a-z0-9_-]{0,39}$'
+    OR length(coalesce(connector_info->>'endpoint','')) NOT BETWEEN 1 AND 300
+    OR jsonb_typeof(connector_info->'idempotent') IS DISTINCT FROM 'boolean'
+    OR coalesce(connector_info->>'windowSeconds','') !~ '^[0-9]{1,6}$' THEN
+    RETURN '{"ok":false,"reason":"CONNECTOR_CONTRACT_INVALID"}';
+  END IF;
+  IF (connector_info->>'name') IS DISTINCT FROM (SELECT s.connector FROM public.procurement_accounts a
+      JOIN public.procurement_suppliers s ON s.id=a.supplier_id WHERE a.id=j.account_id) THEN
+    RETURN '{"ok":false,"reason":"CONNECTOR_MISMATCH"}';
+  END IF;
+  window_seconds := (connector_info->>'windowSeconds')::integer;
+  PERFORM 1 FROM public.procurement_wallets WHERE id=j.wallet_id FOR UPDATE;
+  block := public.procurement_cap_block(p,j.wallet_id,j.quantity,j.max_total_minor,i.buyer_id,j.id);
+  IF block IS NOT NULL THEN RETURN jsonb_build_object('ok',false,'reason',block); END IF;
+  SELECT count(*) INTO in_flight FROM public.procurement_jobs WHERE account_id=j.account_id AND id<>j.id
+    AND state IN ('DISPATCH_PREPARED','DISPATCHED','PENDING','UNKNOWN');
+  IF in_flight>=p.max_concurrency THEN RETURN '{"ok":false,"reason":"CONCURRENCY_CAP"}'; END IF;
+  spendable := public.procurement_spendable(j.wallet_id,p.balance_max_age_seconds,j.id);
+  IF spendable IS NULL THEN RETURN '{"ok":false,"reason":"BALANCE_STALE"}'; END IF;
+  IF spendable<j.max_total_minor THEN RETURN '{"ok":false,"reason":"INSUFFICIENT_BALANCE"}'; END IF;
+  UPDATE public.procurement_jobs SET state='DISPATCH_PREPARED',dispatch_prepared_at=clock_timestamp(),attempt=attempt+1,
+    dispatch_policy_id=p.id,dispatch_connector=connector_info->>'name',
+    dispatch_connector_revision=connector_info->>'revision',dispatch_endpoint=connector_info->>'endpoint',
+    dispatch_idempotency_until=CASE WHEN (connector_info->>'idempotent')::boolean AND window_seconds>0
+      THEN clock_timestamp()+make_interval(secs=>window_seconds) END,
+    dispatch_quote=jsonb_build_object('ref',quote_info->>'ref','totalMinor',quote_info->>'totalMinor',
+      'unitMinor',quote_info->>'unitMinor','feeMinor',quote_info->>'feeMinor','discountMinor',quote_info->>'discountMinor',
+      'currency',quote_info->>'currency','expiresAt',quote_info->>'expiresAt'),
+    updated_at=clock_timestamp() WHERE id=j.id;
+  RETURN jsonb_build_object('ok',true,'policyRevision',p.revision);
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- Alert schedule: one ageing alert per job whose money is still held past the threshold, and one digest of every
+-- held amount per Vietnam day after 21:00. Runs at most once a minute whatever the caller's polling rate.
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION public.procurement_alert_scan() RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  s public.procurement_alert_schedule;
+  local_now timestamp;
+  n integer := 0;
+  r record;
+  items jsonb;
+  totals jsonb;
+  held_count integer;
+BEGIN
+  SELECT * INTO STRICT s FROM public.procurement_alert_schedule WHERE singleton FOR UPDATE;
+  IF s.next_scan_at>clock_timestamp() THEN RETURN 0; END IF;
+  local_now := clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh';
+  FOR r IN SELECT j.id FROM public.procurement_holds h JOIN public.procurement_jobs j ON j.id=h.job_id
+    WHERE h.state='HELD' AND h.created_at<=clock_timestamp()-make_interval(mins=>s.ageing_minutes)
+      AND j.state IN ('DISPATCH_PREPARED','DISPATCHED','PENDING','UNKNOWN','RECEIVED','RECONCILE_REVIEW')
+  LOOP
+    n := n+public.procurement_alert_enqueue('AGEING','HOLD_AGEING','age:'||r.id,r.id,public.procurement_alert_job_payload(r.id));
+  END LOOP;
+  IF local_now::time>=s.digest_local_time AND (s.digest_day IS NULL OR s.digest_day<local_now::date) THEN
+    SELECT count(*)::integer INTO held_count FROM public.procurement_holds WHERE state='HELD';
+    IF held_count>0 THEN
+      SELECT jsonb_agg(x.item ORDER BY x.created_at) INTO items FROM (
+        SELECT h.created_at,jsonb_build_object('reference',j.reference,'supplier',sp.name,'state',j.state,
+          'heldMinor',h.amount_minor::text,'currency',j.currency,'minorScale',w.minor_scale,
+          'ageMinutes',floor(extract(epoch FROM clock_timestamp()-h.created_at)/60)::integer) AS item
+        FROM public.procurement_holds h JOIN public.procurement_jobs j ON j.id=h.job_id
+        JOIN public.procurement_wallets w ON w.id=h.wallet_id JOIN public.procurement_suppliers sp ON sp.id=w.supplier_id
+        WHERE h.state='HELD' ORDER BY h.created_at LIMIT 40) x;
+      SELECT jsonb_agg(jsonb_build_object('currency',t.currency,'minorScale',t.minor_scale,'heldMinor',t.total::text)
+          ORDER BY t.currency) INTO totals
+      FROM (SELECT w.currency,w.minor_scale,sum(h.amount_minor) AS total FROM public.procurement_holds h
+        JOIN public.procurement_wallets w ON w.id=h.wallet_id WHERE h.state='HELD' GROUP BY w.currency,w.minor_scale) t;
+      n := n+public.procurement_alert_enqueue('DIGEST','DAILY_DIGEST','digest:'||local_now::date,NULL,
+        jsonb_build_object('day',local_now::date,'count',held_count,'items',items,'totals',totals));
+    END IF;
+    UPDATE public.procurement_alert_schedule SET digest_day=local_now::date WHERE singleton;
+  END IF;
+  UPDATE public.procurement_alert_schedule SET next_scan_at=clock_timestamp()+interval '60 seconds' WHERE singleton;
+  RETURN n;
+END $$;
+
+-- Delivery lease: one sender owns an alert for 60 seconds. Urgent alerts go before the digest. An ageing alert
+-- whose hold was resolved meanwhile is cancelled instead of sent.
+CREATE FUNCTION public.procurement_alert_claim() RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE a public.procurement_alerts; chat bigint;
+BEGIN
+  LOOP
+    SELECT x.* INTO a FROM public.procurement_alerts x JOIN public.procurement_alert_recipients r ON r.id=x.recipient_id
+    WHERE x.status='PENDING' AND x.due_at<=clock_timestamp() AND r.enabled
+      AND (x.lease_until IS NULL OR x.lease_until<clock_timestamp())
+    ORDER BY x.kind='DIGEST',x.due_at,x.id FOR UPDATE OF x SKIP LOCKED LIMIT 1;
+    IF a.id IS NULL THEN RETURN NULL; END IF;
+    IF a.kind='AGEING' AND NOT EXISTS (SELECT 1 FROM public.procurement_holds WHERE job_id=a.job_id AND state='HELD') THEN
+      UPDATE public.procurement_alerts SET status='CANCELLED',lease_token=NULL,lease_until=NULL,finished_at=clock_timestamp()
+        WHERE id=a.id;
+      a := NULL;
+      CONTINUE;
+    END IF;
+    EXIT;
+  END LOOP;
+  UPDATE public.procurement_alerts SET attempts=attempts+1,lease_token=gen_random_uuid(),
+    lease_until=clock_timestamp()+interval '60 seconds' WHERE id=a.id RETURNING * INTO a;
+  SELECT chat_id INTO STRICT chat FROM public.procurement_alert_recipients WHERE id=a.recipient_id;
+  RETURN jsonb_build_object('id',a.id,'token',a.lease_token,'chatId',chat::text,'kind',a.kind,'reason',a.reason,
+    'payload',a.payload,'attempt',a.attempts,'createdAt',a.created_at);
+END $$;
+
+CREATE FUNCTION public.procurement_alert_finish(alert_key uuid, token uuid, outcome text, message_id bigint,
+  retry_seconds integer, error_code text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE a public.procurement_alerts;
+BEGIN
+  IF outcome IS NULL OR outcome NOT IN ('SENT','RETRY','FAILED')
+    OR (outcome='SENT' AND (message_id IS NULL OR message_id<=0))
+    OR (error_code IS NOT NULL AND error_code !~ '^[A-Z0-9_]{1,40}$') THEN
+    RAISE EXCEPTION 'Invalid alert outcome' USING ERRCODE='22023';
+  END IF;
+  SELECT * INTO a FROM public.procurement_alerts WHERE id=alert_key FOR UPDATE;
+  IF a.id IS NULL OR a.status<>'PENDING' OR a.lease_token IS DISTINCT FROM token THEN RETURN false; END IF;
+  IF outcome='SENT' THEN
+    UPDATE public.procurement_alerts SET status='SENT',telegram_message_id=message_id,lease_token=NULL,lease_until=NULL,
+      last_error=NULL,finished_at=clock_timestamp() WHERE id=a.id;
+  ELSIF outcome='FAILED' OR a.attempts>=12 THEN
+    UPDATE public.procurement_alerts SET status='FAILED',lease_token=NULL,lease_until=NULL,
+      last_error=coalesce(error_code,'FAILED'),finished_at=clock_timestamp() WHERE id=a.id;
+  ELSE
+    UPDATE public.procurement_alerts SET lease_token=NULL,lease_until=NULL,last_error=error_code,
+      due_at=clock_timestamp()+make_interval(secs=>least(greatest(coalesce(retry_seconds,60),1),3600)) WHERE id=a.id;
+  END IF;
+  RETURN true;
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- Admin: alert recipients, test message, pilot allow-list. Audited by the Backend's audited mutation.
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION public.procurement_alert_settings(actor uuid) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+  PERFORM public.procurement_admin_actor(actor);
+  RETURN jsonb_build_object('recipients',coalesce((SELECT jsonb_agg(jsonb_build_object('id',r.id,'chatId',r.chat_id::text,
+      'enabled',r.enabled,'updatedAt',r.updated_at,
+      'pendingCount',(SELECT count(*) FROM public.procurement_alerts a WHERE a.recipient_id=r.id AND a.status='PENDING'),
+      'failedCount',(SELECT count(*) FROM public.procurement_alerts a WHERE a.recipient_id=r.id AND a.status='FAILED'
+        AND a.finished_at>clock_timestamp()-interval '7 days'),
+      'lastDelivery',(SELECT jsonb_build_object('status',a.status,'at',a.finished_at,'error',a.last_error,'kind',a.kind)
+        FROM public.procurement_alerts a WHERE a.recipient_id=r.id AND a.status IN ('SENT','FAILED')
+        ORDER BY a.finished_at DESC,a.id LIMIT 1),
+      'lastError',(SELECT a.last_error FROM public.procurement_alerts a WHERE a.recipient_id=r.id AND a.status='PENDING'
+        AND a.last_error IS NOT NULL ORDER BY a.due_at LIMIT 1)) ORDER BY r.created_at,r.id)
+    FROM public.procurement_alert_recipients r),'[]'),
+    'recent',coalesce((SELECT jsonb_agg(x ORDER BY x->>'createdAt' DESC) FROM (
+      SELECT jsonb_build_object('id',a.id,'kind',a.kind,'reason',a.reason,'status',a.status,'createdAt',a.created_at,
+        'reference',a.payload->>'reference') AS x
+      FROM public.procurement_alerts a ORDER BY a.created_at DESC,a.id LIMIT 20) y),'[]'));
+END $$;
+
+CREATE FUNCTION public.procurement_alert_recipient_set(actor uuid, recipient_key uuid, chat bigint, enable boolean)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE r public.procurement_alert_recipients; replayed boolean := false;
+BEGIN
+  PERFORM public.procurement_admin_actor(actor);
+  IF enable IS NULL THEN RAISE EXCEPTION 'Invalid alert recipient' USING ERRCODE='22023'; END IF;
+  IF recipient_key IS NULL THEN
+    IF chat IS NULL OR chat<=0 THEN RAISE EXCEPTION 'Invalid alert recipient' USING ERRCODE='22023'; END IF;
+    SELECT * INTO r FROM public.procurement_alert_recipients WHERE chat_id=chat FOR UPDATE;
+    IF r.id IS NULL THEN
+      INSERT INTO public.procurement_alert_recipients(chat_id,enabled,updated_by) VALUES(chat,enable,actor) RETURNING * INTO r;
+      RETURN jsonb_build_object('id',r.id,'chatId',r.chat_id::text,'enabled',r.enabled,'created',true,'replayed',false);
+    END IF;
+    replayed := r.enabled=enable;
+  ELSE
+    SELECT * INTO r FROM public.procurement_alert_recipients WHERE id=recipient_key FOR UPDATE;
+    IF r.id IS NULL THEN RAISE EXCEPTION 'Alert recipient not found' USING ERRCODE='P0002'; END IF;
+    IF chat IS NOT NULL AND chat<>r.chat_id THEN RAISE EXCEPTION 'Alert chat is fixed' USING ERRCODE='22023'; END IF;
+    replayed := r.enabled=enable;
+  END IF;
+  IF NOT replayed THEN
+    UPDATE public.procurement_alert_recipients SET enabled=enable,updated_by=actor,updated_at=clock_timestamp()
+      WHERE id=r.id RETURNING * INTO r;
+    IF NOT enable THEN
+      UPDATE public.procurement_alerts SET status='CANCELLED',lease_token=NULL,lease_until=NULL,finished_at=clock_timestamp()
+        WHERE recipient_id=r.id AND status='PENDING';
+    END IF;
+  END IF;
+  RETURN jsonb_build_object('id',r.id,'chatId',r.chat_id::text,'enabled',r.enabled,'created',false,'replayed',replayed);
+END $$;
+
+-- One test message per recipient per 10 minutes: a repeated click inside the window returns the queued one.
+CREATE FUNCTION public.procurement_alert_test(actor uuid, recipient_key uuid) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE r public.procurement_alert_recipients; a public.procurement_alerts; window_key text;
+BEGIN
+  PERFORM public.procurement_admin_actor(actor);
+  SELECT * INTO r FROM public.procurement_alert_recipients WHERE id=recipient_key FOR UPDATE;
+  IF r.id IS NULL THEN RAISE EXCEPTION 'Alert recipient not found' USING ERRCODE='P0002'; END IF;
+  IF NOT r.enabled THEN RAISE EXCEPTION 'Alert recipient disabled' USING ERRCODE='55000'; END IF;
+  window_key := 'test:'||floor(extract(epoch FROM clock_timestamp())/600)::bigint;
+  INSERT INTO public.procurement_alerts(recipient_id,dedupe_key,kind,reason)
+  VALUES(r.id,window_key,'TEST','TEST_MESSAGE') ON CONFLICT (recipient_id,dedupe_key) DO NOTHING RETURNING * INTO a;
+  IF a.id IS NULL THEN
+    SELECT * INTO STRICT a FROM public.procurement_alerts WHERE recipient_id=r.id AND dedupe_key=window_key;
+    RETURN jsonb_build_object('alertId',a.id,'status',a.status,'replayed',true);
+  END IF;
+  RETURN jsonb_build_object('alertId',a.id,'status',a.status,'replayed',false);
+END $$;
+
+CREATE FUNCTION public.procurement_pilot_list(actor uuid) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+  PERFORM public.procurement_admin_actor(actor);
+  RETURN coalesce((SELECT jsonb_agg(jsonb_build_object('id',p.id,'botId',p.bot_id::text,'buyerId',p.buyer_id::text,
+      'note',p.note,'enabled',p.enabled,'updatedAt',p.updated_at,
+      'customer',(SELECT c.name FROM public.telegram_customer_identities ci JOIN public.clients c ON c.id=ci.customer_id
+        WHERE ci.telegram_user_id=p.buyer_id))
+    ORDER BY p.enabled DESC,p.updated_at DESC,p.id) FROM public.procurement_pilot_buyers p),'[]');
+END $$;
+
+CREATE FUNCTION public.procurement_pilot_set(actor uuid, pilot_key uuid, bot bigint, buyer bigint, enable boolean, label text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE p public.procurement_pilot_buyers; clean text; created boolean := false;
+BEGIN
+  PERFORM public.commerce_lock();
+  PERFORM public.procurement_admin_actor(actor);
+  IF enable IS NULL THEN RAISE EXCEPTION 'Invalid pilot Buyer' USING ERRCODE='22023'; END IF;
+  clean := nullif(btrim(label),'');
+  IF clean IS NOT NULL AND (length(clean)>120 OR clean ~ '[[:cntrl:]]') THEN
+    RAISE EXCEPTION 'Invalid pilot Buyer' USING ERRCODE='22023';
+  END IF;
+  IF pilot_key IS NULL THEN
+    IF bot IS NULL OR buyer IS NULL OR bot<=0 OR buyer<=0 THEN RAISE EXCEPTION 'Invalid pilot Buyer' USING ERRCODE='22023'; END IF;
+    SELECT * INTO p FROM public.procurement_pilot_buyers WHERE (bot_id,buyer_id)=(bot,buyer) FOR UPDATE;
+    IF p.id IS NULL THEN
+      INSERT INTO public.procurement_pilot_buyers(bot_id,buyer_id,note,enabled,updated_by)
+      VALUES(bot,buyer,clean,enable,actor) RETURNING * INTO p;
+      created := true;
+    END IF;
+  ELSE
+    SELECT * INTO p FROM public.procurement_pilot_buyers WHERE id=pilot_key FOR UPDATE;
+    IF p.id IS NULL THEN RAISE EXCEPTION 'Pilot Buyer not found' USING ERRCODE='P0002'; END IF;
+    IF (bot IS NOT NULL AND bot<>p.bot_id) OR (buyer IS NOT NULL AND buyer<>p.buyer_id) THEN
+      RAISE EXCEPTION 'Pilot Buyer is fixed' USING ERRCODE='22023';
+    END IF;
+  END IF;
+  IF NOT created AND (p.enabled IS DISTINCT FROM enable OR (label IS NOT NULL AND p.note IS DISTINCT FROM clean)) THEN
+    UPDATE public.procurement_pilot_buyers SET enabled=enable,note=CASE WHEN label IS NULL THEN note ELSE clean END,
+      updated_by=actor,updated_at=clock_timestamp() WHERE id=p.id RETURNING * INTO p;
+  END IF;
+  RETURN jsonb_build_object('id',p.id,'botId',p.bot_id::text,'buyerId',p.buyer_id::text,'note',p.note,'enabled',p.enabled,
+    'updatedAt',p.updated_at,'created',created);
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- Privileges. Tables have no direct grants; every entry point is a definer function.
+-- ---------------------------------------------------------------------------
+REVOKE ALL ON TABLE public.procurement_pilot_buyers, public.procurement_alert_recipients, public.procurement_alerts,
+  public.procurement_alert_schedule FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.procurement_pilot_allowed(bigint,bigint),
+  public.procurement_alert_enqueue(text,text,text,uuid,jsonb), public.procurement_alert_job_payload(uuid),
+  public.procurement_alert_routine(text), public.procurement_job_alert(), public.procurement_source_alert(),
+  public.procurement_alert_admission(uuid,text), public.procurement_quote_price_block(public.procurement_jobs,jsonb),
+  public.procurement_guard_policy_vnd(), public.procurement_alert_scan(), public.procurement_alert_claim(),
+  public.procurement_alert_finish(uuid,uuid,text,bigint,integer,text), public.procurement_alert_settings(uuid),
+  public.procurement_alert_recipient_set(uuid,uuid,bigint,boolean), public.procurement_alert_test(uuid,uuid),
+  public.procurement_pilot_list(uuid), public.procurement_pilot_set(uuid,uuid,bigint,bigint,boolean,text) FROM PUBLIC;
+
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='source_admin') THEN
+    GRANT EXECUTE ON FUNCTION public.procurement_alert_scan(), public.procurement_alert_claim(),
+      public.procurement_alert_finish(uuid,uuid,text,bigint,integer,text), public.procurement_alert_settings(uuid),
+      public.procurement_alert_recipient_set(uuid,uuid,bigint,boolean), public.procurement_alert_test(uuid,uuid),
+      public.procurement_pilot_list(uuid), public.procurement_pilot_set(uuid,uuid,bigint,bigint,boolean,text) TO source_admin;
+  END IF;
+END $$;

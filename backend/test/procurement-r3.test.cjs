@@ -24,7 +24,7 @@ test('R3 findings R2-01..R2-07 and QA-05 on the test realm', { timeout: 300000 }
       [actor, env.offer, env.account, quantity, q.unitMinor, q.feeMinor, q.discountMinor, q.totalMinor, q.currency, q.quoteRef, q.observedAt, q.expiresAt]);
   };
   const confirm = (quote, quantity, maxTotal) => value(admin, 'SELECT procurement_create_batch($1,$2,$3,$4,$5,$6) AS result',
-    [actor, quote, quantity, maxTotal, 'USD', env.at(3600)]);
+    [actor, quote, quantity, maxTotal, 'VND', env.at(3600)]);
   const batch = async (quantity, maxTotal) => confirm(await quoteFor(quantity), quantity, maxTotal);
   const controls = (stopNew, emergency, why) => value(admin, 'SELECT procurement_set_controls($1,$2,$3,$4) AS result', [actor, stopNew, emergency, why]);
   const revokeCurrentPolicy = async () => {
@@ -157,7 +157,7 @@ test('R3 findings R2-01..R2-07 and QA-05 on the test realm', { timeout: 300000 }
     };
     const quote = (await post('/quote', { account: 'acct-a', sku: 'SKU-1', quantity: 2 })).body;
     const order = (patch = {}) => ({ reference: 'tns-r205-' + randomUUID().slice(0, 8), correlationId: 'c', account: 'acct-a', wallet: 'wallet-1',
-      sku: 'SKU-1', quantity: 2, maxTotalMinor: '2000', currency: 'USD', quoteRef: quote.quoteRef, expectedTotalMinor: '2000', ...patch });
+      sku: 'SKU-1', quantity: 2, maxTotalMinor: '2000', currency: 'VND', quoteRef: quote.quoteRef, expectedTotalMinor: '2000', ...patch });
     for (const [patch, reason] of [[{ account: 'acct-b' }, 'QUOTE_MISMATCH'], [{ sku: 'SKU-2' }, 'QUOTE_MISMATCH'],
       [{ quantity: 1 }, 'QUOTE_MISMATCH'], [{ currency: 'EUR' }, 'QUOTE_MISMATCH'], [{ expectedTotalMinor: '1900' }, 'QUOTE_MISMATCH'],
       [{ maxTotalMinor: '1999' }, 'INVALID_REQUEST']]) {

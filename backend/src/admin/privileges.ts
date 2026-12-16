@@ -449,6 +449,26 @@ const supplierCatalogFunctions = [
 ] as const;
 const supplierCatalogTables = ['procurement_catalog_items','procurement_spend_settings','procurement_manual_purchases',
   'procurement_manual_purchase_sources','procurement_catalog_events'];
+const hardeningFunctions = [
+  ['public.procurement_pilot_allowed(bigint,bigint)',null,false],
+  ['public.procurement_alert_enqueue(text,text,text,uuid,jsonb)',null,false],
+  ['public.procurement_alert_job_payload(uuid)',null,false],
+  ['public.procurement_alert_routine(text)',null,false],
+  ['public.procurement_job_alert()',null,true],
+  ['public.procurement_source_alert()',null,true],
+  ['public.procurement_alert_admission(uuid,text)',null,false],
+  ['public.procurement_quote_price_block(public.procurement_jobs,jsonb)',null,false],
+  ['public.procurement_guard_policy_vnd()',null,false],
+  ['public.procurement_alert_scan()','admin',true],
+  ['public.procurement_alert_claim()','admin',true],
+  ['public.procurement_alert_finish(uuid,uuid,text,bigint,integer,text)','admin',true],
+  ['public.procurement_alert_settings(uuid)','admin',true],
+  ['public.procurement_alert_recipient_set(uuid,uuid,bigint,boolean)','admin',true],
+  ['public.procurement_alert_test(uuid,uuid)','admin',true],
+  ['public.procurement_pilot_list(uuid)','admin',true],
+  ['public.procurement_pilot_set(uuid,uuid,bigint,bigint,boolean,text)','admin',true],
+] as const;
+const hardeningTables = ['procurement_pilot_buyers','procurement_alert_recipients','procurement_alerts','procurement_alert_schedule'];
 
 export function validateAdminPrivileges(pool: Queryable, requireTelegram = false, requirePayments = false, requireSelfService = false) {
   return validatePrivileges(pool,'admin',adminPolicy,requireTelegram,requirePayments,requireSelfService);
@@ -475,7 +495,9 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
   const procurementMigration='048_procurement_core.sql';
   const sepayMigration='049_sepay_checkout.sql';
   const supplierCatalogMigration='050_supplier_catalog.sql';
-  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11) THEN checksum END AS checksum,
+  const hardeningMigration='051_procurement_hardening.sql';
+  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) THEN checksum END AS checksum,
+    to_regclass('public.procurement_alerts') IS NOT NULL AS hardening_schema,
     to_regclass('public.procurement_catalog_items') IS NOT NULL AS supplier_catalog_schema,
     to_regclass('public.sepay_orders') IS NOT NULL OR to_regprocedure('public.sepay_checkout(text,jsonb)') IS NOT NULL AS sepay_schema,
     to_regclass('public.procurement_jobs') IS NOT NULL OR to_regclass('public.telegram_live_rollouts') IS NOT NULL AS procurement_schema,
@@ -492,8 +514,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
       OR to_regprocedure('public.telegram_customer_orders(bigint,bigint,text,text,integer)') IS NOT NULL AS self_service_schema
     FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
-      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration,pilotMigration,settlementMigration,procurementMigration,sepayMigration,supplierCatalogMigration]);
+      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration,pilotMigration,settlementMigration,procurementMigration,sepayMigration,supplierCatalogMigration,hardeningMigration]);
   const identityApplied=migrations.rows.some(row=>row.version===identityMigration);
   if (requireTelegram || identityApplied || migrations.rows.some(row=>row.identity_table)) {
     if (!identityApplied || !migrations.rows[0].identity_table) {
@@ -546,6 +568,11 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
     if (!supplierCatalogApplied || !sepayApplied) throw new Error('Supplier catalog requires migration 050');
     sourceMigrations.push(supplierCatalogMigration);
   }
+  const hardeningApplied=migrations.rows.some(row=>row.version===hardeningMigration);
+  if (hardeningApplied || migrations.rows.some(row=>row.hardening_schema)) {
+    if (!hardeningApplied || !supplierCatalogApplied) throw new Error('Procurement hardening requires migration 051');
+    sourceMigrations.push(hardeningMigration);
+  }
   if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 040');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
@@ -562,6 +589,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
     ...(procurementApplied ? procurementTables : []),
     ...(sepayApplied ? sepayTables : []),
     ...(supplierCatalogApplied ? supplierCatalogTables : []),
+    ...(hardeningApplied ? hardeningTables : []),
   ];
   tables.push(...telegramProtectedTables);
   if (identityApplied) {
@@ -625,7 +653,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
   ];
   const ownFunctions: ReadonlyArray<readonly [string, string|null, boolean]> = [
     ...functions, ...(procurementApplied ? procurementFunctions : []), ...(sepayApplied ? sepayFunctions : []),
-    ...(supplierCatalogApplied ? supplierCatalogFunctions : [])];
+    ...(supplierCatalogApplied ? supplierCatalogFunctions : []), ...(hardeningApplied ? hardeningFunctions : [])];
   const result=await pool.query(`
     WITH expected AS (SELECT * FROM unnest($1::text[],$2::boolean[],$3::boolean[]) AS f(signature,allowed,definer))
     SELECT 1 FROM expected e LEFT JOIN pg_proc p ON p.oid=to_regprocedure(e.signature)
@@ -681,12 +709,17 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
       UNION ALL SELECT * FROM (VALUES
         ('public.source_intake','procurement_manual_source_intake_guard','public.procurement_guard_manual_source()'),
         ('public.sources','procurement_manual_source_origin_guard','public.procurement_guard_manual_source()')
-      ) AS manual_guards WHERE $1)
+      ) AS manual_guards WHERE $1
+      UNION ALL SELECT * FROM (VALUES
+        ('public.procurement_jobs','procurement_job_alert','public.procurement_job_alert()'),
+        ('public.source_recheck_results','procurement_source_alert','public.procurement_source_alert()'),
+        ('public.procurement_policies','procurement_policy_vnd','public.procurement_guard_policy_vnd()')
+      ) AS hardening_guards WHERE $2)
     SELECT 1 FROM expected e
     LEFT JOIN pg_trigger t ON t.tgrelid=to_regclass(e.relation) AND t.tgname=e.trigger_name
     WHERE t.oid IS NULL OR t.tgenabled NOT IN ('O','A') OR t.tgfoid<>to_regprocedure(e.signature)
     LIMIT 1
-  `,[supplierCatalogApplied]);
+  `,[supplierCatalogApplied,hardeningApplied]);
   if (triggers.rowCount) throw new Error('Application privilege validation requires active Source identity and commerce guards');
   if (paymentApplied) {
     const evidenceGuard=await pool.query(`SELECT 1 FROM pg_trigger WHERE tgrelid='public.telegram_payment_observations'::regclass

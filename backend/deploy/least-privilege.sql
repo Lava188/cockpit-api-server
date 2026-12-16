@@ -744,4 +744,28 @@ DO $$ BEGIN
   END IF;
 END $$;
 
+-- Task 3.9 alerts, pilot allow-list and purchase guards: no table access; only SECURITY DEFINER entry points.
+DO $$ BEGIN
+  IF to_regclass('public.procurement_alerts') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.procurement_pilot_buyers, public.procurement_alert_recipients, public.procurement_alerts, public.procurement_alert_schedule FROM PUBLIC, gateway_runtime;
+    REVOKE ALL ON FUNCTION public.procurement_pilot_allowed(bigint,bigint),
+      public.procurement_alert_enqueue(text,text,text,uuid,jsonb),
+      public.procurement_alert_job_payload(uuid),
+      public.procurement_alert_routine(text),
+      public.procurement_job_alert(),
+      public.procurement_source_alert(),
+      public.procurement_alert_admission(uuid,text),
+      public.procurement_quote_price_block(public.procurement_jobs,jsonb),
+      public.procurement_guard_policy_vnd(),
+      public.procurement_alert_scan(),
+      public.procurement_alert_claim(),
+      public.procurement_alert_finish(uuid,uuid,text,bigint,integer,text),
+      public.procurement_alert_settings(uuid),
+      public.procurement_alert_recipient_set(uuid,uuid,bigint,boolean),
+      public.procurement_alert_test(uuid,uuid),
+      public.procurement_pilot_list(uuid),
+      public.procurement_pilot_set(uuid,uuid,bigint,bigint,boolean,text) FROM PUBLIC, gateway_runtime;
+  END IF;
+END $$;
+
 COMMIT;

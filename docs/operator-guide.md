@@ -310,6 +310,40 @@ Khi đã ghi nhận thanh toán, tắt tiếp nhận thanh toán mới và giữ
 ## Task 3.8 — Danh mục nhà cung cấp, hạn mức mua và địa chỉ Gateway
 
 - **Địa chỉ Gateway cho khách:** Owner chọn tên miền gốc `napihub.com`. Đặt `CUSTOMER_GATEWAY_BASE_URL=https://napihub.com/v1` khi tên miền đã trỏ về máy chủ và có HTTPS. Phần `/v1` là bắt buộc: cùng một Backend phục vụ `/v1` (Gateway), `/shop`, `/admin` và `/payments/sepay/webhook`, nên không cần tên miền con `api.`.
-- **Hạn mức mua tự động:** mặc định 500.000 VND mỗi ngày (giờ Việt Nam), tính chung mọi nhà cung cấp mua qua API, tách riêng nguồn bán thật và nguồn thử nghiệm. Một lần mua tự động làm vượt hạn mức sẽ bị chặn (`DAILY_CAP`), kiểm tra cả lúc tạo đơn và ngay trước khi gửi cho nhà cung cấp. Đơn bị chặn được giữ chờ, không gửi đi. Mọi khoản đang giữ chưa chốt đều tính vào hôm nay, kể cả đơn mở từ hôm trước, nên qua nửa đêm không được "làm mới" hạn mức. Khi giá trong danh mục đổi, đơn tự động của gói đó dừng (`CATALOG_PRICE_CHANGED`) cho đến khi Admin duyệt lại giá. Đổi hạn mức ở tab **Mua thủ công → Đổi hạn mức**; chỉ đổi được số tiền, không đổi được loại tiền (VND). Ví VND khác đơn vị nhỏ nhất bị chặn. Ví bằng tiền tệ khác chỉ chịu trần theo chính sách của từng tài khoản (`PERIOD_CAP`).
+- **Hạn mức mua tự động:** mặc định 500.000 VND mỗi ngày (giờ Việt Nam), tính chung mọi nhà cung cấp mua qua API, tách riêng nguồn bán thật và nguồn thử nghiệm. Một lần mua tự động làm vượt hạn mức sẽ bị chặn (`DAILY_CAP`), kiểm tra cả lúc tạo đơn và ngay trước khi gửi cho nhà cung cấp. Đơn bị chặn được giữ chờ, không gửi đi. Mọi khoản đang giữ chưa chốt đều tính vào hôm nay, kể cả đơn mở từ hôm trước, nên qua nửa đêm không được "làm mới" hạn mức. Khi giá trong danh mục đổi, đơn tự động của gói đó dừng (`CATALOG_PRICE_CHANGED`) cho đến khi Admin duyệt lại giá. Đổi hạn mức ở tab **Mua thủ công → Đổi hạn mức**; chỉ đổi được số tiền, không đổi được loại tiền (VND). Từ Task 3.9, mua tự động chỉ dùng ví VND (xem mục Task 3.9).
 - **Số dư không đủ:** khi số dư ví nhà cung cấp (trừ các khoản đang giữ) không đủ trả đơn, lần mua dừng lại (`INSUFFICIENT_BALANCE`) và không gửi đi.
 - **Mua thủ công:** không bị giới hạn và không cần nhập lý do. Mỗi lần mua vẫn được ghi theo ngày và hiện trong báo cáo chi trong ngày.
+
+## Task 3.9 — Cảnh báo Telegram, khách thử nghiệm và chốt chặn mua tự động
+
+Owner chốt các quy tắc dưới đây ngày 16/12/2026. Migration `051_procurement_hardening.sql` áp dụng chúng. Chạy migration bằng role owner, rồi áp lại ba file phân quyền trong `backend/deploy/`.
+
+- **Chỉ dùng ví VND:** mua tự động chỉ chạy với ví VND, đơn vị nhỏ nhất là đồng.
+  - Không duyệt được chính sách mua cho ví loại tiền khác (`AUTO_WALLET_NOT_VND`).
+  - Chính sách cũ trên ví loại tiền khác vẫn xem được nhưng không mua được nữa.
+  - Shop tính bằng đơn vị riêng (coin) mua thủ công cho tới khi Task 3.10 hoàn thành.
+- **Báo giá cao hơn giá đã duyệt:** đơn dừng, không gửi đi, tiền giữ được nhả ra, Admin nhận cảnh báo (`QUOTE_ABOVE_APPROVED_PRICE`).
+  - Hệ thống so cả đơn giá lẫn tổng tiền phải trả, đã gồm phí.
+  - Báo giá có phí làm tổng vượt giá duyệt nhân số lượng cũng bị dừng.
+- **Không tự chuyển nguồn:** yêu cầu của khách chỉ dùng gói nguồn ưu tiên cao nhất mà chính sách cho phép.
+  - Nếu gói đó không mua được (giá đổi, số lượng, hạn mức, số dư), yêu cầu dừng và Admin nhận cảnh báo.
+  - Hệ thống không thử nhà cung cấp khác.
+  - Lỗi trong lúc mua cũng chỉ báo Admin, không đổi nguồn.
+- **Khách thử nghiệm:** chỉ khách có trong danh sách **Khách được phép mua tự động** mới khiến hệ thống tự mua nguồn khi hết hàng.
+  - Danh sách trống thì không ai kích hoạt được.
+  - Thu hồi quyền trước khi đơn được gửi đi thì đơn đó dừng.
+  - Lô mua do Admin tạo không cần danh sách này.
+- **Cảnh báo Telegram cho Admin:** Backend gửi bằng chính bot của shop.
+  - Mở bot trên Telegram và bấm **Start** một lần, rồi thêm Chat ID (của Owner: `7218651055`) ở mục **Cảnh báo Telegram**, sau đó bấm **Gửi thử**.
+  - Cảnh báo được gửi khi:
+    - đơn mua dừng vì lỗi nhà cung cấp, hạn mức, ví không đủ tiền, giá đổi hoặc báo giá vượt giá duyệt;
+    - có đơn cần đối soát;
+    - nguồn kiểm tra lại không đạt.
+  - Mỗi đơn và mỗi lý do chỉ báo một lần.
+  - Tiền giữ quá 2 giờ được nhắc một lần. Mỗi ngày lúc 21:00 giờ Việt Nam có một bản tổng hợp các khoản đang giữ.
+  - Khi Telegram lỗi, cảnh báo nằm chờ và được gửi lại sau. Lỗi Telegram không bao giờ ảnh hưởng tới đơn mua.
+  - Đặt `PROCUREMENT_ALERTS=off` để tạm ngừng gửi.
+- **Token bot bằng file:** đặt `TELEGRAM_BOT_TOKEN_FILE=/đường/dẫn/tuyệt/đối` thay cho `TELEGRAM_BOT_TOKEN`.
+  - File phải thuộc tài khoản chạy Backend, quyền `600`, chỉ chứa một dòng token.
+  - File sai quyền hoặc là liên kết (symlink) thì Backend từ chối khởi động. Thông báo lỗi không chứa token.
+  - Bot thử nghiệm của Owner dùng file `/Users/macbook/Lava_Code/Shop_TNS_Secrets/telegram-test-bot.token`.

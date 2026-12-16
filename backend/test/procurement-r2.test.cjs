@@ -24,7 +24,7 @@ test('R2 findings R1-01..R1-09, R1-11, R1-12 on the test realm', { timeout: 3000
       [actor, offer, accountKey, quantity, q.unitMinor, q.feeMinor, q.discountMinor, q.totalMinor, q.currency, q.quoteRef, q.observedAt, q.expiresAt]);
   };
   const confirm = (quote, quantity, maxTotal) => value(admin, 'SELECT procurement_create_batch($1,$2,$3,$4,$5,$6) AS result',
-    [actor, quote, quantity, maxTotal, 'USD', env.at(3600)]);
+    [actor, quote, quantity, maxTotal, 'VND', env.at(3600)]);
   const batch = async (quantity, maxTotal) => confirm(await quoteFor(quantity), quantity, maxTotal);
   const controls = (stopNew, emergency, why) => value(admin, 'SELECT procurement_set_controls($1,$2,$3,$4) AS result', [actor, stopNew, emergency, why]);
   const quiesce = async () => {
@@ -63,7 +63,7 @@ test('R2 findings R1-01..R1-09, R1-11, R1-12 on the test realm', { timeout: 3000
     await owner.query("INSERT INTO source_provider_policies VALUES ('catalog','r2_live','ORGANIZATION',3600,60,false,true)");
     await owner.query("INSERT INTO source_adapter_policies VALUES ('catalog','r2_live','direct',1,$1,true)", [publicEndpoint]);
     const insert = `INSERT INTO procurement_offers(supplier_id,sku,title,currency,minor_scale,product_id,plan_version_ids,provider,realm,
-      adapter,adapter_version,base_url,models) VALUES($1,'SKU-LIVE','Mismatched','USD',2,$2,$3,'catalog','r2_live','direct',1,$4,$5) RETURNING id AS result`;
+      adapter,adapter_version,base_url,models) VALUES($1,'SKU-LIVE','Mismatched','VND',0,$2,$3,'catalog','r2_live','direct',1,$4,$5) RETURNING id AS result`;
     const args = [env.supplierId, env.product, [version], publicEndpoint, ['catalog-upstream']];
     // Registration refuses a FIXTURE supplier for a nonsynthetic realm.
     await assert.rejects(owner.query(insert, args), /environment/i);
@@ -75,7 +75,7 @@ test('R2 findings R1-01..R1-09, R1-11, R1-12 on the test realm', { timeout: 3000
     await owner.query(`INSERT INTO procurement_policies(account_id,revision,environment,offer_ids,currency,max_per_purchase_minor,
       max_period_total_minor,period_timezone,max_exposure_minor,max_buyer_exposure_minor,max_unsold_units,max_concurrency,
       max_batch_quantity,buyer_demand_enabled,balance_max_age_seconds,valid_from,valid_until,approved_by)
-      VALUES($1,(SELECT coalesce(max(revision),0)+1 FROM procurement_policies WHERE account_id=$1),'FIXTURE',$2,'USD',20000,50000,'UTC',30000,1000,20,4,20,false,600,
+      VALUES($1,(SELECT coalesce(max(revision),0)+1 FROM procurement_policies WHERE account_id=$1),'FIXTURE',$2,'VND',20000,50000,'UTC',30000,1000,20,4,20,false,600,
         clock_timestamp(),clock_timestamp()+interval '1 day',$3)`, [env.accountB, [mismatched], actor]);
     const quote = await quoteFor(1, 'acct-b', env.accountB, mismatched, 'SKU-LIVE');
     assert.deepEqual(await confirm(quote, 1, '1000'), { state: 'UNAVAILABLE', reason: 'ENVIRONMENT_REALM_MISMATCH' });
@@ -138,7 +138,7 @@ test('R2 findings R1-01..R1-09, R1-11, R1-12 on the test realm', { timeout: 3000
     const claim = await w.claim();
     assert.equal(claim.jobId, first.jobId);
     await value(worker, 'SELECT procurement_record_balance($1,$2,$3,1000,$4,$5,ARRAY[]::text[]) AS result',
-      [first.jobId, 'r104', claim.fencing, 'USD', new Date()]);
+      [first.jobId, 'r104', claim.fencing, 'VND', new Date()]);
     const quoteB = await quoteFor(1, 'acct-b', env.accountB);
     assert.deepEqual(await confirm(quoteB, 1, '1000'), { state: 'UNAVAILABLE', reason: 'INSUFFICIENT_BALANCE' });
     assert.equal((await owner.query("SELECT sum(amount_minor)::text AS total FROM procurement_holds WHERE state='HELD'")).rows[0].total, '1000');
@@ -417,21 +417,21 @@ test('R2 findings R1-01..R1-09, R1-11, R1-12 on the test realm', { timeout: 3000
     };
     const expires = new Date(Date.now() + 3600000).toISOString();
     const quote = await service.quote(actor, { offerId: env.offer, accountId: env.account, quantity: 2 });
-    const refused = await service.createBatch(actor, { quoteId: quote.id, quantity: 2, maxTotalMinor: '1999', currency: 'USD', expiresAt: expires })
+    const refused = await service.createBatch(actor, { quoteId: quote.id, quantity: 2, maxTotalMinor: '1999', currency: 'VND', expiresAt: expires })
       .then(() => null, error => error);
     assert.deepEqual(respond(refused), { code: 409, body: { error: { code: 'procurement_quote_mismatch', message: 'Resource conflict', type: 'gateway_error' } } });
-    const created = await service.createBatch(actor, { quoteId: quote.id, quantity: 2, maxTotalMinor: '2000', currency: 'USD', expiresAt: expires });
-    const mismatch = await service.createBatch(actor, { quoteId: quote.id, quantity: 2, maxTotalMinor: '9999', currency: 'USD', expiresAt: expires })
+    const created = await service.createBatch(actor, { quoteId: quote.id, quantity: 2, maxTotalMinor: '2000', currency: 'VND', expiresAt: expires });
+    const mismatch = await service.createBatch(actor, { quoteId: quote.id, quantity: 2, maxTotalMinor: '9999', currency: 'VND', expiresAt: expires })
       .then(() => null, error => error);
     assert.equal(respond(mismatch).body.error.code, 'procurement_replay_mismatch');
     await drain(newWorker());
-    const replay = await service.createBatch(actor, { quoteId: quote.id, quantity: 2, maxTotalMinor: '2000', currency: 'USD', expiresAt: expires });
+    const replay = await service.createBatch(actor, { quoteId: quote.id, quantity: 2, maxTotalMinor: '2000', currency: 'VND', expiresAt: expires });
     assert.equal(replay.replayed, true);
     assert.equal(replay.jobState, 'ELIGIBLE');
     assert.equal(replay.jobId, created.jobId);
     await controls(true, false, 'stop');
     const quote2 = await service.quote(actor, { offerId: env.offer, accountId: env.account, quantity: 1 });
-    const stopped = await service.createBatch(actor, { quoteId: quote2.id, quantity: 1, maxTotalMinor: '1000', currency: 'USD', expiresAt: expires })
+    const stopped = await service.createBatch(actor, { quoteId: quote2.id, quantity: 1, maxTotalMinor: '1000', currency: 'VND', expiresAt: expires })
       .then(() => null, error => error);
     assert.equal(respond(stopped).body.error.code, 'procurement_purchases_stopped');
     await controls(false, false, 'resume');
@@ -474,7 +474,7 @@ test('R2 finding R1-10: open preparations hold rollout slots; the application fl
   // An open rollout preparation for another Buyer occupies the single open slot.
   const preparation = await value(owner, `INSERT INTO procurement_intents(kind,bot_id,buyer_id,plan_version_id,action_key,realm,
       gateway_url,rollout,price_amount,duration_seconds,offer_id,account_id,policy_id,quantity,max_total_minor,currency,expires_at)
-    VALUES('BUYER_DEMAND',$1,772001,$2,$3,'prod',$4,true,1,1200,$5,$6,$7,1,1000,'USD',clock_timestamp()+interval '1 hour')
+    VALUES('BUYER_DEMAND',$1,772001,$2,$3,'prod',$4,true,1,1200,$5,$6,$7,1,1000,'VND',clock_timestamp()+interval '1 hour')
     RETURNING id AS result`, [bot, version, op(), gateway, env.offer, env.account, policy.id]);
   assert.equal(await reserve('772002'), null, 'the preparation holds the open slot');
   await owner.query("UPDATE procurement_intents SET state='FAILED' WHERE id=$1", [preparation]);

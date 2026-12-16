@@ -25,7 +25,7 @@ test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
   const makeManual = async (code, environment) => {
     const supplier = await catalog.createSupplier(actor, { code, name: code, purchaseMode: 'MANUAL', environment });
     const item = await catalog.saveCatalogItem(actor, supplier.id,
-      { category: 'Seats', code: 'MANUAL', title: 'Manual seat', unitMinor: '10', currency: 'USD', minorScale: 2 });
+      { category: 'Seats', code: 'MANUAL', title: 'Manual seat', unitMinor: '10', currency: 'VND', minorScale: 0 });
     const offer = await catalog.createOffer(actor, { catalogItemId: item.id, productId: product, planVersionIds: [version],
       provider: 'catalog', realm: environment === 'LIVE' ? 'live_test' : realm, adapter: 'direct', adapterVersion: 1, baseUrl: publicEndpoint });
     return { supplier: supplier.id, offer: offer.id };
@@ -33,10 +33,10 @@ test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
   const manual = await makeManual('operator', 'FIXTURE');
   const live = await makeManual('live-operator', 'LIVE');
   const record = (offer, paymentRef, overrides = {}) => catalog.recordManualPurchase(actor,
-    { offerId: offer, paymentRef, quantity: 2, paidMinor: '10', currency: 'USD', purchasedAt: at(-1).toISOString(), ...overrides });
+    { offerId: offer, paymentRef, quantity: 2, paidMinor: '10', currency: 'VND', purchasedAt: at(-1).toISOString(), ...overrides });
   const quote = (offer, accountId, qty) => call(`SELECT procurement_record_quote($1,$2,$3,$4,1000,0,0,$4*1000,
-    'USD','synthetic-quote',clock_timestamp(),clock_timestamp()+interval '10 minutes') AS result`, [actor, offer, accountId, qty]);
-  const batch = (id, qty) => call("SELECT procurement_create_batch($1,$2,$3,$3*1000,'USD',$4) AS result", [actor, id, qty, at(300)]);
+    'VND','synthetic-quote',clock_timestamp(),clock_timestamp()+interval '10 minutes') AS result`, [actor, offer, accountId, qty]);
+  const batch = (id, qty) => call("SELECT procurement_create_batch($1,$2,$3,$3*1000,'VND',$4) AS result", [actor, id, qty, at(300)]);
 
   await t.test('050 startup rejects privilege drift for all runtime roles', async () => {
     const { Pool } = require('pg');
@@ -128,7 +128,7 @@ test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
   await t.test('catalog sync rejects stale snapshots and checks the emergency stop at commit', async () => {
     const sync = (items, started) => call('SELECT procurement_sync_catalog($1,$2,$3,$4) AS result',
       [actor, supplierId, JSON.stringify(items), started]);
-    const item = { code: 'NEW', category: 'Seats', title: 'New', unitMinor: '1', currency: 'USD', minorScale: 2 };
+    const item = { code: 'NEW', category: 'Seats', title: 'New', unitMinor: '1', currency: 'VND', minorScale: 0 };
     const baseline = await value(owner, 'SELECT clock_timestamp()::text AS result');
     await sync([item], at(-60));
     await rejects(sync([{ ...item, code: 'STALE' }], at(-120)), /Stale catalog snapshot/);
@@ -145,12 +145,12 @@ test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
 
   await t.test('daily cap blocks automatic purchases; manual purchases are uncapped and only reported', async () => {
     await env.approve();
-    await owner.query("UPDATE procurement_spend_settings SET currency='USD',minor_scale=2,period_timezone='UTC'");
-    await assert.rejects(catalog.setSpend(actor, { dailyCapMinor: '500000', currency: 'VND', minorScale: 0, periodTimezone: 'UTC' }),
+    await owner.query("UPDATE procurement_spend_settings SET period_timezone='UTC'");
+    await assert.rejects(catalog.setSpend(actor, { dailyCapMinor: '500000', currency: 'USD', minorScale: 2, periodTimezone: 'UTC' }),
       { reason: 'SPEND_CURRENCY_FIXED' });
-    await assert.rejects(catalog.setSpend(actor, { dailyCapMinor: '500000', currency: 'USD', minorScale: 2, periodTimezone: 'Asia/Ho_Chi_Minh' }),
+    await assert.rejects(catalog.setSpend(actor, { dailyCapMinor: '500000', currency: 'VND', minorScale: 0, periodTimezone: 'Asia/Ho_Chi_Minh' }),
       { reason: 'SPEND_CURRENCY_FIXED' });
-    const cap = dailyCapMinor => catalog.setSpend(actor, { dailyCapMinor, currency: 'USD', minorScale: 2, periodTimezone: 'UTC' });
+    const cap = dailyCapMinor => catalog.setSpend(actor, { dailyCapMinor, currency: 'VND', minorScale: 0, periodTimezone: 'UTC' });
     const held = await batch(await quote(env.offer, account, 1), 1);
     const charged = await batch(await quote(env.offer, account, 2), 2);
     await owner.query('UPDATE procurement_jobs SET charged_minor=750 WHERE id=$1', [charged.jobId]);
@@ -178,13 +178,13 @@ test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
       [[view.spend.day, '5000000'], [view.spend.day, '5000000']]);
     assert.equal('overCapReason' in after.manualPurchases[0], false);
     await assert.rejects(catalog.recordManualPurchase(actor, { offerId: manual.offer, paymentRef: 'x', quantity: 1, paidMinor: '1',
-      currency: 'USD', purchasedAt: at(-1).toISOString(), overCapReason: 'old field' }), /Invalid request/);
+      currency: 'VND', purchasedAt: at(-1).toISOString(), overCapReason: 'old field' }), /Invalid request/);
     assert.ok(held.jobId);
   });
 
   await t.test('automatic purchase stops before dispatch on the daily cap or an insufficient wallet balance', async () => {
     const { supplier, newWorker, drain } = env;
-    const cap = dailyCapMinor => catalog.setSpend(actor, { dailyCapMinor, currency: 'USD', minorScale: 2, periodTimezone: 'UTC' });
+    const cap = dailyCapMinor => catalog.setSpend(actor, { dailyCapMinor, currency: 'VND', minorScale: 0, periodTimezone: 'UTC' });
     const job = async id => (await owner.query('SELECT state,last_reason FROM procurement_jobs WHERE id=$1', [id])).rows[0];
     await owner.query("UPDATE procurement_holds SET state='RELEASED' WHERE state<>'RELEASED'");
     await owner.query("UPDATE procurement_jobs SET state='CANCELLED' WHERE state NOT IN ('CANCELLED','CLOSED','ELIGIBLE','FAILED','UNFULFILLED')");
@@ -217,7 +217,7 @@ test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
 
   await t.test('review blockers: drift, midnight, denomination and concurrent admission all stop automatic spend', async () => {
     const { supplier, newWorker, drain } = env;
-    const cap = dailyCapMinor => catalog.setSpend(actor, { dailyCapMinor, currency: 'USD', minorScale: 2, periodTimezone: 'UTC' });
+    const cap = dailyCapMinor => catalog.setSpend(actor, { dailyCapMinor, currency: 'VND', minorScale: 0, periodTimezone: 'UTC' });
     const job = async id => (await owner.query('SELECT state,last_reason FROM procurement_jobs WHERE id=$1', [id])).rows[0];
     const used = async () => BigInt((await catalog.view({})).spendByScope.TEST.automaticCapUsedMinor);
     const releaseAll = () => owner.query("UPDATE procurement_holds SET state='RELEASED' WHERE state<>'RELEASED'");
@@ -227,7 +227,7 @@ test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
 
     // B1: a catalog price change stops a held job before dispatch and refuses new batches until re-approved.
     const item = await value(owner, `INSERT INTO procurement_catalog_items(supplier_id,category,code,title,unit_minor,currency,minor_scale,origin)
-      VALUES ($1,'Seats','SKU-DRIFT','Drift seat',1000,'USD',2,'CONNECTOR_SYNC') RETURNING id AS result`, [supplierId]);
+      VALUES ($1,'Seats','SKU-DRIFT','Drift seat',1000,'VND',0,'CONNECTOR_SYNC') RETURNING id AS result`, [supplierId]);
     const offerFields = { catalogItemId: item, productId: product, planVersionIds: [version],
       provider: 'catalog', realm, adapter: 'direct', adapterVersion: 1, baseUrl: publicEndpoint };
     // M2: the creation drawer's price must still be current.
@@ -235,7 +235,7 @@ test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
     const drifting = await catalog.createOffer(actor, { ...offerFields, expectedUnitMinor: '1000' });
     // M6: malformed supplier fields are refused, never coerced.
     const { catalogItems } = await import('../dist/procurement/connector.js');
-    const base = { code: 'X', category: 'Seats', title: 'Seat', unitMinor: '1', currency: 'USD', minorScale: 2 };
+    const base = { code: 'X', category: 'Seats', title: 'Seat', unitMinor: '1', currency: 'VND', minorScale: 0 };
     assert.equal(catalogItems([base])[0].available, true);
     assert.throws(() => catalogItems([{ ...base, available: 'false' }]));
     assert.throws(() => catalogItems([{ ...base, title: { text: 'Seat' } }]));
@@ -254,7 +254,7 @@ test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
     assert.equal(reapproved.state, 'PREPARING', JSON.stringify(reapproved));
     // QA major 2: a price that moves away and back stays in review until the Admin approves it again.
     const priceSync = (unitMinor, startedOffset) => call('SELECT procurement_sync_catalog($1,$2,$3,$4) AS result', [actor, supplierId,
-      JSON.stringify([{ code: 'SKU-DRIFT', category: 'Seats', title: 'Drift seat', unitMinor, currency: 'USD', minorScale: 2 }]),
+      JSON.stringify([{ code: 'SKU-DRIFT', category: 'Seats', title: 'Drift seat', unitMinor, currency: 'VND', minorScale: 0 }]),
       new Date(Date.now() - startedOffset)]);
     await priceSync('1300', 2000);
     await priceSync('1200', 1000);
@@ -263,7 +263,7 @@ test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
     assert.equal(await value(owner, 'SELECT procurement_offer_drift($1) AS result', [drifting.id]), null);
     // QA minor 4: an item the snapshot marks unavailable counts as withdrawn.
     const withdrawn = await call('SELECT procurement_sync_catalog($1,$2,$3,$4) AS result', [actor, supplierId,
-      JSON.stringify([{ code: 'SKU-DRIFT', category: 'Seats', title: 'Drift seat', unitMinor: '1200', currency: 'USD', minorScale: 2,
+      JSON.stringify([{ code: 'SKU-DRIFT', category: 'Seats', title: 'Drift seat', unitMinor: '1200', currency: 'VND', minorScale: 0,
         available: false }]), new Date(Date.now() - 500)]);
     assert.equal(withdrawn.unavailable >= 1, true, JSON.stringify(withdrawn));
     assert.equal(await value(owner, 'SELECT procurement_offer_drift($1) AS result', [drifting.id]), 'CATALOG_UNAVAILABLE');
@@ -280,13 +280,15 @@ test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
     assert.equal(await used(), 1000n);
     await releaseAll();
 
-    // B3: the cap currency at another minor scale fails closed instead of escaping the cap.
-    const coarse = await value(owner, "INSERT INTO procurement_wallets(supplier_id,external_ref,currency,minor_scale) VALUES($1,'wallet-usd0','USD',0) RETURNING id AS result", [supplierId]);
-    assert.equal(await value(owner, 'SELECT procurement_cap_block(p,$2,1,1,NULL,NULL) AS result FROM procurement_current_policy($1) p',
-      [account, coarse]), 'DAILY_CAP');
+    // B3 and Task 3.9 (VND only): a non-VND wallet, or VND at another minor scale, fails closed instead of escaping the cap.
+    for (const [ref, currency, scale] of [['wallet-usd0', 'USD', 0], ['wallet-vnd2', 'VND', 2]]) {
+      const coarse = await value(owner, "INSERT INTO procurement_wallets(supplier_id,external_ref,currency,minor_scale) VALUES($1,$2,$3,$4) RETURNING id AS result", [supplierId, ref, currency, scale]);
+      assert.equal(await value(owner, 'SELECT procurement_cap_block(p,$2,1,1,NULL,NULL) AS result FROM procurement_current_policy($1) p',
+        [account, coarse]), 'AUTO_WALLET_NOT_VND');
+    }
 
     // B4: two Admin batches on different wallets cannot both take the last room under the cap.
-    const wallet2 = await value(owner, "INSERT INTO procurement_wallets(supplier_id,external_ref,currency,minor_scale) VALUES($1,'wallet-2','USD',2) RETURNING id AS result", [supplierId]);
+    const wallet2 = await value(owner, "INSERT INTO procurement_wallets(supplier_id,external_ref,currency,minor_scale) VALUES($1,'wallet-2','VND',0) RETURNING id AS result", [supplierId]);
     const account2 = await value(owner, "INSERT INTO procurement_accounts(supplier_id,wallet_id,external_ref,label) VALUES($1,$2,'acct-c','Account C') RETURNING id AS result", [supplierId, wallet2]);
     await env.approve({}, account2);
     await cap(((await used()) + 1000n).toString());
@@ -294,7 +296,7 @@ test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
     const first = await admin.connect();
     try {
       await first.query('BEGIN');
-      const a = (await first.query("SELECT procurement_create_batch($1,$2,1,1000,'USD',$3) AS result", [actor, q1, at(300)])).rows[0].result;
+      const a = (await first.query("SELECT procurement_create_batch($1,$2,1,1000,'VND',$3) AS result", [actor, q1, at(300)])).rows[0].result;
       assert.equal(a.state, 'PREPARING', JSON.stringify(a));
       const second = batch(q2, 1);
       await new Promise(resolve => setTimeout(resolve, 300));
@@ -306,27 +308,29 @@ test('3.8 backend hardening regressions', { timeout: 300000 }, async t => {
   });
 
   await t.test('MANUAL supplier cannot enter automatic policy, quote or batch paths', async () => {
-    const wallet = await value(owner, "INSERT INTO procurement_wallets(supplier_id,external_ref,currency,minor_scale) VALUES($1,'manual-wallet','USD',2) RETURNING id AS result", [manual.supplier]);
+    const wallet = await value(owner, "INSERT INTO procurement_wallets(supplier_id,external_ref,currency,minor_scale) VALUES($1,'manual-wallet','VND',0) RETURNING id AS result", [manual.supplier]);
     const legacy = await value(owner, "INSERT INTO procurement_accounts(supplier_id,wallet_id,external_ref,label) VALUES($1,$2,'legacy','Legacy') RETURNING id AS result", [manual.supplier, wallet]);
     await assert.rejects(env.approve({ offerIds: [manual.offer] }, legacy), /Policy scope/);
     await assert.rejects(procurement.quote(actor, { offerId: manual.offer, accountId: legacy, quantity: 1 }), { reason: 'MANUAL_SUPPLIER' });
     await rejects(quote(manual.offer, legacy, 1), /MANUAL_SUPPLIER/);
     const saved = await value(owner, `INSERT INTO procurement_quotes(offer_id,account_id,quantity,unit_minor,fee_minor,
       discount_minor,total_minor,currency,supplier_quote_ref,observed_at,expires_at,requested_by)
-      VALUES($1,$2,1,1000,0,0,1000,'USD','old-manual',clock_timestamp(),$3,$4) RETURNING id AS result`,
+      VALUES($1,$2,1,1000,0,0,1000,'VND','old-manual',clock_timestamp(),$3,$4) RETURNING id AS result`,
     [manual.offer, legacy, at(300), actor]);
     assert.equal((await batch(saved, 1)).reason, 'MANUAL_SUPPLIER');
   });
 
   await t.test('catalog quantity bounds govern quote and batch creation and Buyer selection', async () => {
     const item = await value(owner, `INSERT INTO procurement_catalog_items(supplier_id,category,code,title,unit_minor,currency,
-      minor_scale,min_quantity,max_quantity,origin) VALUES($1,'Seats','BOUNDED','Bounded',1000,'USD',2,2,4,'CONNECTOR_SYNC') RETURNING id AS result`,
+      minor_scale,min_quantity,max_quantity,origin) VALUES($1,'Seats','BOUNDED','Bounded',1000,'VND',0,2,4,'CONNECTOR_SYNC') RETURNING id AS result`,
     [supplierId]);
     const offer = await catalog.createOffer(actor, { catalogItemId: item, productId: product, planVersionIds: [version], priority: 1,
       provider: 'catalog', realm, adapter: 'direct', adapterVersion: 1, baseUrl: publicEndpoint });
     await env.approve({ offerIds: [env.offer, offer.id] });
     const buyerOffer = () => value(owner, "SELECT (procurement_buyer_offer($1,'test')).id AS result", [version]);
-    assert.equal(await buyerOffer(), env.offer);
+    // Task 3.9 (no fallback): the top-priority authorized offer stays selected even when its quantity bound
+    // excludes a single unit; the Buyer request then stops with QUANTITY_OUT_OF_RANGE instead of switching offers.
+    assert.equal(await buyerOffer(), offer.id);
     for (const quantity of [1, 5]) {
       await assert.rejects(procurement.quote(actor, { offerId: offer.id, accountId: account, quantity }), { reason: 'QUANTITY_OUT_OF_RANGE' });
       await rejects(quote(offer.id, account, quantity), /QUANTITY_OUT_OF_RANGE/);
@@ -390,7 +394,7 @@ test('3.8 supplier catalog, offers, spend cap and manual purchases', { timeout: 
 
   // Manual catalog for the MANUAL supplier, in the fixture realm currency so it can map to the fixture plan.
   const itemA = (await call('SELECT procurement_admin_save_catalog_item($1,$2,$3) AS result', [actor, manual.id,
-    { category: 'ChatGPT', code: 'PLUS-A', title: 'Plus A', unitMinor: '1000', currency: 'USD', minorScale: 2 }])).id;
+    { category: 'ChatGPT', code: 'PLUS-A', title: 'Plus A', unitMinor: '1000', currency: 'VND', minorScale: 0 }])).id;
   const view = await call('SELECT procurement_catalog_view(50) AS result');
   assert.ok(view.adapterPolicies.some(p => p.realm === realm && p.baseUrl === publicEndpoint));
   assert.ok(view.products.some(p => p.id === product && p.versions.some(v => v.id === version)));
@@ -412,17 +416,18 @@ test('3.8 supplier catalog, offers, spend cap and manual purchases', { timeout: 
   const buyerOffer = () => value(owner, "SELECT (procurement_buyer_offer($1,'test')).id AS result", [version]);
   assert.equal(await buyerOffer(), env.offer);
 
-  // Priority and price drift on the fixture supplier: a catalog-backed offer with a better priority wins until its
-  // catalog price moves; re-approval needs the price the Admin saw.
+  // Priority and price drift on the fixture supplier: a catalog-backed offer with a better priority wins; when its
+  // catalog price moves it is not replaced by another offer, and re-approval needs the price the Admin saw.
   const fixtureItem = await value(owner, `INSERT INTO procurement_catalog_items(supplier_id,category,code,title,unit_minor,currency,minor_scale,origin)
-    VALUES ($1,'Seats','SKU-2','Seat 2',900,'USD',2,'CONNECTOR_SYNC') RETURNING id AS result`, [env.supplierId]);
+    VALUES ($1,'Seats','SKU-2','Seat 2',900,'VND',0,'CONNECTOR_SYNC') RETURNING id AS result`, [env.supplierId]);
   const preferred = (await call('SELECT procurement_admin_create_offer($1,$2) AS result', [actor,
     { catalogItemId: fixtureItem, productId: product, planVersionIds: [version], ...template, priority: 10 }])).id;
   await approve({ offerIds: [env.offer, preferred] });
   assert.equal(await buyerOffer(), preferred);
   await owner.query('UPDATE procurement_catalog_items SET unit_minor=950 WHERE id=$1', [fixtureItem]);
   assert.equal(await value(owner, 'SELECT procurement_offer_drift($1) AS result', [preferred]), 'CATALOG_PRICE_CHANGED');
-  assert.equal(await buyerOffer(), env.offer);
+  // Task 3.9 (no fallback): the drifted offer stays selected; Buyer demand stops on it and alerts the Admin.
+  assert.equal(await buyerOffer(), preferred);
   await rejects(call('SELECT procurement_admin_update_offer($1,$2,$3) AS result', [actor, preferred,
     { approveCurrentPrice: true, expectedUnitMinor: '900' }]), /changed again/);
   await call('SELECT procurement_admin_update_offer($1,$2,$3) AS result', [actor, preferred, { approveCurrentPrice: true, expectedUnitMinor: '950' }]);
@@ -509,18 +514,18 @@ test('3.8 Admin catalog service: connector sync, refusal codes, validation', { t
     headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
   // Sync through the fixture connector; supplier text that breaks the shape is refused without storing anything.
-  await control({ catalog: [{ code: 'SKU-1', category: 'Seats', title: 'Fixture seat', unitMinor: '1000', currency: 'USD', minorScale: 2 },
-    { code: 'SKU-9', category: 'Seats', title: 'Seat 9', unitMinor: '1500', currency: 'USD', minorScale: 2, minQuantity: 2, maxQuantity: 5 }] });
+  await control({ catalog: [{ code: 'SKU-1', category: 'Seats', title: 'Fixture seat', unitMinor: '1000', currency: 'VND', minorScale: 0 },
+    { code: 'SKU-9', category: 'Seats', title: 'Seat 9', unitMinor: '1500', currency: 'VND', minorScale: 0, minQuantity: 2, maxQuantity: 5 }] });
   assert.deepEqual(await service.syncCatalog(actor, env.supplierId), { items: 2, added: 2, priceChanged: 0, unavailable: 0 });
   let view = await service.view({});
   const fixture = view.suppliers.find(s => s.code === 'fixture');
   assert.deepEqual(fixture.items.map(i => [i.code, i.unitMinor, i.minQuantity, i.maxQuantity]), [['SKU-1', '1000', 1, 1000], ['SKU-9', '1500', 2, 5]]);
   assert.ok(fixture.lastSyncAt);
-  await control({ catalog: [{ code: 'SKU-1', category: 'Seats\u0007', title: 'x', unitMinor: '1', currency: 'USD', minorScale: 2 }] });
+  await control({ catalog: [{ code: 'SKU-1', category: 'Seats\u0007', title: 'x', unitMinor: '1', currency: 'VND', minorScale: 0 }] });
   assert.deepEqual(await failure(service.syncCatalog(actor, env.supplierId)), [503, 'procurement_supplier_catalog_unavailable']);
   await control({ catalogStatus: 500 });
   assert.deepEqual(await failure(service.syncCatalog(actor, env.supplierId)), [503, 'procurement_supplier_catalog_unavailable']);
-  await control({ catalogStatus: null, catalog: [{ code: 'SKU-1', category: 'Seats', title: 'Fixture seat', unitMinor: '1200', currency: 'USD', minorScale: 2 }] });
+  await control({ catalogStatus: null, catalog: [{ code: 'SKU-1', category: 'Seats', title: 'Fixture seat', unitMinor: '1200', currency: 'VND', minorScale: 0 }] });
   await owner.query("UPDATE procurement_controls SET emergency_connection_stop=true,stop_new_purchases=true WHERE singleton");
   assert.deepEqual(await failure(service.syncCatalog(actor, env.supplierId)), [409, 'procurement_emergency_connection_stop']);
   await owner.query("UPDATE procurement_controls SET emergency_connection_stop=false,stop_new_purchases=false WHERE singleton");

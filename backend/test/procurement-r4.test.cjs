@@ -20,7 +20,7 @@ test('R4 R2-05 currency and QA3-02: a currency change between quote and create n
     const q = (await post('/quote', { account: 'acct-a', sku: 'SKU-1', quantity })).body;
     const quote = await value(admin, 'SELECT procurement_record_quote($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) AS result',
       [actor, env.offer, env.account, quantity, q.unitMinor, q.feeMinor, q.discountMinor, q.totalMinor, q.currency, q.quoteRef, q.observedAt, q.expiresAt]);
-    return value(admin, 'SELECT procurement_create_batch($1,$2,$3,$4,$5,$6) AS result', [actor, quote, quantity, maxTotal, 'USD', env.at(3600)]);
+    return value(admin, 'SELECT procurement_create_batch($1,$2,$3,$4,$5,$6) AS result', [actor, quote, quantity, maxTotal, 'VND', env.at(3600)]);
   };
   const untouched = () => {
     assert.equal(supplier.commands('create').length, 0, 'no create');
@@ -29,13 +29,13 @@ test('R4 R2-05 currency and QA3-02: a currency change between quote and create n
   };
   await approve();
 
-  await t.test('fixture boundary: quote in USD, price switches to EUR with the same number of minor units', async () => {
+  await t.test('fixture boundary: quote in VND, price switches to EUR with the same number of minor units', async () => {
     supplier.reset();
     const quote = (await post('/quote', { account: 'acct-a', sku: 'SKU-1', quantity: 1 })).body;
-    assert.equal(quote.currency, 'USD');
+    assert.equal(quote.currency, 'VND');
     supplier.control({ currency: 'EUR' });
     const order = { reference: 'tns-r4-' + randomUUID().slice(0, 8), correlationId: 'c', account: 'acct-a', wallet: 'wallet-1',
-      sku: 'SKU-1', quantity: 1, maxTotalMinor: '1000', currency: 'USD', quoteRef: quote.quoteRef, expectedTotalMinor: '1000' };
+      sku: 'SKU-1', quantity: 1, maxTotalMinor: '1000', currency: 'VND', quoteRef: quote.quoteRef, expectedTotalMinor: '1000' };
     assert.deepEqual(await post('/orders', order), { status: 422, body: { rejected: true, reason: 'QUOTE_MISMATCH' } });
     untouched();
   });
@@ -45,7 +45,7 @@ test('R4 R2-05 currency and QA3-02: a currency change between quote and create n
     const quote = (await post('/quote', { account: 'acct-a', sku: 'SKU-1', quantity: 1 })).body;
     supplier.wallets['wallet-1'].currency = 'EUR';
     const order = { reference: 'tns-r4-' + randomUUID().slice(0, 8), correlationId: 'c', account: 'acct-a', wallet: 'wallet-1',
-      sku: 'SKU-1', quantity: 1, maxTotalMinor: '1000', currency: 'USD', quoteRef: quote.quoteRef, expectedTotalMinor: '1000' };
+      sku: 'SKU-1', quantity: 1, maxTotalMinor: '1000', currency: 'VND', quoteRef: quote.quoteRef, expectedTotalMinor: '1000' };
     assert.deepEqual(await post('/orders', order), { status: 422, body: { rejected: true, reason: 'CURRENCY_MISMATCH' } });
     untouched();
   });

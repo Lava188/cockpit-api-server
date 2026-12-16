@@ -2,6 +2,7 @@ import { isIP } from 'node:net';
 import { ConfigService } from '@nestjs/config';
 import { databaseOptions } from './database/connection.js';
 import { validateSePay } from './sepay/config.js';
+import { readTelegramTokenFile } from './telegram/token-file.js';
 
 export function validateConfig(env: Record<string, unknown>) {
   const value = { ...env };
@@ -48,8 +49,16 @@ export function validateConfig(env: Record<string, unknown>) {
   if (env.SEPAY_TELEGRAM_CHECKOUT_ENABLED === 'true' && (rollout === 'true' || livePayments === 'true' || testPayments === 'true')) {
     throw new Error('SePay Telegram checkout cannot open alongside Stars checkout');
   }
+  // Task 3.9: TELEGRAM_BOT_TOKEN_FILE names a private (0600) file holding the token, so it never sits in .env.
+  if (env.TELEGRAM_BOT_TOKEN_FILE !== undefined && env.TELEGRAM_BOT_TOKEN_FILE !== '') {
+    if (env.TELEGRAM_BOT_TOKEN !== undefined && env.TELEGRAM_BOT_TOKEN !== '') {
+      throw new Error('Configure either TELEGRAM_BOT_TOKEN or TELEGRAM_BOT_TOKEN_FILE');
+    }
+    value.TELEGRAM_BOT_TOKEN = readTelegramTokenFile(env.TELEGRAM_BOT_TOKEN_FILE);
+    delete value.TELEGRAM_BOT_TOKEN_FILE;
+  }
   if (value.TELEGRAM_BOT_ENABLED) {
-    const token = env.TELEGRAM_BOT_TOKEN;
+    const token = value.TELEGRAM_BOT_TOKEN;
     if (typeof token !== 'string' || !/^\d+:[A-Za-z0-9_-]{30,}$/.test(token)) {
       throw new Error('Configure a valid TELEGRAM_BOT_TOKEN');
     }

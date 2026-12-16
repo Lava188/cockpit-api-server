@@ -64,7 +64,7 @@ test('real worker process: SIGKILL before/after submit and after receipt never p
       const quote = await value(admin, 'SELECT procurement_record_quote($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) AS result',
         [actor, env.offer, env.account, quantity, q.unitMinor, q.feeMinor, q.discountMinor, q.totalMinor, q.currency, q.quoteRef, q.observedAt, q.expiresAt]);
       const created = await value(admin, 'SELECT procurement_create_batch($1,$2,$3,$4,$5,$6) AS result',
-        [actor, quote, quantity, String(quantity * 1000), 'USD', env.at(3600)]);
+        [actor, quote, quantity, String(quantity * 1000), 'VND', env.at(3600)]);
       assert.equal(created.state, 'PREPARING', JSON.stringify(created));
       return created;
     };

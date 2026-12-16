@@ -26,7 +26,7 @@ test('procurement core: privileges, stock order, Buyer preparation, batches, bud
         q.observedAt, extra.expiresAt ?? q.expiresAt]);
   };
   const batch = async (quantity, maxTotal, extra = {}) => value(admin, 'SELECT procurement_create_batch($1,$2,$3,$4,$5,$6) AS result',
-    [actor, extra.quote ?? await quoteBatch(quantity), quantity, maxTotal, 'USD', env.at(3600)]);
+    [actor, extra.quote ?? await quoteBatch(quantity), quantity, maxTotal, 'VND', env.at(3600)]);
   // Isolate scenarios: no open jobs, no sellable stock, no exposure carried over.
   const quiesce = async () => {
     await owner.query("UPDATE procurement_jobs SET state='CANCELLED',lease_owner=NULL,lease_expires_at=NULL WHERE state NOT IN ('ELIGIBLE','QUARANTINED','REJECTED_FINAL','CLOSED','CANCELLED')");
@@ -150,7 +150,7 @@ test('procurement core: privileges, stock order, Buyer preparation, batches, bud
     const created = await batch(10, '10000');
     assert.equal(created.state, 'PREPARING', JSON.stringify(created));
     const quoteId = (await owner.query('SELECT quote_id FROM procurement_intents WHERE id=$1', [created.intentId])).rows[0].quote_id;
-    const replay = await value(admin, 'SELECT procurement_create_batch($1,$2,10,10000,$3,$4) AS result', [actor, quoteId, 'USD', env.at(3600)]);
+    const replay = await value(admin, 'SELECT procurement_create_batch($1,$2,10,10000,$3,$4) AS result', [actor, quoteId, 'VND', env.at(3600)]);
     assert.equal(replay.jobId, created.jobId);
     const w = newWorker();
     await drain(w);
@@ -216,7 +216,7 @@ test('procurement core: privileges, stock order, Buyer preparation, batches, bud
       body: JSON.stringify({ account: 'acct-b', sku: 'SKU-1', quantity: 1 }) })).json();
     const quoteB = await value(admin, 'SELECT procurement_record_quote($1,$2,$3,1,$4,$5,$6,$7,$8,$9,$10,$11) AS result',
       [actor, env.offer, env.accountB, q2.unitMinor, q2.feeMinor, q2.discountMinor, q2.totalMinor, q2.currency, q2.quoteRef, q2.observedAt, q2.expiresAt]);
-    const second = await value(admin, 'SELECT procurement_create_batch($1,$2,1,1000,$3,$4) AS result', [actor, quoteB, 'USD', env.at(3600)]);
+    const second = await value(admin, 'SELECT procurement_create_batch($1,$2,1,1000,$3,$4) AS result', [actor, quoteB, 'VND', env.at(3600)]);
     assert.equal(second.state, 'PREPARING', JSON.stringify(second));
     await drain(w);
     assert.equal((await job(second.jobId)).state, 'ELIGIBLE');
@@ -422,11 +422,11 @@ test('procurement core: privileges, stock order, Buyer preparation, batches, bud
     const service = new ProcurementAdmin(session, { approvedPublicHttps: () => [publicEndpoint] });
     const quote = await service.quote(actor, { offerId: env.offer, accountId: env.account, quantity: 2 });
     assert.equal(quote.totalMinor, '2000');
-    await assert.rejects(service.createBatch(actor, { quoteId: quote.id, quantity: 3, maxTotalMinor: '3000', currency: 'USD',
+    await assert.rejects(service.createBatch(actor, { quoteId: quote.id, quantity: 3, maxTotalMinor: '3000', currency: 'VND',
       expiresAt: new Date(Date.now() + 3600000).toISOString() }), { status: 409 });
-    await assert.rejects(service.createBatch(actor, { quoteId: quote.id, quantity: 2, maxTotalMinor: '1999', currency: 'USD',
+    await assert.rejects(service.createBatch(actor, { quoteId: quote.id, quantity: 2, maxTotalMinor: '1999', currency: 'VND',
       expiresAt: new Date(Date.now() + 3600000).toISOString() }), { status: 409 });
-    const created = await service.createBatch(actor, { quoteId: quote.id, quantity: 2, maxTotalMinor: '2000', currency: 'USD',
+    const created = await service.createBatch(actor, { quoteId: quote.id, quantity: 2, maxTotalMinor: '2000', currency: 'VND',
       expiresAt: new Date(Date.now() + 3600000).toISOString() });
     assert.equal(created.state, 'PREPARING');
     const view = await service.overview({ limit: '10' });

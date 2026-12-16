@@ -12,7 +12,7 @@ const defaults = () => ({
   unitMinor: '1000',          // price per unit, minor units
   feeMinor: '0',
   discountMinor: '0',
-  currency: 'USD',
+  currency: 'VND',
   quoteTtlMs: 60000,          // quote expiry
   delivery: 'full',           // full | partial | none | late
   deliverCount: null,         // partial: units delivered
@@ -41,11 +41,11 @@ const defaults = () => ({
   verifyValiditySeconds: null, // VALID: validUntil = now + this; null = the item's own validity (or validitySeconds)
   verifyStatus: null,         // forces an HTTP status on verify (e.g. 503)
   // Task 3.8: GET /catalog listing (read-only).
-  catalog: [{ code: 'SKU-1', category: 'Seats', title: 'Fixture seat', unitMinor: '1000', currency: 'USD', minorScale: 2 }],
+  catalog: [{ code: 'SKU-1', category: 'Seats', title: 'Fixture seat', unitMinor: '1000', currency: 'VND', minorScale: 0 }],
   catalogStatus: null,        // forces an HTTP status on the catalog listing
 });
 
-function createSupplier({ wallets = { 'wallet-1': { availableMinor: '100000', currency: 'USD' } }, ledgerFile = null } = {}) {
+function createSupplier({ wallets = { 'wallet-1': { availableMinor: '100000', currency: 'VND' } }, ledgerFile = null } = {}) {
   const initialWallets = JSON.parse(JSON.stringify(wallets));
   let state;
   const reset = () => {
@@ -246,7 +246,7 @@ if (require.main === module) {
   const port = Number(option('--port', process.env.PROCUREMENT_FIXTURE_PORT ?? '3171'));
   const host = option('--host', '127.0.0.1');
   if (!['127.0.0.1', 'localhost', '::1'].includes(host)) throw new Error('Fixture supplier binds to loopback only');
-  const wallets = JSON.parse(option('--wallets', '{"wallet-1":{"availableMinor":"100000","currency":"USD"}}'));
+  const wallets = JSON.parse(option('--wallets', '{"wallet-1":{"availableMinor":"100000","currency":"VND"}}'));
   const supplier = createSupplier({ wallets, ledgerFile: option('--ledger', null) });
   supplier.listen(port, host).then(p => console.log(`Fixture supplier listening on http://${host}:${p}`));
   const stop = () => supplier.close().then(() => process.exit(0));

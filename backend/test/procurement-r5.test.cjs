@@ -132,7 +132,7 @@ test('R5 B03 Source re-verification', { timeout: 300000 }, async t => {
       return value(admin, 'SELECT procurement_record_quote($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) AS result',
         [actor, env.offer, env.account, quantity, q.unitMinor, q.feeMinor, q.discountMinor, q.totalMinor, q.currency, q.quoteRef, q.observedAt, q.expiresAt]);
     };
-    const batch = await value(admin, 'SELECT procurement_create_batch($1,$2,1,1000,$3,$4) AS result', [actor, await quote(1), 'USD', at(3600)]);
+    const batch = await value(admin, 'SELECT procurement_create_batch($1,$2,1,1000,$3,$4) AS result', [actor, await quote(1), 'VND', at(3600)]);
     await drain(newWorker('r5-import'));
     const item = (await owner.query('SELECT * FROM procurement_job_items WHERE job_id=$1', [batch.jobId])).rows[0];
     assert.equal(item.state, 'READY');

@@ -15,6 +15,8 @@ export const procurementReasons = [
   'PAYMENT_REF_CONFLICT', 'SOURCE_ALREADY_LINKED', 'SOURCE_MISMATCH', 'PURCHASE_FULLY_LINKED',
   'SUPPLIER_CATALOG_UNAVAILABLE', 'CATALOG_SNAPSHOT_STALE', 'QUANTITY_OUT_OF_RANGE', 'PURCHASE_ORDINAL_OCCUPIED',
   'CATALOG_TERMS_CHANGED', 'SPEND_CURRENCY_FIXED',
+  // Task 3.9 alerts, pilot allow-list and VND-only automatic purchase.
+  'AUTO_WALLET_NOT_VND', 'ALERT_RECIPIENT_DISABLED', 'IDENTITY_FIXED',
 ] as const;
 export type ProcurementReason = typeof procurementReasons[number];
 

@@ -8,13 +8,13 @@ const { createSupplier } = require('./procurement-supplier.cjs');
 
 const realm = 'telegram_test_fixture';
 
-async function procurementEnvironment(t, { name = 'shop_tns_telegram_test', synthetic = true } = {}) {
+async function procurementEnvironment(t, { name = 'shop_tns_telegram_test', synthetic = true, pilotAll = true } = {}) {
   Object.assign(process.env, { NODE_ENV: 'test', UPSTREAM_BASE_URL: 'http://127.0.0.1:1/v1', UPSTREAM_API_KEY: 'synthetic-test' });
   const db = await database({ name });
   process.env.SOURCE_PUBLIC_BASE_URLS = JSON.stringify([publicEndpoint]);
   process.env.SOURCE_INTERNAL_ENDPOINTS = '[]';
   const pools = [];
-  const supplier = createSupplier({ wallets: { 'wallet-1': { availableMinor: '100000', currency: 'USD' } } });
+  const supplier = createSupplier({ wallets: { 'wallet-1': { availableMinor: '100000', currency: 'VND' } } });
   const supplierPort = await supplier.listen(0);
   const cleanup = async () => {
     await supplier.close();
@@ -40,6 +40,10 @@ async function procurementEnvironment(t, { name = 'shop_tns_telegram_test', synt
   const worker = await runtime('procurement_worker', 'procurement-worker-privileges.sql');
   const owner = db.pool;
   const value = async (pool, sql, args = []) => (await pool.query(sql, args)).rows[0]?.result;
+  // Task 3.9: Buyer-driven purchase needs pilot membership. Tests written before 3.9 use many Buyer ids, so by
+  // default every Buyer counts as allow-listed in this disposable database; pilot tests pass pilotAll: false.
+  if (pilotAll) await owner.query(`CREATE OR REPLACE FUNCTION public.procurement_pilot_allowed(bot bigint, buyer bigint)
+    RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$ SELECT bot>0 AND buyer>0 $$`);
   const { bootstrapAdmin } = await import('../../dist/admin/auth.js');
   const actor = (await bootstrapAdmin(owner, 'procurement@example.test', 'Synthetic-procurement-password')).id;
 
@@ -75,14 +79,14 @@ async function procurementEnvironment(t, { name = 'shop_tns_telegram_test', synt
 
   // Supplier registry is owner data (CLI procurement-register in production).
   const supplierId = await value(owner, "INSERT INTO procurement_suppliers(code,name,connector,environment) VALUES('fixture','Fixture supplier','fixture',$1) RETURNING id AS result", [synthetic ? 'FIXTURE' : 'LIVE']);
-  const walletId = await value(owner, "INSERT INTO procurement_wallets(supplier_id,external_ref,currency,minor_scale) VALUES($1,'wallet-1','USD',2) RETURNING id AS result", [supplierId]);
+  const walletId = await value(owner, "INSERT INTO procurement_wallets(supplier_id,external_ref,currency,minor_scale) VALUES($1,'wallet-1','VND',0) RETURNING id AS result", [supplierId]);
   const account = await value(owner, "INSERT INTO procurement_accounts(supplier_id,wallet_id,external_ref,label) VALUES($1,$2,'acct-a','Account A') RETURNING id AS result", [supplierId, walletId]);
   const accountB = await value(owner, "INSERT INTO procurement_accounts(supplier_id,wallet_id,external_ref,label) VALUES($1,$2,'acct-b','Account B shares wallet-1') RETURNING id AS result", [supplierId, walletId]);
   const offer = await value(owner, `INSERT INTO procurement_offers(supplier_id,sku,title,currency,minor_scale,product_id,plan_version_ids,
-    provider,realm,adapter,adapter_version,base_url,models) VALUES($1,'SKU-1','Fixture seat','USD',2,$2,$3,'catalog',$4,'direct',1,$5,$6)
+    provider,realm,adapter,adapter_version,base_url,models) VALUES($1,'SKU-1','Fixture seat','VND',0,$2,$3,'catalog',$4,'direct',1,$5,$6)
     RETURNING id AS result`, [supplierId, product, [version], realm, publicEndpoint, ['catalog-upstream']]);
   const policyFields = (extra = {}) => ({
-    environment: synthetic ? 'FIXTURE' : 'LIVE', offerIds: [offer], currency: 'USD', maxPerPurchaseMinor: '20000', maxPeriodTotalMinor: '50000',
+    environment: synthetic ? 'FIXTURE' : 'LIVE', offerIds: [offer], currency: 'VND', maxPerPurchaseMinor: '20000', maxPeriodTotalMinor: '50000',
     periodTimezone: 'Asia/Ho_Chi_Minh', maxExposureMinor: '30000', maxBuyerExposureMinor: '1000', maxUnsoldUnits: 20,
     maxConcurrency: 4, maxBatchQuantity: 20, buyerDemandEnabled: true, balanceMaxAgeSeconds: 600,
     validUntil: at(86400).toISOString(), ...extra,

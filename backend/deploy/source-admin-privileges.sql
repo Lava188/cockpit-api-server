@@ -942,7 +942,17 @@ DO $$ BEGIN
       public.procurement_alert_recipient_set(uuid,uuid,bigint,boolean),
       public.procurement_alert_test(uuid,uuid),
       public.procurement_pilot_list(uuid),
-      public.procurement_pilot_set(uuid,uuid,bigint,bigint,boolean,text) FROM PUBLIC, source_admin;
+      public.procurement_pilot_set(uuid,uuid,bigint,bigint,boolean,text),
+      public.procurement_resolution_block(public.procurement_jobs),
+      public.procurement_resolution_balances(public.procurement_jobs),
+      public.procurement_resolution_row(public.procurement_jobs),
+      public.procurement_resolution_close(public.procurement_jobs,text,bigint,boolean),
+      public.procurement_resolution_queue(uuid,integer,timestamptz,uuid),
+      public.procurement_resolution_detail(uuid,uuid),
+      public.procurement_job_source_target(uuid,uuid,integer,text),
+      public.procurement_import_job_source(uuid,uuid,integer,uuid,text,text,timestamptz,integer,bytea,bytea,bytea,text,text,text[],text),
+      public.procurement_resolve(uuid,uuid,uuid,jsonb) FROM PUBLIC, source_admin;
+    REVOKE ALL ON TABLE public.procurement_resolutions, public.procurement_job_sources FROM PUBLIC, source_admin;
     GRANT EXECUTE ON FUNCTION public.procurement_alert_scan(),
       public.procurement_alert_claim(),
       public.procurement_alert_finish(uuid,uuid,text,bigint,integer,text),
@@ -950,7 +960,12 @@ DO $$ BEGIN
       public.procurement_alert_recipient_set(uuid,uuid,bigint,boolean),
       public.procurement_alert_test(uuid,uuid),
       public.procurement_pilot_list(uuid),
-      public.procurement_pilot_set(uuid,uuid,bigint,bigint,boolean,text) TO source_admin;
+      public.procurement_pilot_set(uuid,uuid,bigint,bigint,boolean,text),
+      public.procurement_resolution_queue(uuid,integer,timestamptz,uuid),
+      public.procurement_resolution_detail(uuid,uuid),
+      public.procurement_job_source_target(uuid,uuid,integer,text),
+      public.procurement_import_job_source(uuid,uuid,integer,uuid,text,text,timestamptz,integer,bytea,bytea,bytea,text,text,text[],text),
+      public.procurement_resolve(uuid,uuid,uuid,jsonb) TO source_admin;
   END IF;
 END $$;
 

@@ -17,6 +17,9 @@ export const procurementReasons = [
   'CATALOG_TERMS_CHANGED', 'SPEND_CURRENCY_FIXED',
   // Task 3.9 alerts, pilot allow-list and VND-only automatic purchase.
   'AUTO_WALLET_NOT_VND', 'ALERT_RECIPIENT_DISABLED', 'IDENTITY_FIXED',
+  // Task 3.9 stuck-hold resolution.
+  'ALREADY_RESOLVED', 'LIVE_WORKER_LEASE', 'RELOOKUP_ACTIVE', 'JOB_NOT_RESOLVABLE', 'HOLD_NOT_HELD',
+  'RESOLUTION_REPLAY_MISMATCH', 'CHARGE_EVIDENCE_CONFLICT', 'BALANCE_EVIDENCE_REQUIRED', 'CHARGE_REQUIRED', 'GOODS_NOT_LINKED',
 ] as const;
 export type ProcurementReason = typeof procurementReasons[number];
 

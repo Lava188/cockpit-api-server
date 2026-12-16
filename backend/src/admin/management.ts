@@ -23,11 +23,14 @@ import { ProcurementRefusal } from '../procurement/errors.js';
 type SavedSource = {id:string;status:'SAVED';validation:{testedModel:string;validatedAt:string}|null};
 type ManualSourceTarget = {baseUrl:string;provider:string;productId:string;supplierReference:string;saved:SavedSource|null};
 
+const resolutionBlocks=['ALREADY_RESOLVED','LIVE_WORKER_LEASE','RELOOKUP_ACTIVE','JOB_NOT_RESOLVABLE','HOLD_NOT_HELD'];
 function manualSourceError(error: unknown): never {
   if (error instanceof Error && error.message === 'Manual purchase slot is occupied')
     throw new ProcurementRefusal('PURCHASE_ORDINAL_OCCUPIED');
   if (error instanceof Error && error.message === 'Adapter policy unavailable')
     throw new ProcurementRefusal('ADAPTER_POLICY_UNAVAILABLE');
+  // Task 3.9: goods received for a stuck procurement job.
+  if (error instanceof Error && resolutionBlocks.includes(error.message)) throw new ProcurementRefusal(error.message);
   businessError(error);
 }
 const customerColumns="id,name,active,created_at,updated_at,CASE WHEN active THEN 'ACTIVE' ELSE 'DISABLED' END AS lifecycle_condition";
@@ -180,10 +183,16 @@ export class AdminManagement {
   }
 
   async validateAndSaveSource(admin:string,body:unknown) {
-    const manual=body && typeof body==='object' && ('manualPurchaseId' in body || 'itemOrdinal' in body)
-      ? v.object(body,['manualPurchaseId','itemOrdinal','apiKey','name','expiresAt','validationModel','inventoryPriority'])
+    const manual=body && typeof body==='object' && ('manualPurchaseId' in body || 'procurementJobId' in body || 'itemOrdinal' in body)
+      ? v.object(body,['manualPurchaseId','procurementJobId','itemOrdinal','apiKey','name','expiresAt','validationModel','inventoryPriority'])
       : undefined;
-    const purchase=manual ? {id:v.uuid(manual.manualPurchaseId),ordinal:v.integer(manual.itemOrdinal,0,1,1000)} : undefined;
+    if (manual && (manual.manualPurchaseId===undefined)===(manual.procurementJobId===undefined)) return v.invalid();
+    // A manual purchase slot, or (Task 3.9) a delivered item of a stuck procurement job resolved by the Admin.
+    const job=manual?.procurementJobId!==undefined;
+    const purchase=manual ? {id:v.uuid(job ? manual.procurementJobId : manual.manualPurchaseId),
+      ordinal:v.integer(manual.itemOrdinal,0,1,1000)} : undefined;
+    const targetSql=job ? 'procurement_job_source_target' : 'procurement_manual_source_target';
+    const importSql=job ? 'procurement_import_job_source' : 'procurement_import_manual_source';
     if (manual && typeof manual.itemOrdinal!=='number') return v.invalid();
     const ordinary=manual ? undefined : v.source(body,true);
     const apiKey=manual ? manual.apiKey : ordinary?.apiKey;
@@ -194,7 +203,7 @@ export class AdminManagement {
     catch { throw new BadRequestException(); }
     const readTarget=async ():Promise<ManualSourceTarget|undefined> => {
       if (!purchase) return;
-      const {rows:[row]}=await this.db.pool.query('SELECT public.procurement_manual_source_target($1,$2,$3,$4) AS result',
+      const {rows:[row]}=await this.db.pool.query(`SELECT public.${targetSql}($1,$2,$3,$4) AS result`,
         [admin,purchase.id,purchase.ordinal,encrypted.fingerprint]).catch(manualSourceError);
       return row.result;
     };
@@ -219,7 +228,7 @@ export class AdminManagement {
       const {testedModel}=discovery;
       return await this.mutate(admin,'source.import','source',async c=>{
         if (purchase) {
-          const {rows:[row]}=await c.query(`SELECT public.procurement_import_manual_source(
+          const {rows:[row]}=await c.query(`SELECT public.${importSql}(
             $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) AS outcome`,[
             admin,purchase.id,purchase.ordinal,id,input.name,endpoint,input.expiresAt,input.inventoryPriority,
             encrypted.credential,encrypted.nonce,encrypted.auth_tag,encrypted.key_version,encrypted.fingerprint,
@@ -227,7 +236,7 @@ export class AdminManagement {
           ]).catch(manualSourceError);
           const {result,replayed}=row.outcome;
           return {id:result.id,result,replayed,metadata:{validation:result.validation,modelCount:discovery.models.length,
-            manualPurchaseId:purchase.id,itemOrdinal:purchase.ordinal}};
+            ...(job ? {procurementJobId:purchase.id} : {manualPurchaseId:purchase.id}),itemOrdinal:purchase.ordinal}};
         }
         const {rows:[row]}=await c.query(`SELECT public.source_import_validated(
           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) AS validated_at`,[

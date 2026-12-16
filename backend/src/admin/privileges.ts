@@ -467,8 +467,18 @@ const hardeningFunctions = [
   ['public.procurement_alert_test(uuid,uuid)','admin',true],
   ['public.procurement_pilot_list(uuid)','admin',true],
   ['public.procurement_pilot_set(uuid,uuid,bigint,bigint,boolean,text)','admin',true],
+  ['public.procurement_resolution_block(public.procurement_jobs)',null,false],
+  ['public.procurement_resolution_balances(public.procurement_jobs)',null,false],
+  ['public.procurement_resolution_row(public.procurement_jobs)',null,false],
+  ['public.procurement_resolution_close(public.procurement_jobs,text,bigint,boolean)',null,false],
+  ['public.procurement_resolution_queue(uuid,integer,timestamptz,uuid)','admin',true],
+  ['public.procurement_resolution_detail(uuid,uuid)','admin',true],
+  ['public.procurement_job_source_target(uuid,uuid,integer,text)','admin',true],
+  ['public.procurement_import_job_source(uuid,uuid,integer,uuid,text,text,timestamptz,integer,bytea,bytea,bytea,text,text,text[],text)','admin',true],
+  ['public.procurement_resolve(uuid,uuid,uuid,jsonb)','admin',true],
 ] as const;
-const hardeningTables = ['procurement_pilot_buyers','procurement_alert_recipients','procurement_alerts','procurement_alert_schedule'];
+const hardeningTables = ['procurement_pilot_buyers','procurement_alert_recipients','procurement_alerts','procurement_alert_schedule',
+  'procurement_resolutions','procurement_job_sources'];
 
 export function validateAdminPrivileges(pool: Queryable, requireTelegram = false, requirePayments = false, requireSelfService = false) {
   return validatePrivileges(pool,'admin',adminPolicy,requireTelegram,requirePayments,requireSelfService);
@@ -713,6 +723,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
       UNION ALL SELECT * FROM (VALUES
         ('public.procurement_jobs','procurement_job_alert','public.procurement_job_alert()'),
         ('public.source_recheck_results','procurement_source_alert','public.procurement_source_alert()'),
+        ('public.procurement_resolutions','procurement_resolution_immutable','public.catalog_forbid_history_change()'),
+        ('public.procurement_job_sources','procurement_job_source_immutable','public.catalog_forbid_history_change()'),
         ('public.procurement_policies','procurement_policy_vnd','public.procurement_guard_policy_vnd()')
       ) AS hardening_guards WHERE $2)
     SELECT 1 FROM expected e

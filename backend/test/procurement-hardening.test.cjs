@@ -237,6 +237,131 @@ test('3.9 procurement hardening', { timeout: 300000 }, async t => {
     assert.doesNotMatch(message, /\nFAKE/);
   });
 
+  await t.test('stuck holds: queue, relookup window, the three final actions, replay and refusals', async () => {
+    await quiesce();
+    const { ProcurementResolutions } = await import('../dist/procurement/resolutions.js');
+    const res = new ProcurementResolutions(db);
+    const hold = async id => (await owner.query('SELECT state,actual_minor FROM procurement_holds WHERE job_id=$1', [id])).rows[0];
+    const row = async id => (await owner.query('SELECT * FROM procurement_jobs WHERE id=$1', [id])).rows[0];
+    // A create that fails before the supplier records anything: lookups prove nothing, the job stops at review.
+    const stuck = async buyer => {
+      await ops.addPilot(actor, { botId: bot, buyerId: buyer });
+      const accepted = await demand(buyer);
+      assert.equal(accepted.state, 'PREPARING', JSON.stringify(accepted));
+      supplier.reset();
+      supplier.wallets['wallet-1'].availableMinor = '100000';
+      supplier.control({ createFailure: 'before' });
+      await drain(newWorker('stuck-' + buyer));
+      supplier.control({ createFailure: null });
+      const j = await row(accepted.jobId);
+      assert.equal(j.state, 'RECONCILE_REVIEW', j.last_reason);
+      return accepted.jobId;
+    };
+    const base = { note: 'Đã kiểm tra trên trang nhà cung cấp', evidence: { kind: 'SUPPLIER_ORDER', ref: 'đơn không tồn tại' } };
+    const act = (jobId, fields, requestId = randomUUID()) => res.resolve(actor, jobId, { requestId, ...base, ...fields });
+
+    const a = await stuck('880011');
+    const queue = await res.queue(actor, {});
+    assert.equal(queue.items.length, 1);
+    assert.equal(queue.items[0].jobId, a);
+    assert.equal(queue.items[0].heldMinor, '1000');
+    assert.equal(queue.items[0].block, null);
+    assert.deepEqual(queue.totals, { VND: '1000' });
+    assert.ok(queue.items[0].balances.before, 'balance snapshot before dispatch is shown');
+    await rejects(env.worker.query('SELECT procurement_resolve($1,$2,$3,$4)', [actor, a, randomUUID(), '{}']), /permission denied/);
+    await assert.rejects(res.resolve(actor, a, { requestId: randomUUID(), action: 'NOT_CHARGED', note: 'x', evidence: base.evidence }),
+      { message: 'Invalid request' });
+
+    // RELOOKUP: same reference only, never a create; replay returns the first answer; one window at a time.
+    const relookupKey = randomUUID();
+    const first = await act(a, { action: 'RELOOKUP' }, relookupKey);
+    assert.equal(first.state, 'UNKNOWN');
+    assert.equal((await act(a, { action: 'RELOOKUP' }, relookupKey)).replayed, true);
+    await assert.rejects(act(a, { action: 'RELOOKUP', note: 'khác' }, relookupKey), { reason: 'RESOLUTION_REPLAY_MISMATCH' });
+    await assert.rejects(act(a, { action: 'RELOOKUP' }), { reason: 'RELOOKUP_ACTIVE' });
+    const creates = supplier.commands('create').length, lookups = supplier.commands('lookup').length;
+    await drain(newWorker('relookup', { idempotentCreate: true }));
+    assert.equal(supplier.commands('lookup').length, lookups + 3, 'exactly three more lookup cycles');
+    assert.equal(supplier.commands('create').length, creates, 'never created or replayed');
+    const exhausted = await row(a);
+    assert.deepEqual([exhausted.state, exhausted.last_reason, exhausted.relookup_left], ['RECONCILE_REVIEW', 'NOT_FOUND_UNPROVEN_REVIEW', null]);
+    assert.equal((await hold(a)).state, 'HELD');
+    // A second window that runs out of time: the next claim pass returns the job to review, also under an
+    // emergency stop, and pages again.
+    await owner.query("DELETE FROM procurement_alerts");
+    await act(a, { action: 'RELOOKUP' });
+    assert.equal((await row(a)).relookup_left, 3);
+    await owner.query("UPDATE procurement_jobs SET relookup_until=clock_timestamp()-interval '1 second' WHERE id=$1", [a]);
+    await value(admin, 'SELECT procurement_set_controls($1,false,true,$2) AS result', [actor, 'test']);
+    assert.equal(await newWorker('sweep').claim(), null);
+    await value(admin, 'SELECT procurement_set_controls($1,false,false,$2) AS result', [actor, 'test']);
+    const back = await row(a);
+    assert.deepEqual([back.state, back.last_reason, back.relookup_until], ['RECONCILE_REVIEW', 'RELOOKUP_EXHAUSTED_REVIEW', null]);
+    assert.deepEqual((await alerts()).map(x => x.kind), ['REVIEW']);
+
+    // NOT_CHARGED needs explicit confirmation and an equal balance before/after.
+    const balance = { kind: 'BALANCE', ref: 'ảnh số dư 10:05', beforeMinor: '100000', afterMinor: '100000' };
+    await assert.rejects(act(a, { action: 'NOT_CHARGED', evidence: balance }), { reason: 'BALANCE_EVIDENCE_REQUIRED' });
+    await assert.rejects(act(a, { action: 'NOT_CHARGED', confirmNoCharge: true, evidence: { ...balance, afterMinor: '99000' } }),
+      { reason: 'BALANCE_EVIDENCE_REQUIRED' });
+    await owner.query("UPDATE procurement_jobs SET lease_owner='w',lease_expires_at=clock_timestamp()+interval '1 minute' WHERE id=$1", [a]);
+    await assert.rejects(act(a, { action: 'NOT_CHARGED', confirmNoCharge: true, evidence: balance }), { reason: 'LIVE_WORKER_LEASE' });
+    await owner.query("UPDATE procurement_jobs SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", [a]);
+    const fencing = Number((await row(a)).fencing);
+    const released = await act(a, { action: 'NOT_CHARGED', confirmNoCharge: true, evidence: balance });
+    assert.deepEqual([released.state, released.outcome, released.hold.state], ['CLOSED', 'NOT_CHARGED', 'RELEASED']);
+    assert.equal(Number((await row(a)).fencing), fencing + 1, 'an expired lease is fenced out');
+    assert.equal((await row(a)).lease_owner, null);
+    await assert.rejects(act(a, { action: 'RELOOKUP' }), { reason: 'ALREADY_RESOLVED' });
+    assert.equal((await res.queue(actor, {})).items.length, 0);
+    const detail = await res.detail(actor, a);
+    assert.deepEqual(detail.actions.map(x => x.action), ['RELOOKUP', 'RELOOKUP', 'NOT_CHARGED']);
+    assert.ok(detail.lookupHistory.some(x => x.kind === 'LOOKUP'));
+    assert.deepEqual(detail.eligibleActions, []);
+    const audits = (await owner.query("SELECT action,metadata FROM admin_audit_logs WHERE target_id=$1 ORDER BY created_at", [a])).rows;
+    assert.deepEqual(audits.map(x => x.action), ['procurement.resolution.relookup', 'procurement.resolution.relookup', 'procurement.resolution.not_charged']);
+    assert.doesNotMatch(JSON.stringify(audits), /ảnh số dư|trang nhà cung cấp/, 'notes and evidence stay out of audit metadata');
+
+    // CHARGED_NO_GOODS settles at the charge entered; the charge counts as spend.
+    const b = await stuck('880012');
+    await assert.rejects(act(b, { action: 'CHARGED_NO_GOODS' }), { reason: 'CHARGE_REQUIRED' });
+    await assert.rejects(act(b, { action: 'GOODS_RECEIVED', chargeMinor: '1000' }), { reason: 'GOODS_NOT_LINKED' });
+    const disputed = await act(b, { action: 'CHARGED_NO_GOODS', chargeMinor: '1000', evidence: { kind: 'TRANSACTION', ref: 'GD-1' } });
+    assert.deepEqual([disputed.outcome, disputed.hold.state, disputed.hold.actualMinor], ['SUPPLIER_DISPUTE', 'SETTLED', '1000']);
+    assert.equal((await row(b)).charged_minor, '1000');
+
+    // GOODS_RECEIVED: the item goes through the validated Source import linked to the job, then settles.
+    const c = await stuck('880013');
+    const { AdminManagement } = await import('../dist/admin/management.js');
+    const { SourceLifecycle } = await import('../dist/admin/source-lifecycle.js');
+    const policy = {
+      validationBase(endpoint) { assert.equal(endpoint, publicEndpoint); return endpoint; },
+      fetchValidationModels() { return Response.json({ data: [{ id: 'catalog-upstream' }] }); },
+      probeSourceResponses() { return Response.json({ id: 'resp_test', status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }] }); },
+    };
+    const config = { get: key => ({ HOST: '127.0.0.1', NODE_ENV: 'test', GATEWAY_EXECUTION_MODE: 'off' })[key] };
+    const lifecycle = new SourceLifecycle(db, null, env.credentials, policy, config);
+    const management = new AdminManagement(db, null, null, env.credentials, policy, null, config, null, lifecycle);
+    await assert.rejects(management.validateAndSaveSource(actor, { procurementJobId: a, itemOrdinal: 1, apiKey: 'late-goods-key',
+      validationModel: 'catalog-upstream' }), { reason: 'ALREADY_RESOLVED' });
+    await assert.rejects(management.validateAndSaveSource(actor, { procurementJobId: c, manualPurchaseId: c, itemOrdinal: 1,
+      apiKey: 'k' }), { message: 'Invalid request' });
+    const saved = await management.validateAndSaveSource(actor, { procurementJobId: c, itemOrdinal: 1,
+      apiKey: 'received-goods-key', validationModel: 'catalog-upstream' });
+    assert.equal(saved.status, 'SAVED', JSON.stringify(saved));
+    const reference = (await row(c)).reference;
+    assert.match(await value(owner, 'SELECT supplier_reference AS result FROM source_intake WHERE source_id=$1', [saved.id]),
+      new RegExp(':' + reference + ':1$'));
+    assert.deepEqual((await res.detail(actor, c)).eligibleOrdinals, []);
+    const received = await act(c, { action: 'GOODS_RECEIVED', chargeMinor: '900' });
+    assert.deepEqual([received.outcome, received.hold.state, received.hold.actualMinor], ['GOODS_RECEIVED', 'SETTLED', '900']);
+    assert.deepEqual((await owner.query('SELECT ordinal,state,source_id FROM procurement_job_items WHERE job_id=$1 ORDER BY ordinal', [c])).rows
+      .map(x => [x.ordinal, x.state, x.source_id]), [[1, 'QUARANTINED', saved.id]]);
+    // A resolved job is never claimed again.
+    assert.equal(await newWorker('after').claim(), null);
+  });
+
   await t.test('051 startup validation accepts the deployed grants and rejects drift', async () => {
     const { Pool } = require('pg');
     const { validateAdminPrivileges, validateProcurementWorkerPrivileges } = await import('../dist/admin/privileges.js');

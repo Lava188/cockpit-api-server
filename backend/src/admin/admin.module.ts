@@ -17,6 +17,7 @@ import { SourceLifecycle } from './source-lifecycle.js';
 import { ProcurementAdmin, ProcurementController } from '../procurement/admin.js';
 import { ProcurementAlertSender, ProcurementOperations, ProcurementOperationsController } from '../procurement/alerts.js';
 import { ProcurementCatalog, ProcurementCatalogController } from '../procurement/catalog.js';
+import { ProcurementResolutions, ProcurementResolutionsController } from '../procurement/resolutions.js';
 @Controller('admin')
 @UseGuards(AdminTransportGuard,AdminGuard)
 export class AdminController {
@@ -71,7 +72,7 @@ export class AdminController {
 @Module({imports:[ApiKeysModule,ClientsModule,SourceConnectionModule,DatabaseModule],
   providers:[BillingManagement,AdminDatabase,AdminAuthService,AdminGuard,AdminTransportGuard,AdminManagement,CatalogManagement,
     EntitlementManagement,SourceIdentityManagement,CommerceReads,SourceOperations,SourceLifecycle,ProcurementAdmin,ProcurementCatalog,
-    ProcurementOperations,ProcurementAlertSender],
-  controllers:[BillingController,AdminAuthController,AdminController,CatalogController,SourceIdentityController,CommerceReadController,ProcurementController,ProcurementCatalogController,ProcurementOperationsController],
+    ProcurementOperations,ProcurementAlertSender,ProcurementResolutions],
+  controllers:[BillingController,AdminAuthController,AdminController,CatalogController,SourceIdentityController,CommerceReadController,ProcurementController,ProcurementCatalogController,ProcurementOperationsController,ProcurementResolutionsController],
   exports:[AdminDatabase,AdminAuthService]})
 export class AdminModule {}

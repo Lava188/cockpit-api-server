@@ -179,6 +179,11 @@ const labels: Record<string, string> = {
   DEADLINE: 'Đã quá hạn',
   DEADLINE_PASSED: 'Đã quá hạn',
   NOT_FOUND_UNPROVEN: 'Chưa tìm thấy đơn ở nhà cung cấp',
+  RELOOKUP_EXHAUSTED: 'Đã tra lại 3 lần vẫn chưa rõ kết quả',
+  RELOOKUP_REQUESTED: 'Admin yêu cầu tra lại',
+  GOODS_RECEIVED: 'Admin xác nhận đã nhận hàng',
+  SUPPLIER_DISPUTE: 'Bị trừ tiền nhưng không nhận hàng, cần đòi lại tiền',
+  NOT_CHARGED: 'Admin xác nhận không bị trừ tiền',
   PILOT_NOT_ALLOWED: 'Khách chưa có quyền mua tự động',
 };
 

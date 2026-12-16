@@ -347,3 +347,12 @@ Owner chốt các quy tắc dưới đây ngày 16/12/2026. Migration `051_procu
   - File phải thuộc tài khoản chạy Backend, quyền `600`, chỉ chứa một dòng token.
   - File sai quyền hoặc là liên kết (symlink) thì Backend từ chối khởi động. Thông báo lỗi không chứa token.
   - Bot thử nghiệm của Owner dùng file `/Users/macbook/Lava_Code/Shop_TNS_Secrets/telegram-test-bot.token`.
+- **Đơn cần xử lý (đơn treo):** có những đơn có thể đã tới nhà cung cấp nhưng chưa rõ kết quả, ví dụ mạng lỗi đúng lúc gửi. Hệ thống không bao giờ tự nhả tiền giữ của các đơn này, kể cả khi quá hạn hay khi nhà cung cấp báo "không tìm thấy". Hết số lần tự tra cứu, đơn chuyển vào danh sách **Đơn cần xử lý** và Admin nhận cảnh báo.
+  - Admin chọn một trong bốn nút. Nút nào cũng bắt buộc ghi chú, loại bằng chứng và tham chiếu bằng chứng (mã đơn, mã giao dịch, ảnh số dư…):
+    - **Tra lại ngay:** hệ thống tra thêm 3 lần trong 15 phút, vẫn dùng mã đơn cũ. Không bao giờ đặt đơn mới. Vẫn chưa rõ thì đơn quay lại danh sách và Admin lại nhận cảnh báo.
+    - **Đã nhận hàng:** trước tiên nhập từng nguồn đã nhận cho đơn qua luồng nhập nguồn có kiểm tra (gửi `procurementJobId` và `itemOrdinal` tới `sources/validate-and-save`). Sau đó bấm nút và nhập số tiền thực bị trừ. Tiền giữ được chốt theo số tiền đó.
+    - **Bị trừ tiền nhưng không nhận hàng:** nhập số tiền bị trừ, kèm mã giao dịch hoặc mã đơn. Tiền giữ được chốt và tính vào chi tiêu, đơn đóng với kết quả `SUPPLIER_DISPUTE`. Owner tự liên hệ nhà cung cấp để đòi lại tiền, ngoài hệ thống. Nút bị từ chối nếu đơn đã có hàng.
+    - **Không bị trừ tiền:** nhập số dư ví trước và sau, hai số phải bằng nhau, rồi tick xác nhận đã đối chiếu số dư. Tiền giữ được nhả ra. Nút bị từ chối nếu đã có số tiền bị trừ, đã có hàng, hoặc số dư nhà cung cấp cho thấy đơn đã bị trừ.
+  - Mỗi lần bấm chỉ có tác dụng một lần. Bấm lại cùng một yêu cầu thì hệ thống trả kết quả cũ.
+  - Không bấm được khi worker đang xử lý đơn (`LIVE_WORKER_LEASE`) hoặc khi đang tra lại (`RELOOKUP_ACTIVE`).
+  - Ghi chú và bằng chứng nằm trong lịch sử xử lý của đơn, không đưa vào nhật ký audit.

@@ -1,10 +1,11 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "antd";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, api } from "../../api/client";
 import { Procurement } from "./Procurement";
 import { batchSession } from "./batchSession";
+import { safeReasonCode, workerReason } from "./reasons";
 import { when } from "../commerce/shared";
 
 const uuid = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
@@ -214,7 +215,7 @@ it("R4-01 the replay result keeps the confirmation and reference, never a snapsh
   expect(await screen.findByText(/được ẩn cho đến khi tải lại thành công/)).toBeTruthy();
   // The persistent result is still shown with its reference, but carries no job state.
   expect(screen.getAllByText(/Lô BATCH-PROBE đã tồn tại/).length).toBeGreaterThan(0);
-  expect(screen.queryByText(/Đã giữ ngân sách/)).toBeNull();
+  expect(screen.queryByText(/Đang giữ tiền/)).toBeNull();
 });
 
 it("B03 shows the re-verification status per Source, read-only, and hides it under a refresh error", async () => {
@@ -238,7 +239,7 @@ it("B03 shows the re-verification status per Source, read-only, and hides it und
   expect(await screen.findByText("Kiểm lại bằng chứng nguồn")).toBeTruthy();
   expect(screen.getByText("Theo gia hạn")).toBeTruthy();
   expect(screen.getByText("Chặn bán mới (kiểm lại không đạt)")).toBeTruthy();
-  expect(screen.getByText("REVOKED")).toBeTruthy();
+  expect(screen.getByText("Nguồn bị nhà cung cấp báo lỗi")).toBeTruthy();
   expect(screen.getByText("Hết hiệu lực")).toBeTruthy();
   // No spending or enrollment action in this section.
   const section = screen.getByText("Kiểm lại bằng chứng nguồn").parentElement as HTMLElement;
@@ -302,4 +303,130 @@ it("R7 shows a too-short confirmation, the real next claim time and that renewal
   expect(shownNext).not.toBe(when("2026-12-14T10:01:00Z"));
   // QA5-02: the stock panel says that long packages sold through renewal are not counted there.
   expect(screen.getByText(/không tính gói dài chỉ bán được nhờ gia hạn bằng chứng/)).toBeTruthy();
+});
+
+it("maps current SQL and worker reasons with exact matches before anchored families", () => {
+  const outputs = {
+    DAILY_CAP: "Chạm hạn mức ngày",
+    PILOT_NOT_ALLOWED: "Khách chưa có quyền mua tự động",
+    AUTO_WALLET_NOT_VND: "Ví không dùng được",
+    QUOTE_ABOVE_APPROVED_PRICE: "Báo giá vượt mức duyệt",
+    APPROVED_PRICE_MISSING: "Thiếu giá duyệt",
+    QUOTE_AMOUNT_MISSING: "Thiếu số tiền báo giá",
+    GOODS_RECEIVED: "Đã nhận hàng",
+    SUPPLIER_DISPUTE: "Đã trừ tiền, thiếu hàng",
+    NOT_CHARGED: "Không bị trừ tiền",
+    RELOOKUP_ONLY: "Chỉ được tra cứu",
+    BALANCE_MISMATCH: "Số dư ví bị lệch",
+    LOOKUP_CONFLICT: "Bằng chứng không khớp",
+    PRE_DISPATCH_INSUFFICIENT_BALANCE: "Ví không đủ số dư",
+    LOOKUP_LOOKUP_503_REVIEW: "Cần đối soát",
+    DELIVERIES_TIMEOUT: "Lỗi kết nối nhà cung cấp",
+    VERIFY_503: "Nhà cung cấp báo lỗi",
+    QUOTE_503: "Nhà cung cấp báo lỗi",
+    BALANCE_503: "Nhà cung cấp báo lỗi",
+    HTTP_500: "Lỗi kết nối nhà cung cấp",
+    INVALID_TOTAL: "Thiếu số tiền báo giá",
+    INVALID_PAYLOAD: "Dữ liệu nhà cung cấp không hợp lệ",
+    IMPORT_REFUSED_23514: "Không xác minh được nguồn",
+    STATE_BUDGET_HELD: "Yêu cầu đã thay đổi",
+    STATE_RECONCILE_REVIEW: "Yêu cầu đã thay đổi",
+  };
+  for (const [code, label] of Object.entries(outputs)) expect(workerReason(code).label, code).toBe(label);
+  expect(workerReason("PRE_DISPATCH_INSUFFICIENT_BALANCE").hint).toBe("Báo giá/Số dư: Kiểm tra số dư khả dụng sau các khoản giữ.");
+  expect(workerReason("LOOKUP_LOOKUP_503_REVIEW").hint).toBe("Tra cứu: Mở chi tiết để xem bước và mã lỗi.");
+  for (const code of ["UNLISTED", "MALICIOUS_LOOKUP_503", "LOOKUP_", "HTTP_500\n", "unsafe prose", "A".repeat(81)]) {
+    expect(workerReason(code)).toEqual({ label: "Cần kiểm tra", hint: "Mở chi tiết để xem mã vận hành" });
+  }
+  expect(safeReasonCode("UNLISTED")).toBe("UNLISTED");
+  expect(safeReasonCode("HTTP_500\n")).toBeUndefined();
+});
+
+it("hides job internals until detail opens and uses a dash for unknown amounts", async () => {
+  const updatedAt = "2026-12-16T12:00:00Z";
+  const job = { id: uuid(24), reference: "tns-example", state: "RECONCILE_REVIEW", supplier: "fixture", account: "acct-a",
+    sku: "SKU-1", quantity: 2, currency: "USD", updatedAt, createdAt: "2026-12-15T10:00:00Z",
+    hold: { state: "SETTLED", amountMinor: "777", actualMinor: null }, chargedMinor: null, leaseOwner: "fixture-worker",
+    fencing: 72, attempt: 8, lookupAttempts: 10, lastReason: "DAILY_CAP", supplierOrderId: "receipt-probe" };
+  const { request } = mount(async () => null, () => ({ ...overview, jobs: [job] }));
+  request.mockImplementation(async path => {
+    if (path.includes("/overview")) return { ...overview, jobs: [job] };
+    return { lastReason: job.lastReason, dispatchQuote: null, items: [], observations: [], excessDeliveries: 0 };
+  });
+  const row = (await screen.findByText(job.reference)).closest("tr")!;
+  expect(within(row).getByText("—")).toBeTruthy();
+  expect(within(row).getByText("Cần đối soát")).toBeTruthy();
+  expect(within(row).getByText("Chạm hạn mức ngày")).toBeTruthy();
+  expect(within(row).getByText(when(updatedAt))).toBeTruthy();
+  expect(row.textContent).not.toMatch(/fixture-worker|DAILY_CAP|receipt-probe|7,77/);
+  fireEvent.click(within(row).getByRole("button", { name: "Xem" }));
+  expect(await screen.findByText("DAILY_CAP")).toBeTruthy();
+  expect(screen.getByText("receipt-probe")).toBeTruthy();
+});
+
+it("clears the account and allowed offers on supplier change, blocks non-VND, and submits the reviewed policy body", async () => {
+  const vndId = uuid(31), vndOffer = uuid(32);
+  const vnd = { ...overview.accounts[0], id: vndId, supplier: "dong", supplierName: "Tiền Đồng",
+    account: "vnd-account", currency: "VND", minorScale: 0, policy: null };
+  const offers = [...overview.offers, { ...overview.offers[0], id: vndOffer, supplier: "dong", sku: "VND-1", currency: "VND", minorScale: 0 }];
+  const current = { ...overview, accounts: [...overview.accounts, vnd], offers };
+  const { request } = mount(async () => null, () => current);
+  request.mockImplementation(async path => {
+    if (path.includes("/overview")) return current;
+    if (path.includes("/catalog")) return { suppliers: [], offers: [{ id: vndOffer, approvedUnitMinor: "450", drift: null }],
+      spend: { capMinor: "500000", currency: "VND", minorScale: 0, timezone: "Asia/Ho_Chi_Minh" } };
+    if (path === "/admin/procurement/policies") return { revision: 2 };
+    throw new Error("Unexpected request " + path);
+  });
+  const row = (await screen.findByText("vnd-account / wallet-1")).closest("tr")!;
+  fireEvent.click(within(row).getByRole("button", { name: "Duyệt chính sách mua" }));
+  const dialog = await screen.findByRole("dialog");
+  const select = async (label: string, option: string) => {
+    fireEvent.mouseDown(within(dialog).getByLabelText(label));
+    fireEvent.click(await screen.findByTitle(option));
+  };
+  const chosen = "VND-1 · Seat · Giá duyệt: 450 VND";
+  await screen.findByText(/500\.000 VND/);
+  await select("Mặt hàng được phép mua", chosen);
+  await select("Nhà cung cấp", "Fixture");
+  expect(within(dialog).queryByText(chosen)).toBeNull();
+  expect(within(dialog).queryByText("vnd-account · FIXTURE · VND")).toBeNull();
+  await select("Tài khoản nhà cung cấp", "acct-a · FIXTURE · USD");
+  expect(await within(dialog).findByText(/Mua tự động cần ví VND/)).toBeTruthy();
+  expect((within(dialog).getByRole("button", { name: "Xem lại chính sách" }) as HTMLButtonElement).disabled).toBe(true);
+  await select("Nhà cung cấp", "Tiền Đồng");
+  await select("Tài khoản nhà cung cấp", "vnd-account · FIXTURE · VND");
+  await select("Mặt hàng được phép mua", chosen);
+  const fields = {
+    "Tối đa mỗi lần mua": "10000", "Tổng chi trong ngày theo chính sách": "30000",
+    "Tổng tiền đang giữ tối đa": "15000", "Tối đa đang giữ mỗi khách": "0", "Tồn chưa bán tối đa": "10",
+    "Số đơn chạy đồng thời": "2", "Số lượng tối đa mỗi lô": "5", "Số giây số dư còn hiệu lực": "60",
+    "Có hiệu lực từ (giờ Việt Nam)": "2090-01-02T12:30", "Hết hiệu lực lúc (giờ Việt Nam)": "2090-01-03T12:30",
+  };
+  for (const [label, value] of Object.entries(fields)) fireEvent.change(within(dialog).getByLabelText(label), { target: { value } });
+  expect((within(dialog).getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Xem lại chính sách" }));
+  const confirm = await within(dialog).findByRole("button", { name: "Xác nhận duyệt" });
+  expect(request.mock.calls.some(([path]) => path === "/admin/procurement/policies")).toBe(false);
+  fireEvent.click(confirm);
+  await waitFor(() => expect(request).toHaveBeenCalledWith("/admin/procurement/policies", { method: "POST", body: {
+    accountId: vndId, environment: "FIXTURE", offerIds: [vndOffer], currency: "VND",
+    maxPerPurchaseMinor: "10000", maxPeriodTotalMinor: "30000", maxExposureMinor: "15000", maxBuyerExposureMinor: "0",
+    maxUnsoldUnits: 10, maxConcurrency: 2, maxBatchQuantity: 5, balanceMaxAgeSeconds: 60, buyerDemandEnabled: false,
+    periodTimezone: "Asia/Ho_Chi_Minh", validFrom: "2090-01-02T05:30:00.000Z", validUntil: "2090-01-03T05:30:00.000Z",
+  } }));
+  expect(await screen.findByText("Đã duyệt chính sách bản 2.")).toBeTruthy();
+});
+
+it("requires a confirmation naming the account and revision before revocation", async () => {
+  const { request, client } = mount(async () => null);
+  request.mockImplementation(async path => path.includes("/overview") ? overview : { revoked: true });
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  const path = `/admin/procurement/policies/${uuid(4)}/revoke`;
+  fireEvent.click(await screen.findByRole("button", { name: "Thu hồi" }));
+  expect(await screen.findByText(/Fixture · acct-a · Bản 1\./)).toBeTruthy();
+  expect(request.mock.calls.some(([url]) => url === path)).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Xác nhận thu hồi" }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith(path, { method: "POST" }));
+  await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["admin-sources", "procurement"] }));
 });

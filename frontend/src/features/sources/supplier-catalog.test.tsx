@@ -86,7 +86,7 @@ it("creates an offer through Supplier → category → item and clears stale cho
 it("re-approves a changed price with the price the Admin saw", async () => {
   const request = mount(() => ({}));
   fireEvent.click(await screen.findByRole("tab", { name: "Gói nguồn" }));
-  expect(await screen.findByText("Giá đã thay đổi")).toBeTruthy();
+  expect(await screen.findByText("Giá danh mục đã đổi")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Duyệt lại giá" }));
   fireEvent.click(await screen.findByRole("button", { name: "Duyệt giá mới" }));
   await waitFor(() => expect(calls(request, `/admin/procurement/offers/${uuid(30)}`)).toEqual([
@@ -156,4 +156,10 @@ it("imports a purchased credential in one request bound to the purchase slot", a
   expect(calls(request as never, "/admin/sources/validate-and-save")[0]).toEqual({ manualPurchaseId: uuid(50), itemOrdinal: 2,
     name: "ChatGPT Plus · man-abc123def456 #2", apiKey: "sk-test-secret" });
   expect(calls(request as never, `/admin/procurement/manual-purchases/${uuid(50)}/sources`)).toHaveLength(0);
+});
+
+it("keeps the supplier heading a direct child eligible for the shared surface inset", () => {
+  mount(() => ({}));
+  const heading = screen.getByRole("heading", { name: "Nhà cung cấp và danh mục" });
+  expect(heading.matches(".surface.commerce-section:not(.source-panel) > h2:first-child")).toBe(true);
 });

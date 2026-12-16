@@ -7,6 +7,7 @@ import { ErrorState } from "../../components/shared";
 import { operatorInputTime, parseOperatorTime } from "../../time";
 import { when } from "../commerce/shared";
 import { sourceKey, useSourceRefresh } from "./data";
+import { workerReason } from "./reasons";
 import { SourceActionError, SourceNameField, SourceValidationModel } from "./Lifecycle";
 
 // Task 3.8: suppliers, their catalog, catalog-backed offers with priority, daily spend and manual purchases.
@@ -52,15 +53,12 @@ export function toMinor(text: string, scale: number): string | null {
 }
 const modes = { API: "Qua API", MANUAL: "Mua thủ công" } as const;
 const environments = { FIXTURE: "Thử nghiệm (fixture)", SANDBOX: "Sandbox", LIVE: "Bán thật" } as const;
-const drifts: Record<string, string> = {
-  CATALOG_PRICE_CHANGED: "Giá đã thay đổi", CATALOG_UNAVAILABLE: "Không còn bán", CATALOG_TERMS_CHANGED: "Điều khoản đã đổi",
-};
 const itemLabel = (item: CatalogItem) => `${item.code} – ${item.title} – ${formatMoney(item.unitMinor, item.minorScale, item.currency)}`;
 const policyKey = (p: AdapterPolicy) => JSON.stringify([p.provider, p.realm, p.adapter, p.adapterVersion, p.baseUrl]);
 const minorRule = (scale: () => number) => ({ validator: (_: unknown, value?: string) =>
   value && toMinor(value, scale()) !== null ? Promise.resolve() : Promise.reject(new Error("Nhập số tiền hợp lệ.")) });
 
-function useCatalogData() {
+export function useCatalogData() {
   const revision = api.sessionRevision();
   return useQuery({
     queryKey: [...catalogKey, revision], refetchInterval: 30000,
@@ -73,12 +71,15 @@ function useRefresh() {
   return () => client.invalidateQueries({ queryKey: [sourceKey, "procurement"] });
 }
 
-export function SupplierCatalog() {
+export function SupplierCatalog({ offerReview = 0 }: { offerReview?: number }) {
+  const [tab, setTab] = useState("suppliers");
+  const [openedReview, setOpenedReview] = useState(0);
+  const activeTab = offerReview === openedReview ? tab : "offers";
   const query = useCatalogData();
-  return <section className="surface commerce-section" aria-label="Nhà cung cấp và danh mục">
+  return <section id="supplier-catalog" className="surface commerce-section" aria-label="Nhà cung cấp và danh mục">
     <h2>Nhà cung cấp và danh mục</h2>
     {query.isError && <ErrorState error={query.error} retry={() => void query.refetch()} />}
-    {query.data === undefined ? !query.isError && <p role="status">Đang tải…</p> : <Tabs items={[
+    {query.data === undefined ? !query.isError && <p role="status">Đang tải…</p> : <Tabs activeKey={activeTab} onChange={next => { setOpenedReview(offerReview); setTab(next); }} items={[
       { key: "suppliers", label: "Nhà cung cấp", children: <Suppliers data={query.data} /> },
       { key: "catalog", label: "Danh mục", children: <Catalog data={query.data} /> },
       { key: "offers", label: "Gói nguồn", children: <Offers data={query.data} /> },
@@ -321,7 +322,7 @@ function Offers({ data }: { data: CatalogView }) {
         { title: "Gói bán", render: (_, o) => o.planVersionIds.map(id => <div key={id}>{versions.get(id) ?? id}</div>) },
         { title: "Giá đã duyệt", render: (_, o) => o.catalogItemId ? formatMoney(o.approvedUnitMinor, o.minorScale, o.currency) : "Đăng ký cũ" },
         { title: "Tình trạng", render: (_, o) => o.drift ? <Space direction="vertical" size={2}>
-          <Tag color="orange">{drifts[o.drift] ?? o.drift}</Tag>
+          <Tag color="orange">{workerReason(o.drift).label}</Tag>
           {o.drift === "CATALOG_PRICE_CHANGED" && <>Hiện tại: {formatMoney(o.currentUnitMinor, o.minorScale, o.currency)}
             <Button size="small" onClick={() => approve(o)}>Duyệt lại giá</Button></>}
         </Space> : suppliers.get(o.supplierId)?.purchaseMode === "MANUAL" ? <Tag>Chỉ mua thủ công</Tag> : <Tag color="green">Dùng được</Tag> },

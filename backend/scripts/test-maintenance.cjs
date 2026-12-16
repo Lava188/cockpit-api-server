@@ -22,7 +22,9 @@ const transition=['legacy-fulfillment-deactivation','legacy-fulfillment-upgrade'
   // Task 3.10 connector profiles and native credit lots.
   'connector-profiles','credit-lots',
   // Task 3.10 profile engine, transport, profiled connector, fake Sky (W1/W4) and the worker wiring (W6).
-  'profile-engine','profile-transport','profiled-connector','sky-world-fake','procurement-coin-wiring'];
+  'profile-engine','profile-transport','profiled-connector','sky-world-fake','procurement-coin-wiring',
+  // Task 3.10 follow-up: the operator workflow after the read test (fake Sky, disposable database).
+  'procurement-operator-workflow'];
 const paths=names=>names.map(name=>'test/'+name+'.test.cjs');
 const known=paths([...keep,...legacy,...priorMaintenance,...transition]).sort();
 const files=readdirSync('test').filter(name=>name.endsWith('.test.cjs')).map(name=>'test/'+name).sort();

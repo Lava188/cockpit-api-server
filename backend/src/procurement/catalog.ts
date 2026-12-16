@@ -74,6 +74,7 @@ const refusals: [RegExp, string][] = [
 ];
 function refuse(error: unknown): never {
   const message = error instanceof Error ? error.message : '';
+  if (message === 'SENSITIVE_TEXT') throw new ProcurementRefusal('SENSITIVE_TEXT', 400);
   for (const [pattern, reason] of refusals) if (pattern.test(message)) throw new ProcurementRefusal(reason);
   // Task 3.10: coin and connector refusals raised by their fixed code.
   if (/^(CREDIT|CONNECTOR)_[A-Z_]+$/.test(message) && (procurementReasons as readonly string[]).includes(message)) {
@@ -206,7 +207,7 @@ export class ProcurementCatalog {
 
   async createOffer(actor: string, input: unknown) {
     const body = v.object(input, ['catalogItemId', 'title', 'productId', 'planVersionIds', 'provider', 'realm', 'adapter',
-      'adapterVersion', 'baseUrl', 'models', 'priority', 'expectedUnitMinor']);
+      'adapterVersion', 'baseUrl', 'models', 'priority', 'expectedUnitMinor', 'approvedVndUnitMinor', 'expectedNativePriceRevision']);
     if (!Array.isArray(body.planVersionIds) || !body.planVersionIds.length || body.planVersionIds.length > 32) return v.invalid();
     if (body.models !== undefined && (!Array.isArray(body.models) || body.models.length > 200)) return v.invalid();
     const fields = {
@@ -216,6 +217,9 @@ export class ProcurementCatalog {
       baseUrl: v.text(body.baseUrl, 2048), models: ((body.models as unknown[] | undefined) ?? []).map(m => v.text(m, 200)),
       priority: v.integer(body.priority, 100, 1, 1000),
       ...(body.expectedUnitMinor === undefined ? {} : { expectedUnitMinor: money(body.expectedUnitMinor) }),
+      ...(body.approvedVndUnitMinor === undefined ? {} : { approvedVndUnitMinor: money(body.approvedVndUnitMinor) }),
+      ...(body.expectedNativePriceRevision === undefined ? {} : { expectedNativePriceRevision:
+        v.integer(body.expectedNativePriceRevision, -1, 1, 2147483647) }),
     };
     return this.mutate(actor, 'procurement.offer.create', 'procurement_offer', async c => {
       const result = (await c.query('SELECT public.procurement_admin_create_offer($1,$2) AS result', [actor, fields])).rows[0].result;
@@ -225,14 +229,18 @@ export class ProcurementCatalog {
 
   async updateOffer(actor: string, id: string, input: unknown) {
     const offer = v.uuid(id);
-    const body = v.object(input, ['priority', 'approveCurrentPrice', 'expectedUnitMinor']);
+    const body = v.object(input, ['priority', 'approveCurrentPrice', 'expectedUnitMinor', 'approvedVndUnitMinor', 'expectedNativePriceRevision']);
     const fields: Record<string, unknown> = {};
     if (body.priority !== undefined) fields.priority = v.integer(body.priority, 100, 1, 1000);
     if (body.approveCurrentPrice !== undefined) {
       if (v.boolean(body.approveCurrentPrice) !== true) return v.invalid();
       fields.approveCurrentPrice = true;
-      fields.expectedUnitMinor = money(body.expectedUnitMinor);
-    } else if (body.expectedUnitMinor !== undefined) return v.invalid();
+      if (body.approvedVndUnitMinor !== undefined) {
+        fields.approvedVndUnitMinor = money(body.approvedVndUnitMinor);
+        fields.expectedNativePriceRevision = v.integer(body.expectedNativePriceRevision, -1, 1, 2147483647);
+      } else fields.expectedUnitMinor = money(body.expectedUnitMinor);
+    } else if (body.expectedUnitMinor !== undefined || body.approvedVndUnitMinor !== undefined
+      || body.expectedNativePriceRevision !== undefined) return v.invalid();
     if (!Object.keys(fields).length) return v.invalid();
     return this.mutate(actor, 'procurement.offer.update', 'procurement_offer', async c => {
       const result = (await c.query('SELECT public.procurement_admin_update_offer($1,$2,$3) AS result', [actor, offer, fields])).rows[0].result;

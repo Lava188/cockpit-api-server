@@ -16,7 +16,7 @@ const refusals = ['ALREADY_RESOLVED', 'LIVE_WORKER_LEASE', 'RELOOKUP_ACTIVE', 'J
   'GOODS_ALREADY_LINKED', 'SOURCE_VALIDATION_FAILED',
   // W6 follow-up: coin jobs.
   'CREDIT_OVERRUN', 'CREDIT_NOT_HELD', 'CREDIT_REFUND_EXCEEDS', 'CREDIT_REQUEST_CONFLICT', 'CREDIT_AMOUNT_INVALID',
-  'CREDIT_SETTLEMENT_MISMATCH', 'CREDIT_WALLET_NOT_NATIVE'];
+  'CREDIT_SETTLEMENT_MISMATCH', 'CREDIT_WALLET_NOT_NATIVE', 'SENSITIVE_TEXT'];
 const creditActions = ['CREDIT_SETTLE', 'CREDIT_RELEASE', 'CREDIT_REFUND'];
 
 const amount = (value: unknown, signed: boolean) => {
@@ -35,7 +35,7 @@ function known(error: unknown) {
   const message = error instanceof Error ? error.message : '';
   if (refusals.includes(message) && (procurementReasons as readonly string[]).includes(message)) {
     return new ProcurementRefusal(message,
-      ['BALANCE_EVIDENCE_REQUIRED', 'CHARGE_REQUIRED', 'CREDIT_AMOUNT_INVALID'].includes(message) ? 400 : 409);
+      ['BALANCE_EVIDENCE_REQUIRED', 'CHARGE_REQUIRED', 'CREDIT_AMOUNT_INVALID', 'SENSITIVE_TEXT'].includes(message) ? 400 : 409);
   }
   return error;
 }
@@ -99,7 +99,7 @@ export class ProcurementResolutions {
       const result = await call(c, 'SELECT public.procurement_resolve($1,$2,$3,$4) AS result',
         [actor, job, requestId, JSON.stringify(fields)]);
       // Notes and evidence references stay in the immutable resolution record, not in the audit metadata.
-      return { id: job, result, replayed: result.replayed, metadata: { resolutionId: result.id, action, outcome: result.outcome,
+      return { id: job, result, replayed: result.replayed, metadata: { resolutionId: result.id, action, outcome: result.outcome, evidenceRefLength: fields.evidence.ref.length,
         ...(fields.chargeMinor !== null && { chargeMinor: fields.chargeMinor }),
         ...(fields.nativeChargeMinor !== null && { nativeChargeMinor: fields.nativeChargeMinor }) } };
     });

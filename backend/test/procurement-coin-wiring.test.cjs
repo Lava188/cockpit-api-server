@@ -3,6 +3,9 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { test } = require('node:test');
+const { mkdtemp, realpath, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
 const { inspect } = require('node:util');
 const { procurementEnvironment, realm } = require('./fixtures/procurement-setup.cjs');
 const { createSkyWorld } = require('./fixtures/sky-world-fake.cjs');
@@ -19,11 +22,13 @@ test('3.10 W6: profiled connector, coin valuation, reservation and settlement th
   const env = await procurementEnvironment(t, { name: 'shop_tns_w6_test' });
   const { owner, admin, worker, value, actor, product, version, publicEndpoint, credentials, at } = env;
   const { validateProfile, canonicalDigest } = await import('../dist/procurement/profile/engine/index.js');
-  const { SecureTransport } = await import('../dist/procurement/profile/transport/index.js');
+  const { FileSecretResolver, SecureTransport } = await import('../dist/procurement/profile/transport/index.js');
+  const { TransportFailure } = await import('../dist/procurement/profile/contract.js');
   const { ProfileConnectorRegistry } = await import('../dist/procurement/profile/registry.js');
   const { ReadOnlyExecutor } = await import('../dist/procurement/profile/read-only.js');
   const { ProcurementWorker } = await import('../dist/procurement/worker.js');
   const { ConnectorsAdmin } = await import('../dist/procurement/connectors-admin.js');
+  const { ProcurementAdmin } = await import('../dist/procurement/admin.js');
   const { ProcurementCatalog } = await import('../dist/procurement/catalog.js');
   const { renderAlert } = await import('../dist/procurement/alerts.js');
 
@@ -59,11 +64,6 @@ test('3.10 W6: profiled connector, coin valuation, reservation and settlement th
   const supplierId = await value(owner, "INSERT INTO procurement_suppliers(code,name,connector,environment) VALUES('sky-world','Sky World','sky','FIXTURE') RETURNING id AS result");
   const walletId = await value(owner, "INSERT INTO procurement_wallets(supplier_id,external_ref,currency,minor_scale) VALUES($1,'sky-wallet','VND',0) RETURNING id AS result", [supplierId]);
   const accountId = await value(owner, "INSERT INTO procurement_accounts(supplier_id,wallet_id,external_ref,label) VALUES($1,$2,'sky-account','Sky') RETURNING id AS result", [supplierId, walletId]);
-  const offerId = await value(owner, `INSERT INTO procurement_offers(supplier_id,sku,title,currency,minor_scale,product_id,plan_version_ids,
-    provider,realm,adapter,adapter_version,base_url,models) VALUES($1,$2,'Sky pool key','VND',0,$3,$4,'catalog',$5,'direct',1,$6,$7)
-    RETURNING id AS result`, [supplierId, SKU, product, [version], realm, publicEndpoint, ['catalog-upstream']]);
-  await env.approve({ offerIds: [offerId], maxPerPurchaseMinor: '200000', maxPeriodTotalMinor: '10000000', maxExposureMinor: '2000000',
-    maxBuyerExposureMinor: '2000000' }, accountId);
   await connectors.declareNative(actor, walletId, { currency: 'COIN', scale: 6 });
   await owner.query('INSERT INTO procurement_alert_recipients(chat_id,updated_by) VALUES(4242,$1)', [actor]);
 
@@ -76,25 +76,51 @@ test('3.10 W6: profiled connector, coin valuation, reservation and settlement th
     evidenceRef: 'reports/W6-wiring.md' });
   let binding = await connectors.activateBinding(actor, { accountId, revisionId, secretRef: 'sky-world.partner', scope: 'CREATE' });
 
-  // Worker over the profiled registry. The fake omits refundedCoins on normal orders; the transport wrapper supplies
-  // the explicit zero the profile's charge mapping requires (as the W4 connector tests do).
-  const secure = new SecureTransport({ testOnlyLoopbackHttp: true });
-  const transport = { async send(...args) {
-    const response = await secure.send(...args);
-    const supplyZero = row => { if (row?.id && !Object.hasOwn(row, 'refundedCoins')) row.refundedCoins = 0; };
-    if (Array.isArray(response.body?.orders)) response.body.orders.forEach(supplyZero);
-    else if (args[1].operation === 'create' || args[1].operation === 'lookup') supplyZero(response.body);
-    return response;
-  } };
-  const dependencies = key => ({ transport, secrets: { resolve: async () => key }, testOnlyLoopbackHttp: true });
+  // Worker over the profiled registry and the faithful fake (W9: it omits a zero refundedCoins; no mutation here).
+  const transport = new SecureTransport({ testOnlyLoopbackHttp: true });
+  const secretDir = await realpath(await mkdtemp(join(tmpdir(), 'w6-scope-')));
+  t.after(() => rm(secretDir, { recursive: true, force: true }));
+  const secretPath = join(secretDir, 'sky-world.partner');
+  await writeFile(secretPath, bearer, { mode: 0o600 });
+  await writeFile(join(secretDir, 'scopes.json'), JSON.stringify({
+    salt: 'local W6 fixture salt, not a deployment secret',
+    'sky-world.partner': { hosts: ['127.0.0.1'], suppliers: ['sky-world', 'sky-vnd'], environments: ['FIXTURE'] },
+  }), { mode: 0o600 });
+  const resolver = new FileSecretResolver(secretDir);
+  const dependencies = (key, send) => ({ transport: send ? { send } : transport, testOnlyLoopbackHttp: true,
+    secrets: key === undefined ? resolver : { resolve: async () => key, version: async () => resolver.version(
+      'sky-world.partner', { host: '127.0.0.1', supplier: 'sky-world', environment: 'FIXTURE' }) } });
   const logs = [];
-  const makeWorker = ({ key = bearer, hook } = {}) => new ProcurementWorker(
+  const makeWorker = ({ key, hook, send } = {}) => new ProcurementWorker(
     hook ? { query: async (sql, params) => worker.query(sql, (await hook(sql, params)) ?? params) } : worker,
-    new ProfileConnectorRegistry({ PROCUREMENT_CONNECTORS: '{}' }, dependencies(key)), credentials, () => [publicEndpoint],
+    new ProfileConnectorRegistry({ PROCUREMENT_CONNECTORS: '{}' }, dependencies(key, send)), credentials, () => [publicEndpoint],
     { workerId: 'w6-' + randomUUID().slice(0, 8), version: 'test', host: 'test', leaseSeconds: 10, pollMs: 50, callTimeoutMs: 5000,
       readRetries: 0, baseBackoffMs: 10, maxBackoffMs: 20, lookupLimit: 5, heartbeatMs: 10, graceMs: 500,
-      readOnly: pin => new ReadOnlyExecutor({ ...dependencies(key), ...pin }) },
+      readOnly: pin => new ReadOnlyExecutor({ ...dependencies(key, send), ...pin }) },
     (event, data) => logs.push(JSON.stringify({ event, ...data })));
+
+  const catalog = new ProcurementCatalog(session);
+  const procurement = new ProcurementAdmin(session, {});
+  // A catalog row from a prior VND sync keeps its accounting terms when the coin profile takes over.
+  await value(admin, 'SELECT procurement_sync_catalog($1,$2,$3,$4) AS result', [actor, supplierId, JSON.stringify([{
+    code: 'fixture-item', title: 'Existing VND SKU', category: 'Fixture', unitMinor: '5000', currency: 'VND', minorScale: 0,
+  }]), new Date()]);
+  const sync = await catalog.syncCatalog(actor, supplierId);
+  assert.equal(await makeWorker().connectorTest(), true);
+  assert.equal((await connectors.getTest(actor, sync.requestId)).state, 'PASSED');
+  const items = (await catalog.view({})).suppliers.find(row => row.id === supplierId).items;
+  const item = items.find(row => row.code === SKU);
+  const existing = items.find(row => row.code === 'fixture-item');
+  assert.deepEqual([existing.currency, existing.minorScale, existing.unitMinor], ['VND', 0, '5000']);
+  assert.deepEqual([existing.native.currency, existing.native.minorScale, existing.native.unitMinor], ['COIN', 6, '2500000']);
+  assert.deepEqual(item.native, { currency: 'COIN', minorScale: 6, unitMinor: UNIT.toString(), priceRevision: 1 });
+  assert.equal(item.maxQuantity, 1);
+  const offerFields = { catalogItemId: item.id, productId: product, planVersionIds: [version], provider: 'catalog', realm,
+    adapter: 'direct', adapterVersion: 1, baseUrl: publicEndpoint, models: ['catalog-upstream'], approvedVndUnitMinor: '30000',
+    expectedNativePriceRevision: item.native.priceRevision };
+  const offerId = (await catalog.createOffer(actor, offerFields)).id;
+  await env.approve({ offerIds: [offerId], maxPerPurchaseMinor: '200000', maxPeriodTotalMinor: '10000000', maxExposureMinor: '2000000',
+    maxBuyerExposureMinor: '2000000' }, accountId);
 
   const job = async id => (await owner.query('SELECT * FROM procurement_jobs WHERE id=$1', [id])).rows[0];
   const hold = async id => (await owner.query('SELECT * FROM procurement_holds WHERE job_id=$1', [id])).rows[0];
@@ -163,7 +189,12 @@ test('3.10 W6: profiled connector, coin valuation, reservation and settlement th
     // Lot A: 10 coin for 10,000 VND (oldest). Lot B: 100 coin for 200,000 VND.
     lotA = await topup('W6-A', 10000, 10n * COIN, 2);
     lotB = await topup('W6-B', 200000, 100n * COIN, 1);
-    const id = await batch();
+    const request = await procurement.quote(actor, { offerId, accountId, quantity: 1 });
+    assert.equal(await makeWorker().connectorTest(), true);
+    const quoted = await connectors.getTest(actor, request.requestId);
+    assert.equal(quoted.state, 'PASSED');
+    const { jobId: id } = await procurement.createBatch(actor, { quoteId: quoted.result.quote.id, quantity: 1,
+      maxTotalMinor: '60000', currency: 'VND', expiresAt: at(3600).toISOString() });
     await env.drain(makeWorker());
     const row = await job(id);
     // FIFO: 10 coin from A (10,000 VND) and 2.125001 coin from B, rounded up once.
@@ -310,7 +341,9 @@ test('3.10 W6: profiled connector, coin valuation, reservation and settlement th
     await quiesce();
     const id = await batch();
     const hook = (sql, params) => {
-      if (/procurement_credit_charge/.test(sql)) return [params[0], params[1], params[2], String(BigInt(params[3]) + 1n)];
+      if (/procurement_record_dispatch/.test(sql) && params[3] === 'ACCEPTED') {
+        return [...params.slice(0, 6), String(BigInt(params[6]) + 1n)];
+      }
     };
     await env.drain(makeWorker({ hook }));
     const row = await job(id);
@@ -363,11 +396,16 @@ test('3.10 W6: profiled connector, coin valuation, reservation and settlement th
     const first = await catalog.recordManualPurchase(actor, fields);
     assert.equal(first.paidMinor, '4000', 'two coin from lot B at 2,000 VND each');
     assert.equal(first.credit.vndMinor, '4000');
+    assert.deepEqual([first.credit.nativeCurrency, first.credit.nativeScale, first.credit.nativeMinor], ['COIN', 6, '2000000']);
+    const recorded = await value(owner, 'SELECT row_to_json(p) AS result FROM procurement_manual_purchases p WHERE id=$1', [first.id]);
+    assert.deepEqual([recorded.currency, recorded.minor_scale, recorded.paid_minor], ['VND', 0, 4000]);
     const again = await catalog.recordManualPurchase(actor, fields);
     assert.equal(again.paidMinor, '4000');
     const debits = Number(await value(owner, "SELECT count(*) AS result FROM procurement_credit_entries WHERE kind='MANUAL_DEBIT'"));
     assert.equal(debits, 1);
     await assert.rejects(catalog.recordManualPurchase(actor, { ...fields, paidMinor: '1' }), error => error.status === 400);
+    await assert.rejects(catalog.recordManualPurchase(actor, { ...fields, note: 'sk_fixture_key_in_note' }),
+      error => error.reason === 'SENSITIVE_TEXT' && error.getStatus() === 400);
   });
 
   await t.test('connection test queue: worker runs it read-only, records READ_TEST_PASSED; preview rows; rate limit; expiry', async () => {
@@ -438,7 +476,7 @@ test('3.10 W6: profiled connector, coin valuation, reservation and settlement th
     const item = await value(owner, 'SELECT row_to_json(c) AS result FROM procurement_catalog_items c WHERE supplier_id=$1 AND code=$2', [supplierId, SKU]);
     assert.ok(item, 'the pool key variant is in the catalog');
     assert.equal((await creates()).length, buys, 'catalog sync never purchases');
-    assert.equal(Number(await value(owner, "SELECT count(*) AS result FROM admin_audit_logs WHERE action='procurement.catalog.sync.request'")), 1);
+    assert.equal(Number(await value(owner, "SELECT count(*) AS result FROM admin_audit_logs WHERE action='procurement.catalog.sync.request'")), 2);
     // A sync under the emergency stop is refused before anything is queued.
     await owner.query('UPDATE procurement_controls SET emergency_connection_stop=true');
     await assert.rejects(catalog.syncCatalog(actor, supplierId), error => error.reason === 'EMERGENCY_CONNECTION_STOP');
@@ -497,6 +535,8 @@ test('3.10 W6: profiled connector, coin valuation, reservation and settlement th
     assert.equal(batchResult.state, 'PREPARING', JSON.stringify(batchResult));
     await quiesce();
     // Refusals at request time: bad quantity, emergency stop; a revoked binding is reported, not bypassed.
+    await assert.rejects(procurement.quote(actor, { offerId, accountId, quantity: 2 }),
+      error => error.reason === 'QUANTITY_OUT_OF_RANGE');
     await assert.rejects(procurement.quote(actor, { offerId, accountId, quantity: 0 }), error => error.status === 400 || error.getStatus?.() === 400);
     await owner.query('UPDATE procurement_controls SET emergency_connection_stop=true');
     await assert.rejects(procurement.quote(actor, { offerId, accountId, quantity: 1 }), error => error.reason === 'EMERGENCY_CONNECTION_STOP');
@@ -649,4 +689,235 @@ test('3.10 W6: profiled connector, coin valuation, reservation and settlement th
     assert.equal(report.reconciliation.vndBalanced, true);
     assert.equal(report.reconciliation.nativeBalanced, true);
   });
+  await t.test('native price drift blocks dispatch before a create and raises a job alert', async () => {
+    await resume();
+    await catalog.setSpend(actor, { dailyCapMinor: '5000000', currency: 'VND', minorScale: 0, periodTimezone: 'Asia/Ho_Chi_Minh' });
+    await topup('W6-REVIEW', 500000, 500n * COIN, 0.1);
+    fixture.control({ balance: 500, price: 13 });
+    try {
+      const before = (await creates()).length;
+      const id = await batch();
+      await env.drain(makeWorker());
+      assert.equal((await job(id)).last_reason, 'CATALOG_PRICE_CHANGED');
+      assert.equal((await creates()).length, before);
+      assert.ok((await alerts('CATALOG_PRICE_CHANGED')).some(alert => alert.job_id === id));
+      const synced = await catalog.syncCatalog(actor, supplierId);
+      await drainRequests(makeWorker());
+      assert.equal((await connectors.getTest(actor, synced.requestId)).state, 'PASSED');
+      const view = await catalog.view({});
+      const changed = view.suppliers.find(s => s.id === supplierId).items.find(row => row.id === item.id);
+      assert.equal(changed.native.unitMinor, '13000000');
+      assert.equal(changed.currency, 'VND');
+      assert.equal(changed.minorScale, 0);
+      assert.equal(view.offers.find(offer => offer.id === offerId).drift, 'CATALOG_PRICE_CHANGED');
+    } finally {
+      fixture.control({ price: 12.125001 });
+      const synced = await catalog.syncCatalog(actor, supplierId);
+      await drainRequests(makeWorker());
+      assert.equal((await connectors.getTest(actor, synced.requestId)).state, 'PASSED');
+      const current = (await catalog.view({})).suppliers.find(s => s.id === supplierId).items.find(row => row.id === item.id);
+      await catalog.updateOffer(actor, offerId, { approveCurrentPrice: true, approvedVndUnitMinor: '30000',
+        expectedNativePriceRevision: current.native.priceRevision });
+    }
+  });
+
+  const absentLookup = request => ({ ...request, query: request.query.map(([name, value]) =>
+    [name, name === 'query' ? 'absent-w6-reference' : value]) });
+
+  for (const failure of ['before-send', 'invalid-key', 'late-rotation']) {
+    await t.test('lost acknowledgement and inconclusive absence keep holds on replay ' + failure, async () => {
+      const id = await batch();
+      fixture.control({ failure: 'after' });
+      let createCalls = 0;
+      const send = async (target, request, key, signal, beforeWrite) => {
+        if (request.operation === 'lookup') request = absentLookup(request);
+        if (request.operation === 'create' && ++createCalls > 1) {
+          if (failure === 'before-send') throw new TransportFailure('CONNECT', false);
+          if (failure === 'invalid-key') key = 'unaccepted-fixture-key';
+          if (failure === 'late-rotation') await writeFile(secretPath, 'rotated-fixture-key', { mode: 0o600 });
+        }
+        return transport.send(target, request, key, signal, beforeWrite);
+      };
+      try {
+        await makeWorker({ send }).tick();
+        const row = await job(id);
+        assert.ok(createCalls >= 2, 'a complete absence led to same-reference replay');
+        assert.equal(fixture.orders.filter(order => order.requestId === row.reference).length, 1);
+        assert.match(row.dispatch_credential_version, /^[a-f0-9]{32}$/);
+        if (failure === 'late-rotation') {
+          assert.equal(row.state, 'RECONCILE_REVIEW');
+          assert.equal(row.last_reason, 'CREDENTIAL_ROTATED');
+        } else {
+          assert.ok(['UNKNOWN', 'RECONCILE_REVIEW'].includes(row.state), row.state);
+        }
+        assert.equal((await creditState(id)).state, 'RESERVED');
+        assert.equal((await hold(id)).state, 'HELD');
+      } finally {
+        await writeFile(secretPath, bearer, { mode: 0o600 });
+        // Retire the fixture's unresolved jobs before the next independent scenario.
+        await owner.query("UPDATE procurement_jobs SET state='RECONCILE_REVIEW',lease_owner=NULL,lease_expires_at=NULL WHERE id=$1", [id]);
+      }
+    });
+  }
+
+  await t.test('credential rotation after a debit stops reconciliation before a lookup', async () => {
+    const id = await batch();
+    fixture.control({ failure: 'after' });
+    const hook = async (sql, params) => {
+      if (/procurement_record_dispatch/.test(sql) && params[3] === 'UNKNOWN') {
+        await writeFile(secretPath, 'new-fixture-account-key', { mode: 0o600 });
+      }
+    };
+    try {
+      const before = fixture.ledger.length;
+      await makeWorker({ hook }).tick();
+      const row = await job(id);
+      assert.equal(row.last_reason, 'CREDENTIAL_ROTATED');
+      assert.equal(row.state, 'RECONCILE_REVIEW');
+      assert.equal((await creditState(id)).state, 'RESERVED');
+      assert.equal((await hold(id)).state, 'HELD');
+      assert.equal(fixture.ledger.slice(before).filter(call => call.method === 'GET' && call.path.endsWith('/orders')).length, 0);
+    } finally { await writeFile(secretPath, bearer, { mode: 0o600 }); }
+  });
+
+  await t.test('conflicting lookup evidence cannot settle a persisted order', async () => {
+    const id = await batch();
+    const hook = (sql, params) => {
+      if (/procurement_record_dispatch/.test(sql) && params[3] === 'ACCEPTED') return [...params.slice(0, 6), null];
+      if (/procurement_record_lookup/.test(sql) && params[3]) return [...params.slice(0, 4), 'wrong-order', ...params.slice(5)];
+    };
+    await makeWorker({ hook }).tick();
+    const row = await job(id);
+    assert.equal(row.last_reason, 'ORDER_ID_CONFLICT');
+    assert.equal(row.supplier_order_id, row.supplier_order_evidence.orderId);
+    assert.notEqual(row.supplier_order_id, 'wrong-order');
+    assert.equal((await creditState(id)).state, 'RESERVED');
+    assert.equal((await hold(id)).state, 'HELD');
+    await owner.query("UPDATE procurement_jobs SET state='RECONCILE_REVIEW' WHERE id=$1", [id]);
+  });
+
+  await t.test('a catalog snapshot is discarded when its binding is replaced before commit', async () => {
+    const queued = await catalog.syncCatalog(actor, supplierId);
+    const old = binding;
+    const before = await value(owner, 'SELECT catalog_snapshot_started_at AS result FROM procurement_suppliers WHERE id=$1', [supplierId]);
+    const send = async (...args) => {
+      const response = await transport.send(...args);
+      if (args[1].operation === 'catalog') {
+        await connectors.revokeBinding(actor, old.id, { reason: 'Thay liên kết' });
+        binding = await connectors.activateBinding(actor, { accountId, revisionId, secretRef: 'sky-world.partner', scope: 'CREATE' });
+      }
+      return response;
+    };
+    assert.equal(await makeWorker({ send }).connectorTest(), true);
+    assert.notEqual(binding.id, old.id);
+    const result = await connectors.getTest(actor, queued.requestId);
+    assert.equal(result.state, 'FAILED');
+    assert.equal(result.result.errors[0].code, 'CONNECTOR_BINDING_REVOKED');
+    assert.deepEqual(await value(owner, 'SELECT catalog_snapshot_started_at AS result FROM procurement_suppliers WHERE id=$1', [supplierId]), before);
+  });
+
+  await t.test('connection test rechecks the emergency stop after the first operation', async () => {
+    const other = await value(owner, "INSERT INTO procurement_suppliers(code,name,connector,environment) VALUES('sky-tests','Sky tests','sky','FIXTURE') RETURNING id AS result");
+    const revision = (await connectors.create(actor, { supplierId: other, document })).revision.id;
+    const queued = await connectors.requestTest(actor, revision, { kind: 'CONNECTION', environment: 'FIXTURE', secretRef: 'sky-world.partner' });
+    const sent = [];
+    const send = async (...args) => {
+      const response = await transport.send(...args);
+      sent.push(args[1].operation);
+      if (args[1].operation === 'balance') await owner.query('UPDATE procurement_controls SET emergency_connection_stop=true');
+      return response;
+    };
+    try {
+      const w = makeWorker({ send, key: bearer });
+      assert.equal(await w.connectorTest(), true);
+      const done = await connectors.getTest(actor, queued.testId);
+      assert.equal(done.state, 'FAILED');
+      assert.deepEqual(sent, ['balance']);
+      assert.equal(done.summary.operations[1].reason, 'EMERGENCY_CONNECTION_STOP');
+    } finally { await owner.query('UPDATE procurement_controls SET emergency_connection_stop=false'); }
+  });
+
+  await t.test('a read retry observes binding revocation before contacting the supplier again', async () => {
+    await owner.query("UPDATE procurement_connector_tests SET created_at=clock_timestamp()-interval '2 hours' WHERE revision_id=$1 AND kind='CONNECTION'", [revisionId]);
+    const queued = await connectors.requestTest(actor, revisionId, { kind: 'CONNECTION', environment: 'FIXTURE', accountId });
+    const old = binding;
+    const send = async () => {
+      await connectors.revokeBinding(actor, old.id, { reason: 'Thay liên kết' });
+      throw new TransportFailure('CONNECT', false);
+    };
+    const before = await supplierCalls();
+    assert.equal(await makeWorker({ send }).connectorTest(), true);
+    const done = await connectors.getTest(actor, queued.testId);
+    assert.equal(done.state, 'FAILED');
+    assert.deepEqual(done.summary.operations.map(op => op.reason), ['CONNECTOR_BINDING_REVOKED', 'CONNECTOR_BINDING_REVOKED']);
+    assert.equal(await supplierCalls(), before);
+    binding = await connectors.activateBinding(actor, { accountId, revisionId, secretRef: 'sky-world.partner', scope: 'CREATE' });
+  });
+
+  await t.test('a profiled VND create uses the pinned quote ceiling and reviews an overrun below the hold', async () => {
+    const cashFixture = createSkyWorld({ bearer, balance: 100000, products: [{
+      id: 'key-credit-pool', label: 'Pool key', pool: true,
+      variants: [{ id: '10', label: '10 USD', coins: 100, stock: 20, dollars: 10 }],
+    }] });
+    t.after(() => cashFixture.close());
+    const cashProfile = structuredClone(document);
+    cashProfile.transport.baseUrl = 'http://127.0.0.1:' + await cashFixture.listen() + '/api/partner';
+    Object.assign(cashProfile.money, { currency: 'VND', minorScale: 0 });
+    const supplier = await value(owner, "INSERT INTO procurement_suppliers(code,name,connector,environment) VALUES('sky-vnd','Sky VND','sky','FIXTURE') RETURNING id AS result");
+    const wallet = await value(owner, "INSERT INTO procurement_wallets(supplier_id,external_ref,currency,minor_scale) VALUES($1,'cash','VND',0) RETURNING id AS result", [supplier]);
+    const account = await value(owner, "INSERT INTO procurement_accounts(supplier_id,wallet_id,external_ref,label) VALUES($1,$2,'cash','Cash') RETURNING id AS result", [supplier, wallet]);
+    const rev = (await connectors.create(actor, { supplierId: supplier, document: cashProfile })).revision.id;
+    await connectors.review(actor, rev, { kind: 'READ_TEST_PASSED', environment: 'FIXTURE' });
+    await connectors.review(actor, rev, { kind: 'APPROVED', environment: 'FIXTURE', scope: 'READ' });
+    await connectors.review(actor, rev, { kind: 'APPROVED', environment: 'FIXTURE', scope: 'CREATE', confirm: true, evidenceRef: 'reports/W6-wiring.md' });
+    await connectors.activateBinding(actor, { accountId: account, revisionId: rev, secretRef: 'sky-world.partner', scope: 'CREATE' });
+    const sync = await catalog.syncCatalog(actor, supplier);
+    assert.equal(await makeWorker().connectorTest(), true);
+    assert.equal((await connectors.getTest(actor, sync.requestId)).state, 'PASSED');
+    const sku = (await catalog.view({})).suppliers.find(row => row.id === supplier).items.find(row => row.code === SKU);
+    const cashOffer = (await catalog.createOffer(actor, { catalogItemId: sku.id, productId: product, planVersionIds: [version],
+      provider: 'catalog', realm, adapter: 'direct', adapterVersion: 1, baseUrl: publicEndpoint, expectedUnitMinor: '100' })).id;
+    await env.approve({ offerIds: [cashOffer] }, account);
+    for (const disregardCeiling of [false, true]) {
+      cashFixture.control({ price: 100 });
+      const quote = await procurement.quote(actor, { offerId: cashOffer, accountId: account, quantity: 1 });
+      assert.equal(await makeWorker().connectorTest(), true);
+      const quoted = await connectors.getTest(actor, quote.requestId);
+      assert.equal(quoted.state, 'PASSED');
+      const { jobId } = await procurement.createBatch(actor, { quoteId: quoted.result.quote.id, quantity: 1,
+        maxTotalMinor: '200', currency: 'VND', expiresAt: at(3600).toISOString() });
+      const send = async (target, request, key, signal, beforeWrite) => {
+        if (request.operation === 'create') {
+          assert.equal(request.body.value.maxCoins, 100);
+          cashFixture.control({ price: 140 });
+          if (disregardCeiling) request = { ...request, body: { ...request.body, value: { ...request.body.value, maxCoins: 200 } } };
+        }
+        return transport.send(target, request, key, signal, beforeWrite);
+      };
+      await env.drain(makeWorker({ send }));
+      const row = await job(jobId);
+      assert.equal(row.dispatch_quote.totalMinor, '100');
+      assert.equal(row.state, disregardCeiling ? 'RECONCILE_REVIEW' : 'REJECTED_FINAL', row.last_reason);
+      assert.equal((await hold(jobId)).state, disregardCeiling ? 'HELD' : 'RELEASED');
+      if (disregardCeiling) {
+        assert.equal(row.last_reason, 'SUPPLIER_OVERRUN');
+        assert.equal(row.overrun, true);
+        assert.equal(row.supplier_order_evidence.chargedMinor, '140');
+      } else assert.equal(cashFixture.orders.length, 0);
+    }
+    await resume();
+    cashFixture.control({ price: 100 });
+    const quote = await procurement.quote(actor, { offerId: cashOffer, accountId: account, quantity: 1 });
+    assert.equal(await makeWorker().connectorTest(), true);
+    const quoted = await connectors.getTest(actor, quote.requestId);
+    const { jobId } = await procurement.createBatch(actor, { quoteId: quoted.result.quote.id, quantity: 1,
+      maxTotalMinor: '200', currency: 'VND', expiresAt: at(3600).toISOString() });
+    await connectors.declareNative(actor, wallet, { currency: 'COIN', scale: 6 });
+    const before = cashFixture.ledger.length;
+    await env.drain(makeWorker());
+    assert.equal((await job(jobId)).last_reason, 'CONNECTOR_DENOMINATION_MISMATCH');
+    assert.equal((await hold(jobId)).state, 'RELEASED');
+    assert.equal(cashFixture.ledger.length, before);
+  });
+
 });

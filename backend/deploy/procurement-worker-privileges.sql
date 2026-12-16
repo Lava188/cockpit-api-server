@@ -237,11 +237,8 @@ DO $$ BEGIN
       public.procurement_credit_reserve(uuid,bigint),
       public.procurement_credit_settle(uuid,bigint),
       public.procurement_credit_release(uuid) FROM PUBLIC, procurement_worker;
-    GRANT EXECUTE ON FUNCTION public.procurement_job_connector(uuid),
-      public.procurement_connector_read_test_record(uuid,text,boolean,jsonb),
-      public.procurement_credit_reserve(uuid,bigint),
-      public.procurement_credit_settle(uuid,bigint),
-      public.procurement_credit_release(uuid) TO procurement_worker;
+    -- W8 #10: raw ledger and test-evidence functions stay private to definer chains.
+    GRANT EXECUTE ON FUNCTION public.procurement_job_connector(uuid) TO procurement_worker;
   END IF;
 END $$;
 
@@ -253,6 +250,7 @@ DO $$ BEGIN
       public.procurement_job_binding_block(public.procurement_jobs),
       public.procurement_credit_low_alert(uuid,uuid,jsonb),
       public.procurement_credit_job_release(),
+      public.procurement_profile_charge(public.procurement_jobs,text,bigint,bigint),
       public.procurement_supplier_read_pin(uuid),
       public.procurement_connector_tests_expire(),
       public.procurement_connector_test_json(public.procurement_connector_tests),
@@ -273,7 +271,6 @@ DO $$ BEGIN
       public.procurement_connector_test_finish(uuid,text,boolean,jsonb,jsonb) FROM PUBLIC, procurement_worker;
     GRANT EXECUTE ON FUNCTION public.procurement_record_native_balance(uuid,text,bigint,bigint,text,timestamptz),
       public.procurement_credit_value(uuid,bigint),
-      public.procurement_credit_charge(uuid,text,bigint,bigint),
       public.procurement_job_review(uuid,text,bigint,text),
       public.procurement_credential_rejected(uuid,text,bigint),
       public.procurement_credit_short(uuid,text,bigint,bigint),
@@ -286,7 +283,7 @@ END $$;
 -- Task 3.10 W6 follow-up: queued supplier quotes and catalog syncs, Admin credit actions on coin jobs.
 DO $$ BEGIN
   IF to_regclass('public.procurement_credit_requests') IS NOT NULL THEN
-    REVOKE ALL ON TABLE public.procurement_credit_requests FROM PUBLIC, procurement_worker;
+    REVOKE ALL ON TABLE public.procurement_credit_requests, public.procurement_manual_debits FROM PUBLIC, procurement_worker;
     REVOKE ALL ON FUNCTION public.procurement_connector_request_limit(uuid),
       public.procurement_connector_request_error(text),
       public.procurement_resolution_coin(public.procurement_jobs,text,bigint,bigint),
@@ -298,6 +295,16 @@ DO $$ BEGIN
       public.procurement_connector_request_gate(uuid,text) FROM PUBLIC, procurement_worker;
     GRANT EXECUTE ON FUNCTION public.procurement_connector_request_finish(uuid,text,boolean,jsonb),
       public.procurement_connector_request_gate(uuid,text) TO procurement_worker;
+  END IF;
+END $$;
+
+-- Task 3.10 W6c (W8 review): private helpers; fenced entry points only.
+DO $$ BEGIN
+  IF to_regprocedure('public.procurement_text_sensitive(text)') IS NOT NULL THEN
+    REVOKE ALL ON FUNCTION public.procurement_text_sensitive(text),
+      public.procurement_connector_approval_block(public.procurement_connector_revisions,text,text),
+      public.procurement_connector_eligibility(public.procurement_connector_revisions,text),
+      public.procurement_denomination_matches(uuid,public.procurement_connector_revisions) FROM PUBLIC, procurement_worker;
   END IF;
 END $$;
 

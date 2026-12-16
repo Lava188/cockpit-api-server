@@ -75,14 +75,36 @@ interface ReadPin {
 
 interface ClaimedTest {
   testId: string;
-  kind: 'CONNECTION' | 'CATALOG_PREVIEW';
+  // W6 follow-up: QUOTE and CATALOG_SYNC are Admin requests the worker runs so the Admin never contacts a supplier.
+  kind: 'CONNECTION' | 'CATALOG_PREVIEW' | 'QUOTE' | 'CATALOG_SYNC';
   environment: Environment;
   revisionId: string;
   digest: string;
   document: unknown;
   secretRef: string;
   target: SupplierTarget;
+  quantity: number | null;
+  sku: string | null;
+  offerCurrency: string | null;
+  walletId: string | null;
+  native: { currency: string; scale: number } | null;
 }
+
+// A refused Admin quote or sync request, with a fixed code (W6 follow-up).
+class RequestRefused extends Error {
+  constructor(readonly code: string) { super(code); }
+}
+
+// Vietnamese, short and plain: shown to the Admin for a refused quote or catalog sync request.
+const requestMessages: Record<string, string> = {
+  SUPPLIER_UNAVAILABLE: 'Không đọc được từ nhà cung cấp',
+  EMERGENCY_CONNECTION_STOP: 'Đang dừng khẩn mọi kết nối',
+  CONNECTOR_BINDING_REVOKED: 'Kết nối của tài khoản đã bị thu hồi',
+  QUOTE_UNUSABLE: 'Báo giá đã hết hạn',
+  CURRENCY_MISMATCH: 'Tiền tệ báo giá không khớp',
+  CREDIT_INSUFFICIENT: 'Không đủ coin đã nạp để định giá',
+  RESULT_REFUSED: 'Kết quả không hợp lệ',
+};
 
 // Vietnamese, short and plain: shown to the Admin in the catalog preview.
 const previewMessages: Record<string, string> = {
@@ -638,6 +660,7 @@ export class ProcurementWorker {
       [this.options.workerId, this.options.leaseSeconds]);
     if (!claim) return false;
     const signal = AbortSignal.any([this.hardStop.signal, AbortSignal.timeout(90_000)]);
+    if (claim.kind === 'QUOTE' || claim.kind === 'CATALOG_SYNC') return this.connectorRequest(claim, signal);
     let passed = false;
     let summary: Record<string, unknown> | null = null;
     let preview: { rows: unknown[]; errors: { code: string; message: string }[] } | null = null;
@@ -683,6 +706,74 @@ export class ProcurementWorker {
     }
     this.log('connector_tested', { test: claim.testId, kind: claim.kind, passed });
     return true;
+  }
+
+  // W6 follow-up: an Admin quote or catalog sync of a profiled supplier. The quote uses the pinned revision of the
+  // account's binding; a native quote is valued in VND with the coin lots (FIFO) and recorded as an ordinary
+  // procurement quote. The sync reads the catalog with the read-only executor and the database commits it against
+  // the snapshot start. Every attempt passes the emergency stop gate.
+  private async connectorRequest(claim: ClaimedTest, signal: AbortSignal): Promise<boolean> {
+    const pin: ProfilePin = { name: claim.target.connector, revisionId: claim.revisionId, document: claim.document,
+      digest: claim.digest, secretRef: claim.secretRef, environment: claim.environment };
+    const beforeAttempt: BeforeAttempt = async () => {
+      const block = await this.q<string | null>('SELECT public.procurement_connector_request_gate($1,$2) AS result',
+        [claim.testId, this.options.workerId]);
+      if (block) throw new GateClosed(block);
+    };
+    let ok = false;
+    let payload: Record<string, unknown>;
+    try {
+      if (claim.kind === 'QUOTE') {
+        if (!this.registry.forRevision) throw new ReadFailure('PROFILE_REGISTRY_MISSING', false);
+        const connector = this.registry.forRevision(pin);
+        const quote = await connector.quote(claim.target, claim.sku!, claim.quantity!, signal, beforeAttempt);
+        payload = { quote: await this.requestQuote(claim, quote) };
+        ok = true;
+      } else {
+        const listing = await this.readOnlyFor(pin, beforeAttempt).catalog(claim.target, signal);
+        payload = { items: listing.items.map(item => ({ ...item, unitMinor: item.unitMinor.toString() })) };
+        ok = true;
+      }
+    } catch (error) {
+      const reason = reasonOf(error);
+      const code = error instanceof RequestRefused ? error.code
+        : ['EMERGENCY_CONNECTION_STOP', 'CONNECTOR_BINDING_REVOKED'].includes(reason) ? reason : 'SUPPLIER_UNAVAILABLE';
+      this.log('connector_request_failed', { test: claim.testId, kind: claim.kind, reason: reasonOf(error) });
+      payload = { errors: [{ code, message: requestMessages[code] ?? requestMessages.SUPPLIER_UNAVAILABLE }] };
+    }
+    const finish = (good: boolean, body: Record<string, unknown>) => this.q<boolean>(
+      'SELECT public.procurement_connector_request_finish($1,$2,$3,$4) AS result',
+      [claim.testId, this.options.workerId, good, JSON.stringify(body)]);
+    try { await finish(ok, payload); }
+    catch (error) {
+      this.log('connector_request_result_refused', { test: claim.testId, reason: reasonOf(error) });
+      await finish(false, { errors: [{ code: 'RESULT_REFUSED', message: requestMessages.RESULT_REFUSED }] });
+    }
+    this.log('connector_requested', { test: claim.testId, kind: claim.kind, ok });
+    return true;
+  }
+
+  // The supplier quote as an Admin quote: VND terms (valued from coin when native) plus the native evidence.
+  private async requestQuote(claim: ClaimedTest, quote: SupplierQuote) {
+    const common = { ref: quote.quoteRef, observedAt: quote.observedAt.toISOString(), expiresAt: quote.expiresAt.toISOString(),
+      validitySeconds: quote.validitySeconds };
+    if (quote.expiresAt.getTime() <= Date.now()) throw new RequestRefused('QUOTE_UNUSABLE');
+    if (!claim.native) {
+      if (quote.currency !== claim.offerCurrency) throw new RequestRefused('CURRENCY_MISMATCH');
+      return { ...common, unitMinor: quote.unitMinor.toString(), feeMinor: quote.feeMinor.toString(),
+        discountMinor: quote.discountMinor.toString(), totalMinor: quote.totalMinor.toString(), currency: quote.currency, native: null };
+    }
+    if (quote.currency !== claim.native.currency || quote.totalMinor <= 0n) throw new RequestRefused('CURRENCY_MISMATCH');
+    const valued = await this.q<{ ok: boolean; vndMinor?: string }>('SELECT public.procurement_credit_value($1,$2) AS result',
+      [claim.walletId, quote.totalMinor.toString()]);
+    if (!valued.ok) throw new RequestRefused('CREDIT_INSUFFICIENT');
+    const total = BigInt(valued.vndMinor!);
+    const quantity = BigInt(claim.quantity!);
+    const unit = total / quantity;
+    return { ...common, unitMinor: unit.toString(), feeMinor: (total - unit * quantity).toString(), discountMinor: '0',
+      totalMinor: total.toString(), currency: claim.offerCurrency,
+      native: { currency: quote.currency, scale: claim.native.scale, unitMinor: quote.unitMinor.toString(),
+        feeMinor: quote.feeMinor.toString(), discountMinor: quote.discountMinor.toString(), totalMinor: quote.totalMinor.toString() } };
   }
 
   async tick() {

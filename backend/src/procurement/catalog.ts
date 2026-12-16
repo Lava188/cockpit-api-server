@@ -5,9 +5,7 @@ import { auditedMutation, businessError } from '../admin/mutation.js';
 import * as v from '../admin/validation.js';
 import { ConnectorRegistry, type CatalogTarget } from './connector.js';
 import { ProcurementRefusal, procurementReasons } from './errors.js';
-import type { ProfilePin } from './profile/profiled-connector.js';
-import { ReadOnlyExecutor } from './profile/read-only.js';
-import { createProfileTransport } from './profile/registry.js';
+import { queueRefusal } from './admin.js';
 
 // Task 3.8: supplier catalog, catalog-backed offers, daily spend cap and manual purchases.
 // Every write goes through an audited SECURITY DEFINER function; the Backend never purchases here.
@@ -87,9 +85,6 @@ function refuse(error: unknown): never {
 @Injectable()
 export class ProcurementCatalog {
   private registry?: ConnectorRegistry;
-  // Task 3.10: read-only executor for suppliers with a connector profile (replaceable in tests).
-  readOnly: (pin: ProfilePin) => Pick<ReadOnlyExecutor, 'catalog'> =
-    pin => new ReadOnlyExecutor({ ...createProfileTransport(process.env), ...pin });
   constructor(private readonly db: AdminDatabase) {}
 
   private connectors() {
@@ -181,26 +176,26 @@ export class ProcurementCatalog {
     if (!target) throw new NotFoundException();
     if (target.purchaseMode !== 'API') throw new ProcurementRefusal('MANUAL_SUPPLIER');
     if (target.emergencyStop) throw new ProcurementRefusal('EMERGENCY_CONNECTION_STOP');
-    // Task 3.10: a supplier with a connector profile is read only through its READ-capable binding (read-only
-    // executor, no create). The snapshot start time still guards the commit (CATALOG_SNAPSHOT_STALE).
+    // Task 3.10: a supplier with a connector profile is read only through its READ-capable binding. W6 follow-up:
+    // the Admin process never contacts a profiled supplier; the sync is queued for the procurement worker, which
+    // reads the catalog with the read-only executor and commits it against the snapshot start time. Poll
+    // GET /admin/procurement/connectors/tests/:requestId; the finished request carries result.sync.
     const pinRows = await this.db.pool.query('SELECT public.procurement_catalog_pin($1,$2) AS result', [actor, supplier])
       .catch(businessError);
-    const read = pinRows.rows[0]?.result as { pinned: boolean; pin?: { revisionId: string; digest: string; document: unknown;
-      secretRef: string; environment: CatalogTarget['environment']; account: string; wallet: string } | null };
-    let listing;
+    const read = pinRows.rows[0]?.result as { pinned: boolean } | undefined;
     if (read?.pinned) {
-      const pin = read.pin;
-      if (!pin) throw new ProcurementRefusal('CONNECTOR_NOT_APPROVED');
-      try {
-        listing = await this.readOnly({ name: target.connector, revisionId: pin.revisionId, document: pin.document, digest: pin.digest,
-          secretRef: pin.secretRef, environment: pin.environment })
-          .catalog({ ...target, account: pin.account, wallet: pin.wallet } as CatalogTarget, AbortSignal.timeout(15000));
-      } catch { throw new ProcurementRefusal('SUPPLIER_CATALOG_UNAVAILABLE', 503); }
-    } else {
-      if (!this.connectors().configured.includes(target.connector)) throw new ProcurementRefusal('CONNECTOR_NOT_CONFIGURED', 503);
-      try { listing = await this.connectors().get(target.connector).catalog(target, AbortSignal.timeout(15000)); }
-      catch { throw new ProcurementRefusal('SUPPLIER_CATALOG_UNAVAILABLE', 503); }
+      return auditedMutation(this.db, actor, 'procurement.catalog.sync.request', 'procurement_supplier', async c => {
+        const queued = (await c.query('SELECT public.procurement_catalog_sync_request($1,$2) AS result', [actor, supplier])
+          .catch(queueRefusal)).rows[0].result as { requestId: string; state: string };
+        const result = { pending: true as const, kind: 'CATALOG_SYNC' as const, requestId: queued.requestId, state: queued.state,
+          pollPath: `/admin/procurement/connectors/tests/${queued.requestId}` };
+        return { id: supplier, result, metadata: { supplierId: supplier, requestId: queued.requestId } };
+      });
     }
+    if (!this.connectors().configured.includes(target.connector)) throw new ProcurementRefusal('CONNECTOR_NOT_CONFIGURED', 503);
+    let listing;
+    try { listing = await this.connectors().get(target.connector).catalog(target, AbortSignal.timeout(15000)); }
+    catch { throw new ProcurementRefusal('SUPPLIER_CATALOG_UNAVAILABLE', 503); }
     const items = listing.items.map(item => ({ ...item, unitMinor: item.unitMinor.toString() }));
     return this.mutate(actor, 'procurement.catalog.sync', 'procurement_supplier', async c => {
       const result = (await c.query('SELECT public.procurement_sync_catalog($1,$2,$3,$4) AS result',

@@ -229,7 +229,7 @@ DO $$ BEGIN
       public.procurement_connector_detail(uuid,uuid),
       public.procurement_native_wallet_declare(uuid,uuid,text,integer),
       public.procurement_credit_topup(uuid,uuid,jsonb),
-      public.procurement_credit_correction(uuid,uuid,bigint,bigint,text),
+      public.procurement_credit_correction(uuid,uuid,uuid,bigint,bigint,text),
       public.procurement_credit_manual_debit(uuid,uuid,uuid,bigint),
       public.procurement_credit_summary(uuid,uuid),
       public.procurement_job_connector(uuid),
@@ -280,6 +280,24 @@ DO $$ BEGIN
       public.procurement_recheck_pin(text),
       public.procurement_connector_test_claim(text,integer),
       public.procurement_connector_test_finish(uuid,text,boolean,jsonb,jsonb) TO procurement_worker;
+  END IF;
+END $$;
+
+-- Task 3.10 W6 follow-up: queued supplier quotes and catalog syncs, Admin credit actions on coin jobs.
+DO $$ BEGIN
+  IF to_regclass('public.procurement_credit_requests') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.procurement_credit_requests FROM PUBLIC, procurement_worker;
+    REVOKE ALL ON FUNCTION public.procurement_connector_request_limit(uuid),
+      public.procurement_connector_request_error(text),
+      public.procurement_resolution_coin(public.procurement_jobs,text,bigint,bigint),
+      public.procurement_connector_quote_request(uuid,uuid,uuid,integer),
+      public.procurement_catalog_sync_request(uuid,uuid),
+      public.procurement_credit_resolve(uuid,uuid,uuid,jsonb),
+      public.procurement_resolution_credit(uuid,uuid),
+      public.procurement_connector_request_finish(uuid,text,boolean,jsonb),
+      public.procurement_connector_request_gate(uuid,text) FROM PUBLIC, procurement_worker;
+    GRANT EXECUTE ON FUNCTION public.procurement_connector_request_finish(uuid,text,boolean,jsonb),
+      public.procurement_connector_request_gate(uuid,text) TO procurement_worker;
   END IF;
 END $$;
 

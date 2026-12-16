@@ -191,6 +191,7 @@ const labels: Record<string, string> = {
   // Task 3.10: profiled connectors and coin wallets.
   CREDENTIAL_REJECTED: 'Khoá API nhà cung cấp bị từ chối — kiểm tra và thay khoá',
   CREDIT_LOW: 'Coin sắp hết — cần nạp thêm',
+  CREDIT_HELD: 'Đơn đã đóng nhưng coin vẫn đang giữ — cần chốt trừ hoặc trả coin',
   CREDIT_INSUFFICIENT: 'Không đủ coin để mua',
   CREDIT_OVERRUN: 'Số coin bị trừ vượt mức đã giữ',
   CREDIT_VALUATION_CHANGED: 'Giá trị coin đã đổi, sẽ tính lại',

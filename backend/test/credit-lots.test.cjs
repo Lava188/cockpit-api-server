@@ -201,20 +201,29 @@ test('3.10 native credit lots: FIFO, exact rounding, reservations, settlement an
     const lot = await topup(w, 'K', 10000, coin(10), daysAgo(1));
     const job = await insertJob(w);
     await reserve(job, coin(6));
-    await assert.rejects(service.correct(actor, lot.id, { nativeDeltaMinor: '-' + coin(5), vndDelta: '0', reason: 'Lệch số dư' }), refusal('CREDIT_NEGATIVE'));
-    await assert.rejects(service.correct(actor, lot.id, { nativeDeltaMinor: '0', vndDelta: '-5000', reason: 'Lệch số dư' }), refusal('CREDIT_NEGATIVE'));
-    await assert.rejects(service.correct(actor, lot.id, { nativeDeltaMinor: '-' + coin(4), vndDelta: '0', reason: 'Lệch số dư' }), refusal('CREDIT_NEGATIVE'),
+    await assert.rejects(service.correct(actor, lot.id, { requestId: randomUUID(), nativeDeltaMinor: '-' + coin(5), vndDelta: '0', reason: 'Lệch số dư' }), refusal('CREDIT_NEGATIVE'));
+    await assert.rejects(service.correct(actor, lot.id, { requestId: randomUUID(), nativeDeltaMinor: '0', vndDelta: '-5000', reason: 'Lệch số dư' }), refusal('CREDIT_NEGATIVE'));
+    await assert.rejects(service.correct(actor, lot.id, { requestId: randomUUID(), nativeDeltaMinor: '-' + coin(4), vndDelta: '0', reason: 'Lệch số dư' }), refusal('CREDIT_NEGATIVE'),
       'no VND may stay on a lot without native units');
-    await assert.rejects(service.correct(actor, lot.id, { nativeDeltaMinor: '0', vndDelta: '0', reason: 'Không đổi' }), error => error.status === 400);
-    const fixed = await service.correct(actor, lot.id, { nativeDeltaMinor: coin(2), vndDelta: '0', reason: 'Nhà cung cấp tặng thêm' });
+    await assert.rejects(service.correct(actor, lot.id, { requestId: randomUUID(), nativeDeltaMinor: '0', vndDelta: '0', reason: 'Không đổi' }), error => error.status === 400);
+    const fixed = await service.correct(actor, lot.id, { requestId: randomUUID(), nativeDeltaMinor: coin(2), vndDelta: '0', reason: 'Nhà cung cấp tặng thêm' });
     assert.equal(fixed.nativeRemainingMinor, coin(6));
-    const drop = await service.correct(actor, lot.id, { nativeDeltaMinor: '-' + coin(6), vndDelta: '-4000', reason: 'Coin bị trừ ngoài hệ thống' });
+    const dropBody = { requestId: randomUUID(), nativeDeltaMinor: '-' + coin(6), vndDelta: '-4000', reason: 'Coin bị trừ ngoài hệ thống' };
+    const drop = await service.correct(actor, lot.id, dropBody);
     assert.equal(drop.nativeRemainingMinor, '0');
     assert.equal(drop.vndRemaining, '0');
+    // W6 follow-up: requestId is required; a replay with the same body returns the same entry (no second write,
+    // no second audit row) and a different body under the same requestId is refused.
+    await assert.rejects(service.correct(actor, lot.id, { nativeDeltaMinor: coin(1), vndDelta: '0', reason: 'Thiếu mã' }), error => error.status === 400);
+    const replay = await service.correct(actor, lot.id, dropBody);
+    assert.equal(replay.replayed, true);
+    assert.equal(String(replay.id), String(drop.id));
+    await assert.rejects(service.correct(actor, lot.id, { ...dropBody, vndDelta: '-3999' }), refusal('CREDIT_REQUEST_CONFLICT'));
+    await assert.rejects(service.correct(actor, lot.id, { ...dropBody, reason: 'Lý do khác' }), refusal('CREDIT_REQUEST_CONFLICT'));
     assert.equal(Number(await value(owner, "SELECT count(*) AS result FROM admin_audit_logs WHERE action='procurement.credit.correction'")), 2);
     // The database refuses a negative lot even when an entry is written directly.
-    await assert.rejects(owner.query(`INSERT INTO procurement_credit_entries(lot_id,kind,native_minor,vnd_minor,reason,actor)
-      VALUES($1,'CORRECTION',-1,0,'direct write',$2)`, [lot.id, actor]), /CREDIT_NEGATIVE/);
+    await assert.rejects(owner.query(`INSERT INTO procurement_credit_entries(lot_id,kind,native_minor,vnd_minor,reason,actor,request_id)
+      VALUES($1,'CORRECTION',-1,0,'direct write',$2,gen_random_uuid())`, [lot.id, actor]), /CREDIT_NEGATIVE/);
     // Releasing the reservation brings its units back.
     await release(job);
     const report = await summary(w);

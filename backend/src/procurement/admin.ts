@@ -56,13 +56,17 @@ export class ProcurementAdmin {
     const { rows } = await this.db.pool.query('SELECT public.procurement_quote_target($1,$2) AS result', [account, offer])
       .catch(businessError);
     const target = rows[0]?.result as (SupplierTarget & { emergencyStop: boolean; sku: string;
-      purchaseMode?: string; minQuantity?: number | null; maxQuantity?: number | null }) | null;
+      purchaseMode?: string; minQuantity?: number | null; maxQuantity?: number | null; pinned?: boolean }) | null;
     const sku = target?.sku;
     if (!target || !sku) throw new NotFoundException();
     if (target.emergencyStop) throw new ProcurementRefusal('EMERGENCY_CONNECTION_STOP');
     if (target.purchaseMode === 'MANUAL') throw new ProcurementRefusal('MANUAL_SUPPLIER');
     if (quantity < (target.minQuantity ?? 1) || quantity > (target.maxQuantity ?? 1000))
       throw new ProcurementRefusal('QUANTITY_OUT_OF_RANGE');
+    // W6 follow-up: a profiled account is quoted by the procurement worker (the only supplier egress for profiles).
+    // The request is queued and polled at GET /admin/procurement/connectors/tests/:requestId; the finished request
+    // carries the recorded quote (VND terms, native evidence for a coin wallet) in result.quote.
+    if (target.pinned) return this.queueQuote(actor, offer, account, quantity);
     // QA-01: the Backend reads quotes, so it needs PROCUREMENT_CONNECTORS too. A missing entry is reported as such.
     if (!this.connectors().configured.includes(target.connector)) throw new ProcurementRefusal('CONNECTOR_NOT_CONFIGURED', 503);
     let quote;
@@ -82,6 +86,16 @@ export class ProcurementAdmin {
         currency: quote.currency, supplierQuoteRef: quote.quoteRef, observedAt: quote.observedAt.toISOString(),
         expiresAt: quote.expiresAt.toISOString(), validitySeconds: quote.validitySeconds };
       return { id, result, metadata: { offerId: offer, accountId: account, quantity, totalMinor: result.totalMinor } };
+    });
+  }
+
+  private queueQuote(actor: string, offer: string, account: string, quantity: number) {
+    return auditedMutation(this.db, actor, 'procurement.quote.request', 'procurement_account', async c => {
+      const queued = (await c.query('SELECT public.procurement_connector_quote_request($1,$2,$3,$4) AS result',
+        [actor, account, offer, quantity]).catch(queueRefusal)).rows[0].result as { requestId: string; state: string };
+      const result = { pending: true as const, kind: 'QUOTE' as const, requestId: queued.requestId, state: queued.state,
+        pollPath: `/admin/procurement/connectors/tests/${queued.requestId}` };
+      return { id: account, result, metadata: { requestId: queued.requestId, offerId: offer, accountId: account, quantity } };
     });
   }
 
@@ -168,4 +182,13 @@ export class ProcurementController {
   @Post('policies') policy(@Req() r: AdminRequest, @Body() b: unknown) { return this.procurement.approvePolicy(r.admin.id, b); }
   @Post('policies/:policyId/revoke') revoke(@Req() r: AdminRequest, @Param('policyId') id: string) { return this.procurement.revokePolicy(r.admin.id, id); }
   @Post('controls') controls(@Req() r: AdminRequest, @Body() b: unknown) { return this.procurement.setControls(r.admin.id, b); }
+}
+
+// W6 follow-up: refusals of a queued supplier request (quote, catalog sync) keep their fixed code.
+const queueCodes = new Set(['EMERGENCY_CONNECTION_STOP', 'MANUAL_SUPPLIER', 'QUANTITY_OUT_OF_RANGE', 'CONNECTOR_NOT_APPROVED',
+  'CONNECTOR_BINDING_REVOKED', 'CONNECTOR_TEST_RATE_LIMITED']);
+export function queueRefusal(error: unknown): never {
+  const message = error instanceof Error ? error.message : '';
+  if (queueCodes.has(message)) throw new ProcurementRefusal(message, message === 'CONNECTOR_TEST_RATE_LIMITED' ? 429 : 409);
+  return businessError(error) as never;
 }

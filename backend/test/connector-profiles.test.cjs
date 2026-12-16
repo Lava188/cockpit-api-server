@@ -30,6 +30,7 @@ test('3.10 connector profiles, reviews, bindings and job pin', { timeout: 300000
   const service = new ConnectorsAdmin(db, fakeValidator());
   const noCreate = new ConnectorsAdmin(db, fakeValidator(capabilities({ create: false, quote: null, createDeduplicates: false, idempotencyWindowSeconds: 0 })));
   const call = (sql, args) => value(admin, sql, args);
+  const approve = (rev, scope, extra = {}) => service.review(actor, rev, { kind: 'APPROVED', environment: 'FIXTURE', scope, ...extra });
   const audits = async action => Number(await value(owner, 'SELECT count(*) AS result FROM admin_audit_logs WHERE action=$1', [action]));
 
   // Policies so jobs can be inserted for the fixture accounts.
@@ -158,7 +159,6 @@ test('3.10 connector profiles, reviews, bindings and job pin', { timeout: 300000
   });
 
   await t.test('approval prerequisites: fresh read test, read before create, create capability, confirm and evidence', async () => {
-    const approve = (rev, scope, extra = {}) => service.review(actor, rev, { kind: 'APPROVED', environment: 'FIXTURE', scope, ...extra });
     // rev1 has only a failed read test.
     await assert.rejects(approve(rev1, 'READ'), refusal('CONNECTOR_READ_TEST_REQUIRED'));
     // The Admin records read tests only for the fixture; the worker records sandbox and live ones.
@@ -289,9 +289,13 @@ test('3.10 connector profiles, reviews, bindings and job pin', { timeout: 300000
     const detail = await service.detail(actor, profileId);
     assert.deepEqual(detail.revisions.find(r => r.id === rev2).approvals.FIXTURE, { read: false, create: false });
     await assert.rejects(service.review(actor, rev2, { kind: 'REVOKED', environment: 'FIXTURE', scope: 'CREATE' }), refusal('CONNECTOR_NOT_APPROVED'));
-    // Re-approving read does not bring back the earlier create approval.
-    await service.review(actor, rev2, { kind: 'APPROVED', environment: 'FIXTURE', scope: 'READ' });
-    assert.deepEqual((await service.detail(actor, profileId)).revisions.find(r => r.id === rev2).approvals.FIXTURE, { read: true, create: false });
+    const revoked = detail.revisions.find(r => r.id === rev2);
+    const blocked = { ok: false, reason: 'CONNECTOR_REVISION_REVOKED' };
+    assert.deepEqual(revoked.eligibility.approveRead, blocked);
+    assert.deepEqual(revoked.eligibility.approveCreate, blocked);
+    await assert.rejects(approve(rev2, 'READ'), refusal('CONNECTOR_REVISION_REVOKED'));
+    await assert.rejects(approve(rev2, 'CREATE', { confirm: true, evidenceRef: 'reports/fixture.md' }),
+      refusal('CONNECTOR_REVISION_REVOKED'));
   });
 
   await t.test('privileges: non-admin actors refused, Gateway runtime and worker cannot reach Admin entry points', async () => {
@@ -351,6 +355,8 @@ test('3.10 connector profiles, reviews, bindings and job pin', { timeout: 300000
     for (const evidenceRef of ['sk-live-abcdef', 'ticket sk_test_12345', 'Bearer abcdef', 'proof 9f8e7d6c5b4a39281706f5e4d3c2b1a0ffeeddcc']) {
       await assert.rejects(create({ evidenceRef }), error => refusal('SENSITIVE_TEXT')(error) && error.getStatus() === 400, evidenceRef);
     }
+    await assert.rejects(create({ evidence: { note: 'sk-key-in-review-note' } }), refusal('SENSITIVE_TEXT'));
+    await assert.rejects(create({ evidenceRef: 'AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGh' }), refusal('SENSITIVE_TEXT'));
     const approved = await create({ evidenceRef: 'reports/W6-wiring.md task_3.10 ' + randomUUID() });
     assert.equal(approved.replayed, false);
     const meta = (await owner.query(`SELECT metadata FROM admin_audit_logs WHERE action='procurement.connector.review.approved'
@@ -376,7 +382,14 @@ test('3.10 connector profiles, reviews, bindings and job pin', { timeout: 300000
     const lot = await topup({});
     await assert.rejects(service.correct(actor, lot.id, { requestId: randomUUID(), nativeDeltaMinor: '1', vndDelta: '0',
       reason: 'sk_live_abcdefgh' }), refusal('SENSITIVE_TEXT'));
-    const bound = await service.activateBinding(actor, { accountId: acct, revisionId: rev2, secretRef: 'sky.partner-key', scope: 'READ' });
+    const other = await value(owner, "INSERT INTO procurement_suppliers(code,name,connector,environment) VALUES('notes-test','Notes','sky','FIXTURE') RETURNING id AS result");
+    const fresh = (await service.create(actor, { supplierId: other, document: doc(51) })).revision.id;
+    await service.review(actor, fresh, { kind: 'READ_TEST_PASSED', environment: 'FIXTURE' });
+    await approve(fresh, 'READ');
+    const otherWallet = await value(owner, "INSERT INTO procurement_wallets(supplier_id,external_ref,currency,minor_scale) VALUES($1,'w-notes','VND',0) RETURNING id AS result", [other]);
+    await service.declareNative(actor, otherWallet, { currency: 'COIN', scale: 6 });
+    const otherAccount = await value(owner, "INSERT INTO procurement_accounts(supplier_id,wallet_id,external_ref,label) VALUES($1,$2,'notes','Notes') RETURNING id AS result", [other, otherWallet]);
+    const bound = await service.activateBinding(actor, { accountId: otherAccount, revisionId: fresh, secretRef: 'sky.partner-key', scope: 'READ' });
     await assert.rejects(service.revokeBinding(actor, bound.id, { reason: 'leaked Bearer xyz' }), refusal('SENSITIVE_TEXT'));
   });
 

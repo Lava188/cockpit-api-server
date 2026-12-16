@@ -66,6 +66,7 @@ export const connectorRefusalMessages = {
   CREDIT_REQUEST_CONFLICT: 'Mã yêu cầu đã dùng cho nội dung khác',
   SENSITIVE_TEXT: 'Nội dung trông giống khoá bí mật — không lưu',
   CONNECTOR_DENOMINATION_MISMATCH: 'Đơn vị tiền của ví khác với hồ sơ kết nối',
+  CONNECTOR_REVISION_REVOKED: 'Phiên bản đã bị thu hồi quyền đọc; cần tạo phiên bản mới',
   CONNECTOR_ALREADY_APPROVED: 'Phiên bản đã được duyệt',
 } as const satisfies Partial<Record<ProcurementReason, string>>;
 type ConnectorRefusal = keyof typeof connectorRefusalMessages;
@@ -254,7 +255,8 @@ export class ConnectorsAdmin {
     return auditedMutation(this.db, actor, 'procurement.credit.topup', 'procurement_credit_lot', async c => {
       const result = await call(c, 'SELECT public.procurement_credit_topup($1,$2,$3) AS result', [actor, walletId, JSON.stringify(fields)]);
       return { id: result.id, result, replayed: result.replayed,
-        metadata: { walletId, topupRef: fields.topupRef, vndPaid: fields.vndPaid, nativeCreditedMinor: fields.nativeCreditedMinor } };
+        metadata: { walletId, topupRef: fields.topupRef, vndPaid: fields.vndPaid, nativeCreditedMinor: fields.nativeCreditedMinor,
+          evidenceRefLength: fields.evidenceRef.length } };
     });
   }
 

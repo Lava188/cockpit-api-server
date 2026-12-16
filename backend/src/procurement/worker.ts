@@ -42,6 +42,8 @@ interface JobPin {
   bindingId?: string;
   revisionId?: string;
   digest?: string;
+  credentialVersion?: string | null;
+  capabilities?: { currency: string; minorScale: number };
   document?: unknown;
   secretRef?: string;
   environment?: Environment;
@@ -57,6 +59,7 @@ type ProfiledOrder = SupplierOrder & { deliverySuppressed?: boolean };
 interface DispatchQuote {
   ref: string; totalMinor: string; unitMinor: string; feeMinor: string; discountMinor: string; currency: string; expiresAt: string;
   native?: NativeQuote;
+  scale?: number;
 }
 
 interface NativeQuote { currency: string; scale: number; unitMinor: string; feeMinor: string; discountMinor: string; totalMinor: string }
@@ -156,6 +159,8 @@ interface ClaimedJob {
   target: SupplierTarget & { emergencyStop: boolean };
   offer: { id: string; sku: string; currency: string };
   replay?: boolean;
+  credentialVersion?: string | null;
+  credentialRotated?: boolean;
   supplierOrderId?: string | null;
   // Task 3.10: refund-suppression flag of the latest order read (profiled connectors).
   deliverySuppressed?: boolean;
@@ -276,8 +281,19 @@ export class ProcurementWorker {
 
   // Every attempt of a profiled call, including the profile's own retries, passes the database gate. For a create
   // this is the last check before the request leaves: binding ACTIVE, scope CREATE, CREATE approval still in force.
-  private hook(job: ClaimedJob): BeforeAttempt {
-    return async (operation: OperationName) => { await this.gate(job, gateKind(operation, job)); };
+  private hook(job: ClaimedJob, connector?: ProfiledConnector | null): BeforeAttempt {
+    return async (operation: OperationName) => {
+      if (connector && job.credentialVersion) await this.checkCredential(connector, job);
+      await this.gate(job, gateKind(operation, job));
+    };
+  }
+
+  private async checkCredential(connector: ProfiledConnector, job: ClaimedJob) {
+    const current = await connector.credentialVersion(job.target).catch(() => null);
+    if (!current || current !== job.credentialVersion) {
+      job.credentialRotated = true;
+      throw new GateClosed('CREDENTIAL_ROTATED');
+    }
   }
 
   private readOnlyFor(pin: ProfilePin, beforeAttempt?: BeforeAttempt): ReadOnlyExecutor {
@@ -301,13 +317,6 @@ export class ProcurementWorker {
     if (!moved) await this.release(job, this.retryDelay(job), reason);
   }
 
-  // Native charge of a coin job settled FIFO to its exact VND cost (null when nothing was charged).
-  private charge(job: ClaimedJob, native: bigint) {
-    return this.q<{ ok: boolean; vndMinor?: string | null; reason?: string }>(
-      'SELECT public.procurement_credit_charge($1,$2,$3,$4) AS result',
-      [job.jobId, this.options.workerId, job.fencing, native.toString()]);
-  }
-
   async process(job: ClaimedJob) {
     this.log('claimed', { job: job.jobId, action: job.action, state: job.state, fencing: job.fencing });
     let connector: JobConnector;
@@ -320,6 +329,7 @@ export class ProcurementWorker {
       await this.release(job, this.retryDelay(job), (job.action === 'DISPATCH' ? 'PRE_DISPATCH_' : 'CONNECTOR_') + reason);
       return;
     }
+    job.credentialVersion = connector.pin.credentialVersion;
     if (job.action === 'DISPATCH') {
       const outcome = await this.dispatch(connector, job);
       if (outcome !== 'RECONCILE') return;
@@ -337,9 +347,9 @@ export class ProcurementWorker {
   // total is exact; the unit is its floor per item and the rounding remainder is a fee, so
   // unit × quantity + fee − discount = total holds and the existing VND checks apply unchanged. The native
   // breakdown travels along as evidence and is what the create sends. Null when the lots cannot cover it.
-  private async nativeQuote(job: ClaimedJob, pin: JobPin, quote: SupplierQuote): Promise<DispatchQuote | null> {
+  private async nativeQuote(job: ClaimedJob, walletId: string, scale: number, quote: SupplierQuote): Promise<DispatchQuote | null> {
     const valued = await this.q<{ ok: boolean; vndMinor?: string; availableNativeMinor?: string }>(
-      'SELECT public.procurement_credit_value($1,$2) AS result', [pin.walletId, quote.totalMinor.toString()]);
+      'SELECT public.procurement_credit_value($1,$2) AS result', [walletId, quote.totalMinor.toString()]);
     if (!valued.ok) {
       this.log('credit_insufficient', { job: job.jobId, needed: quote.totalMinor.toString(), available: valued.availableNativeMinor });
       await this.q('SELECT public.procurement_credit_short($1,$2,$3,$4) AS result',
@@ -351,7 +361,7 @@ export class ProcurementWorker {
     const unit = total / quantity;
     return { ref: quote.quoteRef, totalMinor: total.toString(), unitMinor: unit.toString(), feeMinor: (total - unit * quantity).toString(),
       discountMinor: '0', currency: job.currency, expiresAt: quote.expiresAt.toISOString(),
-      native: { currency: quote.currency, scale: pin.native!.scale, unitMinor: quote.unitMinor.toString(),
+      native: { currency: quote.currency, scale, unitMinor: quote.unitMinor.toString(),
         feeMinor: quote.feeMinor.toString(), discountMinor: quote.discountMinor.toString(), totalMinor: quote.totalMinor.toString() } };
   }
 
@@ -359,7 +369,8 @@ export class ProcurementWorker {
     const target = job.target;
     const { base, profiled, pin } = c;
     const native = pin.native;
-    const hook = this.hook(job);
+    const denomination = pin.capabilities;
+    const hook = this.hook(job, profiled);
     let quoteInfo: DispatchQuote;
     // R2-07: Buyer terms and newly valid stock are rechecked before any supplier read, so a failing quote or
     // balance read never keeps a Buyer waiting while stock exists. prepare_dispatch repeats it atomically.
@@ -368,18 +379,23 @@ export class ProcurementWorker {
       'SELECT public.procurement_prepare_dispatch($1,$2,$3,$4,NULL,NULL) AS result',
       [job.jobId, this.options.workerId, job.fencing, this.approved()]);
     if (!precheck.ok) { await this.refused(job, precheck); return 'DONE'; }
+    if (native && !denomination) {
+      await this.release(job, this.retryDelay(job), 'PRE_DISPATCH_CONNECTOR_DENOMINATION_MISMATCH');
+      return 'DONE';
+    }
     try {
+      if (profiled) job.credentialVersion = await profiled.credentialVersion(target);
       const quote: SupplierQuote = await this.read(job, 'quote', s => profiled
         ? profiled.quote(target, job.offer.sku, job.quantity, s, hook) : base.quote(target, job.offer.sku, job.quantity, s));
       await this.observe(job, 'QUOTE', { quoteRef: quote.quoteRef, totalMinor: quote.totalMinor, currency: quote.currency,
-        observedAt: quote.observedAt, expiresAt: quote.expiresAt });
-      if (quote.currency !== (native?.currency ?? job.currency) || quote.expiresAt.getTime() <= Date.now()
+        scale: denomination?.minorScale, observedAt: quote.observedAt, expiresAt: quote.expiresAt });
+      if (quote.currency !== (denomination?.currency ?? job.currency) || quote.expiresAt.getTime() <= Date.now()
         || (native && quote.totalMinor <= 0n)) {
         await this.release(job, this.retryDelay(job), 'QUOTE_UNUSABLE');
         return 'DONE';
       }
-      if (native) {
-        const valued = await this.nativeQuote(job, pin, quote);
+      if (native && denomination) {
+        const valued = await this.nativeQuote(job, pin.walletId, denomination.minorScale, quote);
         if (!valued) return 'DONE';
         quoteInfo = valued;
       } else {
@@ -387,9 +403,11 @@ export class ProcurementWorker {
           feeMinor: quote.feeMinor.toString(), discountMinor: quote.discountMinor.toString(), currency: quote.currency,
           expiresAt: quote.expiresAt.toISOString() };
       }
+      quoteInfo.scale = denomination?.minorScale;
       const balance: SupplierBalance = await this.read(job, 'balance', s => profiled ? profiled.balance(target, s, hook) : base.balance(target, s));
+      if (balance.currency !== (denomination?.currency ?? job.currency)) throw new ReadFailure('BALANCE_DENOMINATION_MISMATCH', false);
       await this.observe(job, 'BALANCE', { availableMinor: balance.availableMinor, currency: balance.currency,
-        observedAt: balance.observedAt, reflected: balance.reflectedReferences.length });
+        scale: denomination?.minorScale, observedAt: balance.observedAt, reflected: balance.reflectedReferences.length });
       // A coin wallet's supplier balance is native evidence only; the VND balance and spendable never count it.
       const recorded = native
         ? await this.q('SELECT public.procurement_record_native_balance($1,$2,$3,$4,$5,$6) AS result',
@@ -405,7 +423,7 @@ export class ProcurementWorker {
       return 'DONE';
     }
     const connectorInfo = { name: base.name, revision: base.revision, endpoint: base.endpoint,
-      idempotent: base.idempotentCreate, windowSeconds: String(base.idempotencyWindowSeconds) };
+      credentialVersion: job.credentialVersion, idempotent: base.idempotentCreate, windowSeconds: String(base.idempotencyWindowSeconds) };
     if (this.stopping || !await this.extend(job)) {
       if (this.stopping) await this.release(job, 0, 'WORKER_STOPPING');
       return 'DONE';
@@ -436,44 +454,58 @@ export class ProcurementWorker {
     let order: ProfiledOrder | null = null;
     const quote = job.dispatchQuote;
     // R2-06: the gate rechecks every send condition for this kind of send right before the side effect.
-    try { await this.gate(job, job.replay ? 'replay' : 'create'); }
-    catch (error) { return this.notSent(job, reasonOf(error)); }
+    try {
+      if (c.profiled) await this.checkCredential(c.profiled, job);
+      await this.gate(job, job.replay ? 'replay' : 'create');
+    } catch (error) {
+      if (job.replay && reasonOf(error) === 'CREDENTIAL_ROTATED') {
+        await this.review(job, 'CREDENTIAL_ROTATED');
+        return 'DONE';
+      }
+      return this.notSent(job, reasonOf(error));
+    }
     if (!quote) throw new Error('Dispatch quote missing');
     // A coin job sends the native amount in the native currency: the ceiling is the native quote total.
     const native = quote.native;
+    if (c.pin.capabilities && ((native?.currency ?? quote.currency) !== c.pin.capabilities.currency
+      || (native?.scale ?? quote.scale) !== c.pin.capabilities.minorScale)) {
+      await this.review(job, 'CONNECTOR_DENOMINATION_MISMATCH');
+      return 'DONE';
+    }
+    const approvedQuoteTotal = BigInt(native?.totalMinor ?? quote.totalMinor);
     const request = {
       reference: job.reference, correlationId: job.correlationId, sku: job.offer.sku, quantity: job.quantity,
-      maxTotalMinor: BigInt(native ? native.totalMinor : job.maxTotalMinor), currency: native ? native.currency : job.currency,
-      quoteRef: quote.ref, expectedTotalMinor: BigInt(native ? native.totalMinor : quote.totalMinor),
+      maxTotalMinor: c.profiled || native ? approvedQuoteTotal : BigInt(job.maxTotalMinor),
+      currency: native?.currency ?? quote.currency, quoteRef: quote.ref, expectedTotalMinor: approvedQuoteTotal,
     };
     let credential = false;
     let review: string | null = null;
     try {
-      order = c.profiled ? await c.profiled.create(job.target, request, this.signal(), this.hook(job), { replay: job.replay === true })
+      order = c.profiled ? await c.profiled.create(job.target, request, this.signal(), this.hook(job, c.profiled), { replay: job.replay === true })
         : await c.base.create(job.target, request, this.signal());
       outcome = order.found ? 'ACCEPTED' : 'UNKNOWN';
     } catch (error) {
+      // W9 wraps errors from a replay's final gate as inconclusive. Preserve the worker's credential decision.
+      if (job.replay && job.credentialRotated) {
+        await this.review(job, 'CREDENTIAL_ROTATED');
+        return 'DONE';
+      }
       // The profile runs the hook before the request leaves and never retries a create: a closed gate means
       // nothing was sent.
       if (error instanceof GateClosed) {
         this.log('create_blocked', { job: job.jobId, reason: error.reason });
         return this.notSent(job, error.reason);
       }
-      outcome = error instanceof DefinitiveRejection ? 'REJECTED_FINAL' : 'UNKNOWN';
+      outcome = error instanceof DefinitiveRejection && (!c.profiled || !job.replay) ? 'REJECTED_FINAL' : 'UNKNOWN';
       credential = error instanceof SupplierCredentialRejected;
       if (error instanceof ReviewRequiredOutcome) review = error.reason;
       if (!(error instanceof DefinitiveRejection) && !(error instanceof UncertainOutcome)) this.log('create_error', { job: job.jobId });
     }
     if (order?.orderId) job.supplierOrderId = order.orderId;
     if (order?.deliverySuppressed !== undefined) job.deliverySuppressed = order.deliverySuppressed;
-    let charged = order?.chargedMinor?.toString() ?? null;
-    if (native && order?.found && order.chargedMinor !== undefined && order.chargedMinor !== null) {
-      const settled = await this.charge(job, order.chargedMinor);
-      if (settled.ok) charged = settled.vndMinor ?? null;
-      else { charged = null; review = settled.reason ?? 'CHARGE_CONFLICT'; }
-    }
+    const charged = order?.found ? order.chargedMinor?.toString() ?? null : null;
     await this.observe(job, 'CREATE', { outcome, orderId: order?.orderId ?? null, status: order?.status ?? null,
-      chargedMinor: charged, nativeChargedMinor: native ? order?.chargedMinor ?? null : undefined,
+      chargedMinor: native ? undefined : charged, nativeChargedMinor: native ? charged : undefined,
       quoteRef: quote.ref, expectedTotalMinor: quote.totalMinor }).catch(() => undefined);
     const recorded = await this.q<{ ok: boolean; state?: string }>(
       'SELECT public.procurement_record_dispatch($1,$2,$3,$4,$5,$6,$7) AS result',
@@ -481,7 +513,7 @@ export class ProcurementWorker {
     this.log('dispatched', { job: job.jobId, outcome, recorded: recorded.ok });
     if (credential) await this.credentialRejected(job);
     if (recorded.ok && review) { await this.review(job, review); return 'DONE'; }
-    return recorded.ok && outcome !== 'REJECTED_FINAL' ? 'RECONCILE' : 'DONE';
+    return recorded.ok && recorded.state !== 'RECONCILE_REVIEW' && outcome !== 'REJECTED_FINAL' ? 'RECONCILE' : 'DONE';
   }
 
   // Task 3.10: with a persisted supplier order id and a profile that declares ORDER_ID, look the order up by id;
@@ -490,7 +522,7 @@ export class ProcurementWorker {
     const profiled = c.profiled;
     if (!profiled) return this.read(job, 'lookup', s => c.base.lookup(job.target, job.reference, s));
     const modes = lookupModes(c.pin.document);
-    const hook = this.hook(job);
+    const hook = this.hook(job, profiled);
     const orderId = job.supplierOrderId;
     // W9: the pinned SKU and quantity (and our reference) let the profile check the order's echoed evidence.
     const context = { sku: job.offer.sku, quantity: job.quantity };
@@ -505,30 +537,24 @@ export class ProcurementWorker {
     for (let round = 0; round < 3; round++) {
       let order: ProfiledOrder;
       try {
+        if (c.profiled) await this.checkCredential(c.profiled, job);
         const pending = this.lookupOrder(c, job);
         if (!pending) { await this.review(job, 'LOOKUP_UNSUPPORTED'); return; }
         order = await pending;
       } catch (error) {
+        if (job.credentialRotated) {
+          await this.review(job, 'CREDENTIAL_ROTATED');
+          return;
+        }
         if (error instanceof ReviewRequiredOutcome) { await this.review(job, error.reason); return; }
         if (error instanceof SupplierCredentialRejected) await this.credentialRejected(job);
         await this.observe(job, 'ERROR', { phase: 'lookup', reason: reasonOf(error) }).catch(() => undefined);
         await this.release(job, this.retryDelay(job), 'LOOKUP_' + reasonOf(error));
         return;
       }
-      if (order.orderId) job.supplierOrderId = order.orderId;
-      if (order.deliverySuppressed !== undefined) job.deliverySuppressed = order.deliverySuppressed;
-      let charged = order.chargedMinor?.toString() ?? null;
-      if (native && order.found && order.chargedMinor !== undefined && order.chargedMinor !== null) {
-        const settled = await this.charge(job, order.chargedMinor);
-        if (!settled.ok) {
-          // Overrun or a charge different from the settled one: keep every hold for review.
-          if (settled.reason !== 'LEASE_LOST') await this.review(job, settled.reason ?? 'CHARGE_CONFLICT');
-          return;
-        }
-        charged = settled.vndMinor ?? null;
-      }
+      const charged = order.found ? order.chargedMinor?.toString() ?? null : null;
       await this.observe(job, 'LOOKUP', { found: order.found, orderId: order.orderId ?? null, status: order.status ?? null,
-        chargedMinor: charged, nativeChargedMinor: native ? order.chargedMinor ?? null : undefined });
+        chargedMinor: native ? undefined : charged, nativeChargedMinor: native ? charged : undefined });
       const decision = await this.q<{ action: string; reason?: string }>(
         'SELECT public.procurement_record_lookup($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result',
         [job.jobId, this.options.workerId, job.fencing, order.found, order.orderId ?? null, order.status ?? null,
@@ -544,6 +570,8 @@ export class ProcurementWorker {
       if (decision.action === 'STOP') { this.log('reconcile_stopped', { job: job.jobId, reason: decision.reason }); return; }
       if (decision.action === 'WAIT') { await this.release(job, this.retryDelay(job), decision.reason ?? null); return; }
       if (decision.action !== 'FETCH') return;
+      if (order.orderId) job.supplierOrderId = order.orderId;
+      if (order.deliverySuppressed !== undefined) job.deliverySuppressed = order.deliverySuppressed;
       await this.fetch(c, job, order);
       return;
     }
@@ -553,7 +581,7 @@ export class ProcurementWorker {
   private async fetch(c: JobConnector, job: ClaimedJob, order: ProfiledOrder) {
     let delivered: { resources: DeliveredResource[]; complete: boolean };
     const profiled = c.profiled;
-    const hook = this.hook(job);
+    const hook = this.hook(job, profiled);
     const orderId = order.orderId ?? job.supplierOrderId;
     try {
       // Task 3.10: a profiled supplier delivers by the persisted order id, with the refund-suppression flag of
@@ -564,6 +592,10 @@ export class ProcurementWorker {
         : profiled ? profiled.deliveries(job.target, job.reference, s, hook, { sku: job.offer.sku, quantity: job.quantity })
           : c.base.deliveries(job.target, job.reference, s));
     } catch (error) {
+      if (job.credentialRotated) {
+        await this.review(job, 'CREDENTIAL_ROTATED');
+        return;
+      }
       if (error instanceof SupplierCredentialRejected) await this.credentialRejected(job);
       await this.release(job, this.retryDelay(job), 'DELIVERIES_' + reasonOf(error));
       return;
@@ -675,7 +707,7 @@ export class ProcurementWorker {
     };
     try {
       const executor = this.readOnlyFor({ name: claim.target.connector, revisionId: claim.revisionId, document: claim.document,
-        digest: claim.digest, secretRef: claim.secretRef, environment: claim.environment });
+        digest: claim.digest, secretRef: claim.secretRef, environment: claim.environment }, this.testHook(claim));
       if (claim.kind === 'CONNECTION') {
         const operations = await executor.testConnection(claim.target, signal);
         summary = { operations: operations.map(o => ({ operation: o.operation, ok: o.ok, httpClass: o.httpStatusClass,
@@ -712,6 +744,14 @@ export class ProcurementWorker {
     return true;
   }
 
+  private testHook(claim: ClaimedTest): BeforeAttempt {
+    return async () => {
+      const block = await this.q<string | null>('SELECT public.procurement_connector_request_gate($1,$2) AS result',
+        [claim.testId, this.options.workerId]);
+      if (block) throw new ReadFailure(block, false);
+    };
+  }
+
   // W6 follow-up: an Admin quote or catalog sync of a profiled supplier. The quote uses the pinned revision of the
   // account's binding; a native quote is valued in VND with the coin lots (FIFO) and recorded as an ordinary
   // procurement quote. The sync reads the catalog with the read-only executor and the database commits it against
@@ -719,11 +759,7 @@ export class ProcurementWorker {
   private async connectorRequest(claim: ClaimedTest, signal: AbortSignal): Promise<boolean> {
     const pin: ProfilePin = { name: claim.target.connector, revisionId: claim.revisionId, document: claim.document,
       digest: claim.digest, secretRef: claim.secretRef, environment: claim.environment };
-    const beforeAttempt: BeforeAttempt = async () => {
-      const block = await this.q<string | null>('SELECT public.procurement_connector_request_gate($1,$2) AS result',
-        [claim.testId, this.options.workerId]);
-      if (block) throw new GateClosed(block);
-    };
+    const beforeAttempt = this.testHook(claim);
     let ok = false;
     let payload: Record<string, unknown>;
     try {

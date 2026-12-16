@@ -99,7 +99,7 @@ export class ProcurementResolutions {
       const result = await call(c, 'SELECT public.procurement_resolve($1,$2,$3,$4) AS result',
         [actor, job, requestId, JSON.stringify(fields)]);
       // Notes and evidence references stay in the immutable resolution record, not in the audit metadata.
-      return { id: job, result, replayed: result.replayed, metadata: { resolutionId: result.id, action, outcome: result.outcome,
+      return { id: job, result, replayed: result.replayed, metadata: { resolutionId: result.id, action, outcome: result.outcome, evidenceRefLength: fields.evidence.ref.length,
         ...(fields.chargeMinor !== null && { chargeMinor: fields.chargeMinor }),
         ...(fields.nativeChargeMinor !== null && { nativeChargeMinor: fields.nativeChargeMinor }) } };
     });

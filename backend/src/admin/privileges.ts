@@ -480,6 +480,42 @@ const hardeningFunctions = [
 ] as const;
 const hardeningTables = ['procurement_pilot_buyers','procurement_alert_recipients','procurement_alerts','procurement_alert_schedule',
   'procurement_resolutions','procurement_job_sources'];
+const connectorFunctions = [
+  ['public.procurement_connector_secret_free(jsonb)',null,false],
+  ['public.procurement_connector_capabilities_valid(jsonb)',null,false],
+  ['public.procurement_connector_hosts_valid(text[])',null,false],
+  ['public.procurement_connector_approved(uuid,text,text)',null,false],
+  ['public.procurement_guard_binding()',null,false],
+  ['public.procurement_job_pin_connector()',null,false],
+  ['public.procurement_connector_revision_json(public.procurement_connector_revisions,boolean)',null,false],
+  ['public.procurement_connector_insert_revision(uuid,uuid,integer,jsonb,text,integer,text,jsonb,text[])',null,false],
+  ['public.procurement_connector_review_insert(uuid,public.procurement_connector_revisions,text,text,text,jsonb,boolean,text)',null,false],
+  ['public.procurement_connector_binding_json(public.procurement_account_bindings)',null,false],
+  ['public.procurement_credit_entry_guard()',null,false],
+  ['public.procurement_credit_lock(uuid)',null,false],
+  ['public.procurement_credit_lot_balances(uuid)',null,false],
+  ['public.procurement_credit_allocate(uuid,bigint)',null,false],
+  ['public.procurement_credit_job_wallet(uuid)',null,false],
+  ['public.procurement_credit_job_state(uuid)',null,false],
+  ['public.procurement_connector_profile_create(uuid,uuid,jsonb,text,integer,text,jsonb,text[])','admin',true],
+  ['public.procurement_connector_revision_add(uuid,uuid,integer,jsonb,text,integer,text,jsonb,text[])','admin',true],
+  ['public.procurement_connector_review_record(uuid,uuid,text,text,text,jsonb,boolean,text)','admin',true],
+  ['public.procurement_connector_binding_activate(uuid,uuid,uuid,text,text)','admin',true],
+  ['public.procurement_connector_binding_revoke(uuid,uuid,text)','admin',true],
+  ['public.procurement_connector_list(uuid)','admin',true],
+  ['public.procurement_connector_detail(uuid,uuid)','admin',true],
+  ['public.procurement_native_wallet_declare(uuid,uuid,text,integer)','admin',true],
+  ['public.procurement_credit_topup(uuid,uuid,jsonb)','admin',true],
+  ['public.procurement_credit_correction(uuid,uuid,bigint,bigint,text)','admin',true],
+  ['public.procurement_credit_manual_debit(uuid,uuid,uuid,bigint)','admin',true],
+  ['public.procurement_credit_summary(uuid,uuid)','admin',true],
+  ['public.procurement_job_connector(uuid)','worker',true],
+  ['public.procurement_connector_read_test_record(uuid,text,boolean,jsonb)','worker',true],
+  ['public.procurement_credit_reserve(uuid,bigint)','worker',true],
+  ['public.procurement_credit_settle(uuid,bigint)','worker',true],
+  ['public.procurement_credit_release(uuid)','worker',true],
+] as const;
+const connectorTables = ['procurement_native_wallets','procurement_connector_profiles','procurement_connector_revisions','procurement_connector_reviews','procurement_account_bindings','procurement_credit_lots','procurement_credit_entries'];
 
 export function validateAdminPrivileges(pool: Queryable, requireTelegram = false, requirePayments = false, requireSelfService = false) {
   return validatePrivileges(pool,'admin',adminPolicy,requireTelegram,requirePayments,requireSelfService);
@@ -507,7 +543,9 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
   const sepayMigration='049_sepay_checkout.sql';
   const supplierCatalogMigration='050_supplier_catalog.sql';
   const hardeningMigration='051_procurement_hardening.sql';
-  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) THEN checksum END AS checksum,
+  const connectorMigration='052_connector_profiles.sql';
+  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) THEN checksum END AS checksum,
+    to_regclass('public.procurement_connector_profiles') IS NOT NULL AS connector_schema,
     to_regclass('public.procurement_alerts') IS NOT NULL AS hardening_schema,
     to_regclass('public.procurement_catalog_items') IS NOT NULL AS supplier_catalog_schema,
     to_regclass('public.sepay_orders') IS NOT NULL OR to_regprocedure('public.sepay_checkout(text,jsonb)') IS NOT NULL AS sepay_schema,
@@ -525,8 +563,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
       OR to_regprocedure('public.telegram_customer_orders(bigint,bigint,text,text,integer)') IS NOT NULL AS self_service_schema
     FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
-      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration,pilotMigration,settlementMigration,procurementMigration,sepayMigration,supplierCatalogMigration,hardeningMigration]);
+      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration,pilotMigration,settlementMigration,procurementMigration,sepayMigration,supplierCatalogMigration,hardeningMigration,connectorMigration]);
   const identityApplied=migrations.rows.some(row=>row.version===identityMigration);
   if (requireTelegram || identityApplied || migrations.rows.some(row=>row.identity_table)) {
     if (!identityApplied || !migrations.rows[0].identity_table) {
@@ -584,6 +622,11 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
     if (!hardeningApplied || !supplierCatalogApplied) throw new Error('Procurement hardening requires migration 051');
     sourceMigrations.push(hardeningMigration);
   }
+  const connectorApplied=migrations.rows.some(row=>row.version===connectorMigration);
+  if (connectorApplied || migrations.rows.some(row=>row.connector_schema)) {
+    if (!connectorApplied || !hardeningApplied) throw new Error('Connector profiles require migration 052');
+    sourceMigrations.push(connectorMigration);
+  }
   if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 040');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
@@ -601,6 +644,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
     ...(sepayApplied ? sepayTables : []),
     ...(supplierCatalogApplied ? supplierCatalogTables : []),
     ...(hardeningApplied ? hardeningTables : []),
+    ...(connectorApplied ? connectorTables : []),
   ];
   tables.push(...telegramProtectedTables);
   if (identityApplied) {
@@ -664,7 +708,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
   ];
   const ownFunctions: ReadonlyArray<readonly [string, string|null, boolean]> = [
     ...functions, ...(procurementApplied ? procurementFunctions : []), ...(sepayApplied ? sepayFunctions : []),
-    ...(supplierCatalogApplied ? supplierCatalogFunctions : []), ...(hardeningApplied ? hardeningFunctions : [])];
+    ...(supplierCatalogApplied ? supplierCatalogFunctions : []), ...(hardeningApplied ? hardeningFunctions : []),
+    ...(connectorApplied ? connectorFunctions : [])];
   const result=await pool.query(`
     WITH expected AS (SELECT * FROM unnest($1::text[],$2::boolean[],$3::boolean[]) AS f(signature,allowed,definer))
     SELECT 1 FROM expected e LEFT JOIN pg_proc p ON p.oid=to_regprocedure(e.signature)
@@ -728,12 +773,23 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
         ('public.procurement_jobs','procurement_job_window_guard','public.procurement_job_window_guard()'),
         ('public.procurement_job_sources','procurement_job_source_immutable','public.catalog_forbid_history_change()'),
         ('public.procurement_policies','procurement_policy_vnd','public.procurement_guard_policy_vnd()')
-      ) AS hardening_guards WHERE $2)
+      ) AS hardening_guards WHERE $2
+      UNION ALL SELECT * FROM (VALUES
+        ('public.procurement_native_wallets','procurement_native_wallet_immutable','public.catalog_forbid_history_change()'),
+        ('public.procurement_connector_profiles','procurement_connector_profile_immutable','public.catalog_forbid_history_change()'),
+        ('public.procurement_connector_revisions','procurement_connector_revision_immutable','public.catalog_forbid_history_change()'),
+        ('public.procurement_connector_reviews','procurement_connector_review_immutable','public.catalog_forbid_history_change()'),
+        ('public.procurement_account_bindings','procurement_account_binding_immutable','public.procurement_guard_binding()'),
+        ('public.procurement_jobs','procurement_job_connector_pin','public.procurement_job_pin_connector()'),
+        ('public.procurement_credit_lots','procurement_credit_lot_immutable','public.catalog_forbid_history_change()'),
+        ('public.procurement_credit_entries','procurement_credit_entry_immutable','public.catalog_forbid_history_change()'),
+        ('public.procurement_credit_entries','procurement_credit_entry_guard','public.procurement_credit_entry_guard()')
+      ) AS connector_guards WHERE $3)
     SELECT 1 FROM expected e
     LEFT JOIN pg_trigger t ON t.tgrelid=to_regclass(e.relation) AND t.tgname=e.trigger_name
     WHERE t.oid IS NULL OR t.tgenabled NOT IN ('O','A') OR t.tgfoid<>to_regprocedure(e.signature)
     LIMIT 1
-  `,[supplierCatalogApplied,hardeningApplied]);
+  `,[supplierCatalogApplied,hardeningApplied,connectorApplied]);
   if (triggers.rowCount) throw new Error('Application privilege validation requires active Source identity and commerce guards');
   if (paymentApplied) {
     const evidenceGuard=await pool.query(`SELECT 1 FROM pg_trigger WHERE tgrelid='public.telegram_payment_observations'::regclass

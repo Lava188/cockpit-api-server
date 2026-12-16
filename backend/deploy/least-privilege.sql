@@ -779,4 +779,45 @@ DO $$ BEGIN
   END IF;
 END $$;
 
+-- Task 3.10 connector profiles, bindings and native credit lots: no table access; only SECURITY DEFINER entry points.
+DO $$ BEGIN
+  IF to_regclass('public.procurement_connector_profiles') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.procurement_native_wallets, public.procurement_connector_profiles, public.procurement_connector_revisions, public.procurement_connector_reviews, public.procurement_account_bindings, public.procurement_credit_lots, public.procurement_credit_entries FROM PUBLIC, gateway_runtime;
+    REVOKE ALL ON SEQUENCE public.procurement_connector_reviews_id_seq, public.procurement_credit_entries_id_seq FROM PUBLIC, gateway_runtime;
+    REVOKE ALL ON FUNCTION public.procurement_connector_secret_free(jsonb),
+      public.procurement_connector_capabilities_valid(jsonb),
+      public.procurement_connector_hosts_valid(text[]),
+      public.procurement_connector_approved(uuid,text,text),
+      public.procurement_guard_binding(),
+      public.procurement_job_pin_connector(),
+      public.procurement_connector_revision_json(public.procurement_connector_revisions,boolean),
+      public.procurement_connector_insert_revision(uuid,uuid,integer,jsonb,text,integer,text,jsonb,text[]),
+      public.procurement_connector_review_insert(uuid,public.procurement_connector_revisions,text,text,text,jsonb,boolean,text),
+      public.procurement_connector_binding_json(public.procurement_account_bindings),
+      public.procurement_credit_entry_guard(),
+      public.procurement_credit_lock(uuid),
+      public.procurement_credit_lot_balances(uuid),
+      public.procurement_credit_allocate(uuid,bigint),
+      public.procurement_credit_job_wallet(uuid),
+      public.procurement_credit_job_state(uuid),
+      public.procurement_connector_profile_create(uuid,uuid,jsonb,text,integer,text,jsonb,text[]),
+      public.procurement_connector_revision_add(uuid,uuid,integer,jsonb,text,integer,text,jsonb,text[]),
+      public.procurement_connector_review_record(uuid,uuid,text,text,text,jsonb,boolean,text),
+      public.procurement_connector_binding_activate(uuid,uuid,uuid,text,text),
+      public.procurement_connector_binding_revoke(uuid,uuid,text),
+      public.procurement_connector_list(uuid),
+      public.procurement_connector_detail(uuid,uuid),
+      public.procurement_native_wallet_declare(uuid,uuid,text,integer),
+      public.procurement_credit_topup(uuid,uuid,jsonb),
+      public.procurement_credit_correction(uuid,uuid,bigint,bigint,text),
+      public.procurement_credit_manual_debit(uuid,uuid,uuid,bigint),
+      public.procurement_credit_summary(uuid,uuid),
+      public.procurement_job_connector(uuid),
+      public.procurement_connector_read_test_record(uuid,text,boolean,jsonb),
+      public.procurement_credit_reserve(uuid,bigint),
+      public.procurement_credit_settle(uuid,bigint),
+      public.procurement_credit_release(uuid) FROM PUBLIC, gateway_runtime;
+  END IF;
+END $$;
+
 COMMIT;

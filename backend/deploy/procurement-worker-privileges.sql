@@ -193,7 +193,8 @@ DO $$ BEGIN
       public.procurement_resolution_detail(uuid,uuid),
       public.procurement_job_source_target(uuid,uuid,integer,text),
       public.procurement_import_job_source(uuid,uuid,integer,uuid,text,text,timestamptz,integer,bytea,bytea,bytea,text,text,text[],text),
-      public.procurement_resolve(uuid,uuid,uuid,jsonb) FROM PUBLIC, procurement_worker;
+      public.procurement_resolve(uuid,uuid,uuid,jsonb),
+      public.procurement_job_window_guard() FROM PUBLIC, procurement_worker;
     REVOKE ALL ON TABLE public.procurement_resolutions, public.procurement_job_sources FROM PUBLIC, procurement_worker;
   END IF;
 END $$;

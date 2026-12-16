@@ -291,6 +291,10 @@ test('3.9 procurement hardening', { timeout: 300000 }, async t => {
     await owner.query("DELETE FROM procurement_alerts");
     await act(a, { action: 'RELOOKUP' });
     assert.equal((await row(a)).relookup_left, 3);
+    // Review fix: an expired window stops connector reads even under a still-live lease.
+    await owner.query("UPDATE procurement_jobs SET lease_owner='w-late',lease_expires_at=clock_timestamp()+interval '1 minute',relookup_until=clock_timestamp()-interval '1 second' WHERE id=$1", [a]);
+    assert.equal(await value(owner, "SELECT procurement_gate($1,'w-late',fencing,'lookup') AS result FROM procurement_jobs WHERE id=$1", [a]), 'RELOOKUP_EXPIRED');
+    await owner.query("UPDATE procurement_jobs SET lease_owner=NULL,lease_expires_at=NULL WHERE id=$1", [a]);
     await owner.query("UPDATE procurement_jobs SET relookup_until=clock_timestamp()-interval '1 second' WHERE id=$1", [a]);
     await value(admin, 'SELECT procurement_set_controls($1,false,true,$2) AS result', [actor, 'test']);
     assert.equal(await newWorker('sweep').claim(), null);
@@ -307,12 +311,28 @@ test('3.9 procurement hardening', { timeout: 300000 }, async t => {
     await owner.query("UPDATE procurement_jobs SET lease_owner='w',lease_expires_at=clock_timestamp()+interval '1 minute' WHERE id=$1", [a]);
     await assert.rejects(act(a, { action: 'NOT_CHARGED', confirmNoCharge: true, evidence: balance }), { reason: 'LIVE_WORKER_LEASE' });
     await owner.query("UPDATE procurement_jobs SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", [a]);
+    // Review fix: a stored supplier report of a debit contradicts "not charged".
+    await owner.query(`INSERT INTO procurement_observations(job_id,kind,worker,fencing,lease_current,payload,digest)
+      VALUES ($1,'LOOKUP','w',1,false,'{"found":true,"chargedMinor":"1000"}','test-charge')`, [a]);
+    await assert.rejects(act(a, { action: 'NOT_CHARGED', confirmNoCharge: true, evidence: balance }), { reason: 'CHARGE_EVIDENCE_CONFLICT' });
+    await owner.query("ALTER TABLE procurement_observations DISABLE TRIGGER procurement_observation_immutable");
+    await owner.query("DELETE FROM procurement_observations WHERE digest='test-charge'");
+    await owner.query("ALTER TABLE procurement_observations ENABLE TRIGGER procurement_observation_immutable");
     const fencing = Number((await row(a)).fencing);
     const released = await act(a, { action: 'NOT_CHARGED', confirmNoCharge: true, evidence: balance });
     assert.deepEqual([released.state, released.outcome, released.hold.state], ['CLOSED', 'NOT_CHARGED', 'RELEASED']);
     assert.equal(Number((await row(a)).fencing), fencing + 1, 'an expired lease is fenced out');
     assert.equal((await row(a)).lease_owner, null);
     await assert.rejects(act(a, { action: 'RELOOKUP' }), { reason: 'ALREADY_RESOLVED' });
+    // Review fix: a worker from an earlier lease cannot append a receipt to a resolved job.
+    const attempt = (await owner.query('SELECT worker,fencing FROM procurement_attempts WHERE job_id=$1 ORDER BY fencing LIMIT 1', [a])).rows[0];
+    const ref = (await row(a)).reference;
+    const accountRef = await value(owner, 'SELECT a.external_ref AS result FROM procurement_accounts a JOIN procurement_jobs j ON j.account_id=a.id WHERE j.id=$1', [a]);
+    assert.equal(await value(owner, `SELECT procurement_store_delivery($1,$2,$3,$4,$5,'late-1',gen_random_uuid(),'SKU','acct','quota',
+      clock_timestamp()+interval '1 day','\\x01','\\x000000000000000000000000','\\x00000000000000000000000000000000','v1',repeat('a',64)) AS result`,
+      [a, attempt.worker, attempt.fencing, ref, accountRef]), false);
+    assert.equal(Number(await value(owner, 'SELECT count(*) AS result FROM procurement_deliveries WHERE job_id=$1', [a])), 0);
+    assert.deepEqual([(await row(a)).last_reason, (await row(a)).review_required], ['NOT_CHARGED', false]);
     assert.equal((await res.queue(actor, {})).items.length, 0);
     const detail = await res.detail(actor, a);
     assert.deepEqual(detail.actions.map(x => x.action), ['RELOOKUP', 'RELOOKUP', 'NOT_CHARGED']);
@@ -354,12 +374,28 @@ test('3.9 procurement hardening', { timeout: 300000 }, async t => {
     assert.match(await value(owner, 'SELECT supplier_reference AS result FROM source_intake WHERE source_id=$1', [saved.id]),
       new RegExp(':' + reference + ':1$'));
     assert.deepEqual((await res.detail(actor, c)).eligibleOrdinals, []);
+    await assert.rejects(act(c, { action: 'RELOOKUP' }), { reason: 'GOODS_ALREADY_LINKED' });
+    await assert.rejects(act(c, { action: 'GOODS_RECEIVED', chargeMinor: '0', evidence: { kind: 'OTHER', ref: 'x' } }), { reason: 'CHARGE_REQUIRED' });
     const received = await act(c, { action: 'GOODS_RECEIVED', chargeMinor: '900' });
     assert.deepEqual([received.outcome, received.hold.state, received.hold.actualMinor], ['GOODS_RECEIVED', 'SETTLED', '900']);
     assert.deepEqual((await owner.query('SELECT ordinal,state,source_id FROM procurement_job_items WHERE job_id=$1 ORDER BY ordinal', [c])).rows
       .map(x => [x.ordinal, x.state, x.source_id]), [[1, 'QUARANTINED', saved.id]]);
     // A resolved job is never claimed again.
     assert.equal(await newWorker('after').claim(), null);
+
+    // Review fix: a later different charge report never overwrites a known debit (e.g. zero after 1000).
+    const d = await stuck('880014');
+    await owner.query('UPDATE procurement_jobs SET charged_minor=1000 WHERE id=$1', [d]);
+    await owner.query('SELECT procurement_note_charge(j,0) FROM procurement_jobs j WHERE id=$1', [d]);
+    const conflicted = await row(d);
+    assert.deepEqual([conflicted.charged_minor, conflicted.last_reason, (await hold(d)).state], ['1000', 'CHARGE_CONFLICT', 'HELD']);
+    // Leaving the possibly-sent states always ends a relookup window.
+    await owner.query("UPDATE procurement_jobs SET state='UNKNOWN',relookup_until=clock_timestamp()+interval '5 minutes',relookup_left=2 WHERE id=$1", [d]);
+    await owner.query("UPDATE procurement_jobs SET state='RECONCILE_REVIEW' WHERE id=$1", [d]);
+    assert.deepEqual([(await row(d)).relookup_until, (await row(d)).relookup_left], [null, null]);
+    // Quote parts must add up: a fee cannot hide inside a total.
+    assert.equal(await value(owner, `SELECT procurement_quote_price_block(j,'{"unitMinor":"900","totalMinor":"900","feeMinor":"100","discountMinor":"0"}') AS result
+      FROM procurement_jobs j WHERE id=$1`, [d]), 'QUOTE_ARITHMETIC_MISMATCH');
   });
 
   await t.test('051 startup validation accepts the deployed grants and rejects drift', async () => {

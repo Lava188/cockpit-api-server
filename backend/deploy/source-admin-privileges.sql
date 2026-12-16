@@ -951,7 +951,8 @@ DO $$ BEGIN
       public.procurement_resolution_detail(uuid,uuid),
       public.procurement_job_source_target(uuid,uuid,integer,text),
       public.procurement_import_job_source(uuid,uuid,integer,uuid,text,text,timestamptz,integer,bytea,bytea,bytea,text,text,text[],text),
-      public.procurement_resolve(uuid,uuid,uuid,jsonb) FROM PUBLIC, source_admin;
+      public.procurement_resolve(uuid,uuid,uuid,jsonb),
+      public.procurement_job_window_guard() FROM PUBLIC, source_admin;
     REVOKE ALL ON TABLE public.procurement_resolutions, public.procurement_job_sources FROM PUBLIC, source_admin;
     GRANT EXECUTE ON FUNCTION public.procurement_alert_scan(),
       public.procurement_alert_claim(),

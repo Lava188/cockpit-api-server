@@ -471,6 +471,7 @@ const hardeningFunctions = [
   ['public.procurement_resolution_balances(public.procurement_jobs)',null,false],
   ['public.procurement_resolution_row(public.procurement_jobs)',null,false],
   ['public.procurement_resolution_close(public.procurement_jobs,text,bigint,boolean)',null,false],
+  ['public.procurement_job_window_guard()',null,false],
   ['public.procurement_resolution_queue(uuid,integer,timestamptz,uuid)','admin',true],
   ['public.procurement_resolution_detail(uuid,uuid)','admin',true],
   ['public.procurement_job_source_target(uuid,uuid,integer,text)','admin',true],
@@ -724,6 +725,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
         ('public.procurement_jobs','procurement_job_alert','public.procurement_job_alert()'),
         ('public.source_recheck_results','procurement_source_alert','public.procurement_source_alert()'),
         ('public.procurement_resolutions','procurement_resolution_immutable','public.catalog_forbid_history_change()'),
+        ('public.procurement_jobs','procurement_job_window_guard','public.procurement_job_window_guard()'),
         ('public.procurement_job_sources','procurement_job_source_immutable','public.catalog_forbid_history_change()'),
         ('public.procurement_policies','procurement_policy_vnd','public.procurement_guard_policy_vnd()')
       ) AS hardening_guards WHERE $2)

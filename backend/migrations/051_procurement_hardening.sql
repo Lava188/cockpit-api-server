@@ -114,7 +114,7 @@ LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
     'AWAITING_DELIVERY','AWAITING_CHARGE','WORKER_STOPPING','INTENT_CLOSED','ADMIN_CANCELLED','NOT_FOUND_UNPROVEN',
     'CONCURRENCY_CAP','BALANCE_STALE','PURCHASES_STOPPED','EMERGENCY_STOP','PRE_DISPATCH_EMERGENCY_STOP',
     'TERMS_CHANGED','BUYER_INACTIVE','SCOPE_CHANGED','PILOT_NOT_ALLOWED','STATE','RELOOKUP_ONLY',
-    'RELOOKUP_REQUESTED','GOODS_RECEIVED','SUPPLIER_DISPUTE','NOT_CHARGED']);
+    'RELOOKUP_REQUESTED','RELOOKUP_EXPIRED','GOODS_RECEIVED','SUPPLIER_DISPUTE','NOT_CHARGED']);
 $$;
 
 CREATE FUNCTION public.procurement_job_alert() RETURNS trigger
@@ -179,6 +179,12 @@ BEGIN
     OR coalesce(quote->>'totalMinor','') !~ '^[0-9]{1,18}$' THEN RETURN 'QUOTE_AMOUNT_MISSING'; END IF;
   IF (quote->>'unitMinor')::numeric>unit OR (quote->>'totalMinor')::numeric>unit::numeric*j.quantity THEN
     RETURN 'QUOTE_ABOVE_APPROVED_PRICE';
+  END IF;
+  -- Review fix: the parts must add up (unit × quantity + fee − discount = total), so a total cannot hide a fee.
+  IF coalesce(quote->>'feeMinor','0') !~ '^[0-9]{1,18}$' OR coalesce(quote->>'discountMinor','0') !~ '^[0-9]{1,18}$'
+    OR (quote->>'unitMinor')::numeric*j.quantity+coalesce(quote->>'feeMinor','0')::numeric
+      -coalesce(quote->>'discountMinor','0')::numeric<>(quote->>'totalMinor')::numeric THEN
+    RETURN 'QUOTE_ARITHMETIC_MISMATCH';
   END IF;
   RETURN NULL;
 END $$;
@@ -586,7 +592,7 @@ BEGIN
     RAISE EXCEPTION 'Invalid alert outcome' USING ERRCODE='22023';
   END IF;
   SELECT * INTO a FROM public.procurement_alerts WHERE id=alert_key FOR UPDATE;
-  IF a.id IS NULL OR a.status<>'PENDING' OR a.lease_token IS DISTINCT FROM token THEN RETURN false; END IF;
+  IF token IS NULL OR a.id IS NULL OR a.status<>'PENDING' OR a.lease_token IS DISTINCT FROM token THEN RETURN false; END IF;
   IF outcome='SENT' THEN
     UPDATE public.procurement_alerts SET status='SENT',telegram_message_id=message_id,lease_token=NULL,lease_until=NULL,
       last_error=NULL,finished_at=clock_timestamp() WHERE id=a.id;
@@ -736,6 +742,7 @@ END $$;
 ALTER TABLE public.procurement_jobs
   ADD COLUMN relookup_until timestamptz,
   ADD COLUMN relookup_left integer CHECK (relookup_left BETWEEN 0 AND 3),
+  ADD COLUMN relookup_fence bigint,
   ADD COLUMN resolution_outcome text CHECK (resolution_outcome IN ('GOODS_RECEIVED','SUPPLIER_DISPUTE','NOT_CHARGED')),
   ADD CONSTRAINT procurement_relookup_window CHECK ((relookup_until IS NULL)=(relookup_left IS NULL)),
   ADD CONSTRAINT procurement_resolution_closed CHECK (resolution_outcome IS NULL OR state='CLOSED');
@@ -1006,13 +1013,15 @@ BEGIN
     RAISE EXCEPTION 'Invalid resolution' USING ERRCODE='22023';
   END;
   IF charge<0 THEN RAISE EXCEPTION 'Invalid resolution' USING ERRCODE='22023'; END IF;
-  sum_digest := encode(sha256(convert_to(jsonb_build_object('actor',actor,'job',job_key,'action',act,'note',note_text,
-    'kind',ev_kind,'ref',ev_ref,'before',before_amt,'after',after_amt,'charge',charge,
-    'confirm',coalesce((fields->>'confirmNoCharge')::boolean,false))::text,'UTF8')),'hex');
-
   PERFORM public.commerce_lock();
   SELECT * INTO j FROM public.procurement_jobs WHERE id=job_key FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Procurement job not found' USING ERRCODE='P0002'; END IF;
+  -- The digest binds the request to the goods linked to the job (immutable once settled).
+  sum_digest := encode(sha256(convert_to(jsonb_build_object('actor',actor,'job',job_key,'action',act,'note',note_text,
+    'kind',ev_kind,'ref',ev_ref,'before',before_amt,'after',after_amt,'charge',charge,
+    'confirm',coalesce((fields->>'confirmNoCharge')::boolean,false),
+    'goods',CASE WHEN act='GOODS_RECEIVED' THEN (SELECT jsonb_agg(l.source_id ORDER BY l.ordinal)
+      FROM public.procurement_job_sources l WHERE l.job_id=job_key) END)::text,'UTF8')),'hex');
   -- Replay first: an identical retry returns the recorded result even though the job has moved on.
   SELECT * INTO prior FROM public.procurement_resolutions WHERE request_id=request_key;
   IF FOUND THEN
@@ -1032,13 +1041,24 @@ BEGIN
     IF charge IS NOT NULL OR before_amt IS NOT NULL OR after_amt IS NOT NULL THEN
       RAISE EXCEPTION 'Invalid resolution' USING ERRCODE='22023';
     END IF;
+    -- Goods the Admin already imported for this job must be settled, not raced by automatic delivery import.
+    IF linked>0 THEN RAISE EXCEPTION 'GOODS_ALREADY_LINKED' USING ERRCODE='55000'; END IF;
     UPDATE public.procurement_jobs SET state='UNKNOWN',review_required=true,last_reason='RELOOKUP_REQUESTED',
       next_attempt_at=clock_timestamp(),relookup_until=clock_timestamp()+interval '15 minutes',relookup_left=3,
-      lease_owner=NULL,lease_expires_at=NULL,fencing=fencing+1,updated_at=clock_timestamp()
+      lease_owner=NULL,lease_expires_at=NULL,fencing=fencing+1,relookup_fence=fencing+1,updated_at=clock_timestamp()
       WHERE id=j.id RETURNING * INTO j;
+    -- No Buyer deadline extension: a Buyer still waiting gets the standard notice; found goods go to stock.
+    WITH failed AS (UPDATE public.procurement_intents SET state='FAILED',reason='RECONCILE_REVIEW',updated_at=clock_timestamp()
+      WHERE id=j.intent_id AND state='OPEN' RETURNING *)
+    INSERT INTO public.procurement_outbox(intent_id,kind,bot_id,buyer_id)
+      SELECT id,'PREPARATION_FAILED',bot_id,buyer_id FROM failed WHERE kind='BUYER_DEMAND' ON CONFLICT DO NOTHING;
   ELSIF act='GOODS_RECEIVED' THEN
     IF charge IS NULL THEN RAISE EXCEPTION 'CHARGE_REQUIRED' USING ERRCODE='22023'; END IF;
     IF linked+received=0 THEN RAISE EXCEPTION 'GOODS_NOT_LINKED' USING ERRCODE='55000'; END IF;
+    IF charge=0 AND ev_kind='OTHER' THEN RAISE EXCEPTION 'CHARGE_REQUIRED' USING ERRCODE='22023'; END IF;
+    -- Every linked Source must still be usable at settlement.
+    IF EXISTS (SELECT 1 FROM public.procurement_job_sources l JOIN public.sources src ON src.id=l.source_id
+      WHERE l.job_id=j.id AND src.status<>'ACTIVE') THEN RAISE EXCEPTION 'SOURCE_VALIDATION_FAILED' USING ERRCODE='55000'; END IF;
     IF j.charged_minor IS NOT NULL AND j.charged_minor<>charge THEN RAISE EXCEPTION 'CHARGE_EVIDENCE_CONFLICT' USING ERRCODE='55000'; END IF;
     -- Received items are linked to the job; they stay QUARANTINED here and sell through normal inventory.
     INSERT INTO public.procurement_job_items(job_id,ordinal,state,supplier_item_id,source_id,reason)
@@ -1063,6 +1083,8 @@ BEGIN
     END IF;
     IF charge IS NOT NULL AND charge<>0 THEN RAISE EXCEPTION 'Invalid resolution' USING ERRCODE='22023'; END IF;
     IF coalesce(j.charged_minor,0)>0 OR linked+received>0 OR EXISTS (SELECT 1 FROM public.procurement_deliveries WHERE job_id=j.id)
+      OR EXISTS (SELECT 1 FROM public.procurement_observations o WHERE o.job_id=j.id AND o.kind IN ('CREATE','LOOKUP')
+        AND coalesce(o.payload->>'chargedMinor','') ~ '^[1-9][0-9]*$')
       OR EXISTS (SELECT 1 FROM public.procurement_balances b WHERE b.wallet_id=j.wallet_id
         AND b.observed_at>j.dispatch_prepared_at AND j.reference=ANY(b.reflected_references)) THEN
       RAISE EXCEPTION 'CHARGE_EVIDENCE_CONFLICT' USING ERRCODE='55000';
@@ -1097,7 +1119,8 @@ BEGIN
   -- while the emergency stop blocks connector calls.
   UPDATE public.procurement_jobs SET state='RECONCILE_REVIEW',review_required=true,last_reason='RELOOKUP_EXHAUSTED_REVIEW',
     relookup_until=NULL,relookup_left=NULL,lease_owner=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()
-  WHERE id IN (SELECT id FROM public.procurement_jobs WHERE relookup_until IS NOT NULL
+  WHERE id IN (SELECT x.id FROM public.procurement_jobs x WHERE x.relookup_until IS NOT NULL
+      AND EXISTS (SELECT 1 FROM public.procurement_holds h WHERE h.job_id=x.id AND h.state='HELD')
       AND (relookup_until<=clock_timestamp() OR relookup_left<=0)
       AND (lease_owner IS NULL OR lease_expires_at<=clock_timestamp()) LIMIT 20 FOR UPDATE SKIP LOCKED);
   SELECT * INTO STRICT controls FROM public.procurement_controls WHERE singleton;
@@ -1180,7 +1203,7 @@ BEGIN
     PERFORM public.procurement_note_charge(j,charged);
     UPDATE public.procurement_jobs SET supplier_order_id=order_ref,supplier_status=status,
       dispatched_at=coalesce(dispatched_at,clock_timestamp()) WHERE id=j.id RETURNING * INTO j;
-    IF charged=0 THEN
+    IF charged=0 AND j.charged_minor IS NOT DISTINCT FROM 0 THEN
       PERFORM public.procurement_close_rejected(j);
       RETURN '{"action":"STOP","reason":"SUPPLIER_REJECTED"}';
     END IF;
@@ -1233,6 +1256,108 @@ BEGIN
   RETURN true;
 END $$;
 
+
+-- Review fixes (Codex review 2026-12-16): charge evidence, receipt fencing, relookup read gate.
+CREATE OR REPLACE FUNCTION public.procurement_note_charge(j public.procurement_jobs, charged bigint) RETURNS void
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE known bigint;
+BEGIN
+  IF charged IS NULL THEN RETURN; END IF;
+  -- Review fix: a known charge is evidence. A different later report (for example a zero-charge rejection after
+  -- a debit) never overwrites it; the job keeps its hold and goes to review.
+  SELECT charged_minor INTO known FROM public.procurement_jobs WHERE id=j.id FOR UPDATE;
+  IF known IS NOT NULL AND known<>charged THEN
+    UPDATE public.procurement_jobs SET review_required=true,last_reason='CHARGE_CONFLICT',updated_at=clock_timestamp() WHERE id=j.id;
+    RETURN;
+  END IF;
+  UPDATE public.procurement_jobs SET charged_minor=charged,overrun=overrun OR charged>max_total_minor WHERE id=j.id;
+  UPDATE public.procurement_holds SET actual_minor=charged,updated_at=clock_timestamp() WHERE job_id=j.id;
+  IF charged>j.max_total_minor AND NOT (SELECT stop_new_purchases FROM public.procurement_controls WHERE singleton) THEN
+    UPDATE public.procurement_controls SET stop_new_purchases=true,reason='SUPPLIER_OVERRUN',updated_by=NULL,
+      updated_at=clock_timestamp() WHERE singleton;
+    INSERT INTO public.procurement_control_events(stop_new_purchases,emergency_connection_stop,reason)
+      SELECT true,emergency_connection_stop,'SUPPLIER_OVERRUN '||j.reference FROM public.procurement_controls WHERE singleton;
+  END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.procurement_store_delivery(job_key uuid, worker text, generation bigint, job_reference text,
+  supplier_account text, item_ref text, source_key uuid, item_sku text, account_ref text, quota_ref text, expires timestamptz,
+  encrypted bytea, iv bytea, tag bytea, encryption_version text, credential_digest text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  existing public.procurement_deliveries;
+  inserted boolean;
+BEGIN
+  IF job_key IS NULL OR worker IS NULL OR generation IS NULL OR job_reference IS NULL OR supplier_account IS NULL
+    OR item_ref IS NULL OR credential_digest IS NULL THEN RETURN false; END IF;
+  -- R2-03: appends for one job serialize on the job row, like import (which holds it while importing), so a
+  -- concurrent append always sees the winning receipt and a conflict is recorded before any import uses it.
+  PERFORM 1 FROM public.procurement_jobs WHERE id=job_key FOR UPDATE;
+  -- Task 3.9: nothing is written after an Admin resolution or a terminal state, nor from a lease issued
+  -- before the latest Admin relookup grant.
+  IF EXISTS (SELECT 1 FROM public.procurement_jobs WHERE id=job_key AND (resolution_outcome IS NOT NULL
+      OR state IN ('CLOSED','CANCELLED','REJECTED_FINAL') OR generation<coalesce(relookup_fence,0))) THEN
+    RETURN false;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.procurement_jobs j
+      JOIN public.procurement_accounts a ON a.id=j.account_id
+      JOIN public.procurement_attempts t ON t.job_id=j.id AND t.fencing=generation AND t.worker=procurement_store_delivery.worker
+      WHERE j.id=job_key AND j.reference=job_reference AND a.external_ref=supplier_account
+        AND j.dispatch_prepared_at IS NOT NULL) THEN RETURN false; END IF;
+  SELECT * INTO existing FROM public.procurement_deliveries WHERE job_id=job_key AND supplier_item_id=item_ref;
+  IF NOT FOUND THEN
+    INSERT INTO public.procurement_deliveries(job_id,supplier_item_id,source_id,sku,upstream_account,quota_resource,valid_until,
+      credential,nonce,auth_tag,key_version,fingerprint,recorded_by,recorded_fencing)
+    VALUES(job_key,item_ref,source_key,item_sku,account_ref,quota_ref,expires,encrypted,iv,tag,encryption_version,credential_digest,
+      worker,generation)
+    ON CONFLICT (job_id,supplier_item_id) DO NOTHING
+    RETURNING true INTO inserted;
+    IF inserted THEN RETURN true; END IF;
+    -- Lost a race anyway: compare with the row that won, in a fresh statement.
+    SELECT * INTO STRICT existing FROM public.procurement_deliveries WHERE job_id=job_key AND supplier_item_id=item_ref;
+  END IF;
+  IF (existing.sku,existing.upstream_account,existing.quota_resource,existing.valid_until,existing.fingerprint)
+    IS NOT DISTINCT FROM (item_sku,account_ref,quota_ref,expires,credential_digest::char(64)) THEN RETURN true; END IF;
+  INSERT INTO public.procurement_delivery_conflicts(job_id,supplier_item_id,fingerprint,recorded_by,recorded_fencing)
+    VALUES(job_key,item_ref,credential_digest,worker,generation) ON CONFLICT DO NOTHING;
+  -- A conflict that arrives after the item was imported cannot undo the import; it flags the job for review.
+  UPDATE public.procurement_jobs SET review_required=true,last_reason='RECEIPT_CONFLICT',updated_at=clock_timestamp()
+    WHERE id=job_key;
+  RETURN false;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.procurement_gate(job_key uuid, worker text, generation bigint, call_kind text) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  j public.procurement_jobs;
+  controls public.procurement_controls;
+BEGIN
+  IF call_kind IS NULL OR call_kind NOT IN ('quote','balance','create','replay','lookup','deliveries') THEN
+    RAISE EXCEPTION 'Invalid connector call' USING ERRCODE='22023';
+  END IF;
+  j := public.procurement_leased(job_key,worker,generation);
+  IF j.id IS NULL THEN RETURN 'LEASE_LOST'; END IF;
+  SELECT * INTO STRICT controls FROM public.procurement_controls WHERE singleton;
+  IF controls.emergency_connection_stop THEN RETURN 'EMERGENCY_STOP'; END IF;
+  -- Task 3.9: an Admin relookup window is enforced at every connector read, not only at claim.
+  IF j.relookup_until IS NOT NULL AND j.relookup_until<=clock_timestamp() THEN RETURN 'RELOOKUP_EXPIRED'; END IF;
+  IF call_kind IN ('create','replay') THEN RETURN public.procurement_send_block(j,call_kind); END IF;
+  RETURN NULL;
+END $$;
+
+-- Leaving the possibly-sent states always ends an Admin relookup window.
+CREATE FUNCTION public.procurement_job_window_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+  IF NEW.state NOT IN ('DISPATCH_PREPARED','DISPATCHED','PENDING','UNKNOWN','RECEIVED') THEN
+    NEW.relookup_until := NULL;
+    NEW.relookup_left := NULL;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER procurement_job_window_guard BEFORE UPDATE OF state ON public.procurement_jobs
+FOR EACH ROW EXECUTE FUNCTION public.procurement_job_window_guard();
+
 -- ---------------------------------------------------------------------------
 -- Privileges. Tables have no direct grants; every entry point is a definer function.
 -- ---------------------------------------------------------------------------
@@ -1251,7 +1376,7 @@ REVOKE ALL ON FUNCTION public.procurement_pilot_allowed(bigint,bigint),
   public.procurement_resolution_queue(uuid,integer,timestamptz,uuid), public.procurement_resolution_detail(uuid,uuid),
   public.procurement_job_source_target(uuid,uuid,integer,text),
   public.procurement_import_job_source(uuid,uuid,integer,uuid,text,text,timestamptz,integer,bytea,bytea,bytea,text,text,text[],text),
-  public.procurement_resolve(uuid,uuid,uuid,jsonb) FROM PUBLIC;
+  public.procurement_resolve(uuid,uuid,uuid,jsonb), public.procurement_job_window_guard() FROM PUBLIC;
 REVOKE ALL ON TABLE public.procurement_resolutions, public.procurement_job_sources FROM PUBLIC;
 
 DO $$ BEGIN

@@ -12,7 +12,8 @@ import { ProcurementRefusal, procurementReasons } from './errors.js';
 const actions = ['RELOOKUP', 'GOODS_RECEIVED', 'CHARGED_NO_GOODS', 'NOT_CHARGED'];
 const evidenceKinds = ['SUPPLIER_ORDER', 'TRANSACTION', 'BALANCE', 'OTHER'];
 const refusals = ['ALREADY_RESOLVED', 'LIVE_WORKER_LEASE', 'RELOOKUP_ACTIVE', 'JOB_NOT_RESOLVABLE', 'HOLD_NOT_HELD',
-  'RESOLUTION_REPLAY_MISMATCH', 'CHARGE_EVIDENCE_CONFLICT', 'BALANCE_EVIDENCE_REQUIRED', 'CHARGE_REQUIRED', 'GOODS_NOT_LINKED'];
+  'RESOLUTION_REPLAY_MISMATCH', 'CHARGE_EVIDENCE_CONFLICT', 'BALANCE_EVIDENCE_REQUIRED', 'CHARGE_REQUIRED', 'GOODS_NOT_LINKED',
+  'GOODS_ALREADY_LINKED', 'SOURCE_VALIDATION_FAILED'];
 
 const amount = (value: unknown, signed: boolean) => {
   if (value === undefined || value === null) return null;
@@ -58,7 +59,8 @@ export class ProcurementResolutions {
       const { items, more, totals } = row.result;
       const last = items[items.length - 1];
       return { items, totals, nextCursor: more && last
-        ? Buffer.from(`${new Date(last.holdCreatedAt).toISOString()}|${last.jobId}`).toString('base64url') : null };
+        // The database timestamp is kept verbatim (microseconds), so no row is skipped between pages.
+        ? Buffer.from(`${last.holdCreatedAt}|${last.jobId}`).toString('base64url') : null };
     } catch (error) { businessError(error); }
   }
 

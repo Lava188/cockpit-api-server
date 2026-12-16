@@ -94,9 +94,17 @@ export interface SecretScope {
 }
 
 export interface SecretResolver {
+  // Must refuse unless the deployment's scope registry allows this ref for scope.host, supplier and environment.
   resolve(secretRef: string, scope: SecretScope): Promise<string>;
+  // Stable non-secret identity of the credential value currently behind the ref (hex, 32 chars,
+  // e.g. first 128 bits of sha256 over a deployment salt + value). Pinned on the dispatch marker so that a
+  // replay or reconciliation never runs under a rotated credential (W8 review).
+  version?(secretRef: string, scope: SecretScope): Promise<string>;  // W9 makes this required
 }
 
 export interface ProfileTransport {
-  send(target: TransportTarget, request: RenderedRequest, secret: string, signal: AbortSignal): Promise<TransportResponse>;
+  // beforeWrite runs after DNS, connect and the TLS handshake complete and immediately before the first request
+  // byte is written. If it throws, nothing is written and the failure has sent=false (W8 review: final gate).
+  send(target: TransportTarget, request: RenderedRequest, secret: string, signal: AbortSignal,
+    beforeWrite?: () => Promise<void>): Promise<TransportResponse>;
 }

@@ -67,6 +67,7 @@ export const procurementErrors: Record<string, string> = {
   procurement_supplier_catalog_unavailable: "Không đọc được danh mục nhà cung cấp. Danh mục hiện tại được giữ nguyên.",
   procurement_quantity_out_of_range: "Số lượng nằm ngoài giới hạn mua của mặt hàng.",
   procurement_catalog_snapshot_stale: "Đã có lần đồng bộ mới hơn. Danh mục hiện tại được giữ nguyên.",
+  procurement_alert_recipient_disabled: "Chat ID đang tắt. Bật lại trước khi gửi thử.",
   procurement_purchase_ordinal_occupied: "Vị trí này của lần mua đã có nguồn khác. Hãy tải lại danh sách.",
 };
 export function sourceValidationMessage(code: unknown): string | undefined {
@@ -243,6 +244,9 @@ export class ApiClient {
       if ([409, 503].includes(response.status) && path.startsWith("/admin/procurement/")) {
         const body = await response.json().catch(() => null);
         const code = body?.error?.code;
+        if (path.startsWith("/admin/procurement/alerts/") && response.status === 409 &&
+          [code, body?.error?.reason, body?.reason].includes("ALERT_RECIPIENT_DISABLED"))
+          throw new ApiError(response.status, procurementErrors.procurement_alert_recipient_disabled, "ALERT_RECIPIENT_DISABLED");
         if (typeof code === "string" && Object.hasOwn(procurementErrors, code))
           throw new ApiError(response.status, procurementErrors[code], code);
       }

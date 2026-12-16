@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, App, Button, DatePicker, Form, Input, InputNumber, Modal, Select, Space, Table, Tag } from "antd";
+import { Alert, App, Button, DatePicker, Drawer, Form, Input, InputNumber, Modal, Select, Space, Table, Tag } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import dayjs, { type Dayjs } from "dayjs";
 import { ApiError, api, errorText } from "../../api/client";
@@ -8,10 +8,13 @@ import { QueryContent } from "../catalog/shared";
 import { RecordDetails, when } from "../commerce/shared";
 import { sourceKey } from "./data";
 import { batchSession } from "./batchSession";
+import { PolicyActions } from "./ProcurementPolicy";
+import { safeReasonCode, workerReason } from "./reasons";
+import { formatMoney } from "./SupplierCatalog";
 
 // Task 3.7 procurement view. Real Admin API only (/admin/procurement/*); no client-side data.
 interface Usage { exposure: number; buyerExposure: number; periodTotal: number; unsoldUnits: number }
-interface Account {
+export interface Account {
   id: string; supplier: string; supplierName: string; environment: string; account: string; label: string;
   walletId: string; wallet: string; currency: string; minorScale: number;
   policy: null | { id: string; revision: number; blocked: string | null; maxPerPurchaseMinor: string; maxPeriodTotalMinor: string;
@@ -19,7 +22,7 @@ interface Account {
     maxBatchQuantity: number; buyerDemandEnabled: boolean; periodTimezone: string; validUntil: string; offerIds: string[]; usage: Usage };
   balance: null | { availableMinor: string; observedAt: string; reflectedReferences: number };
 }
-interface Offer { id: string; supplier: string; sku: string; title: string; currency: string; minorScale: number;
+export interface Offer { id: string; supplier: string; sku: string; title: string; currency: string; minorScale: number;
   versions: { planVersionId: string; planName: string; version: number; stock: number | null;
     scope?: "SYNTHETIC_FIXTURE" | "PUBLIC"; byOrigin?: { manual: number; external: number } | null }[] | null }
 interface Job {
@@ -27,7 +30,7 @@ interface Job {
   state: string; supplier: string; account: string; sku: string; quantity: number; maxTotalMinor: string; currency: string;
   chargedMinor: string | null; overrun: boolean; reviewRequired: boolean; attempt: number; lookupAttempts: number;
   nextAttemptAt: string; leaseOwner: string | null; leaseExpiresAt: string | null; fencing: number; deadlineAt: string;
-  lastReason: string | null; supplierOrderId: string | null; createdAt: string; ageSeconds: number;
+  lastReason: string | null; supplierOrderId: string | null; createdAt: string; updatedAt: string; ageSeconds: number;
   buyer: null | { botId: string; buyerId: string; planVersionId: string; checkoutId: string | null };
   hold: null | { state: string; amountMinor: string; actualMinor: string | null };
   items: { total: number; pending: number; ready: number; importedNotAllocated: number; quarantined: number; duplicate: number; failed: number; missing: number };
@@ -54,30 +57,27 @@ interface Rechecks {
 interface Quote { id: string; accountId: string; offerId: string; quantity: number; unitMinor: string; feeMinor: string;
   discountMinor: string; totalMinor: string; currency: string; supplierQuoteRef: string; expiresAt: string; validitySeconds?: number | null }
 interface Selection { accountId: string; offerId: string; quantity: number }
-interface JobDetail { items: { ordinal: number; state: string; supplierItemId: string | null; sourceId: string | null;
-  validUntil: string | null; reason: string | null; sold: boolean | null }[]; excessDeliveries: number;
-  observations: { kind: string; worker: string; fencing: number; leaseCurrent: boolean; recordedAt: string }[] }
+interface JobDetail {
+  lastReason: string | null;
+  dispatchQuote: null | { ref: string; unitMinor: string; feeMinor: string; discountMinor: string; totalMinor: string; currency: string; expiresAt: string };
+  items: { ordinal: number; state: string; supplierItemId: string | null; sourceId: string | null;
+  validUntil: string | null; reason: string | null; sold: boolean | null; actualMinor: string | null }[]; excessDeliveries: number;
+  observations: { kind: string; worker: string; fencing: number; leaseCurrent: boolean; recordedAt: string; payload?: { reason?: string; orderId?: string; count?: number; found?: boolean } }[] }
 
 const states: Record<string, string> = {
-  REQUESTED: "Đã yêu cầu", BUDGET_HELD: "Đã giữ ngân sách", DISPATCH_PREPARED: "Chuẩn bị gửi", DISPATCHED: "Đã gửi",
+  REQUESTED: "Đã yêu cầu", BUDGET_HELD: "Đang giữ tiền", DISPATCH_PREPARED: "Chuẩn bị gửi", DISPATCHED: "Đã gửi",
   PENDING: "Đang chờ giao", UNKNOWN: "Chưa rõ kết quả", RECEIVED: "Đã nhận một phần", ELIGIBLE: "Đủ điều kiện bán",
   QUARANTINED: "Cách ly", REJECTED_FINAL: "Bị từ chối", CLOSED: "Đã đóng", CANCELLED: "Đã hủy",
-  RECONCILE_REVIEW: "Dừng đối soát tự động, chờ rà soát",
+  RECONCILE_REVIEW: "Cần đối soát",
   HELD: "Đang giữ", SETTLED: "Đã quyết toán", RELEASED: "Đã giải phóng", READY: "Sẵn sàng", DUPLICATE: "Trùng",
   FAILED: "Lỗi", MISSING: "Không giao", RUNNING: "Đang chạy", STOPPING: "Đang dừng", STOPPED: "Đã dừng",
 };
 const stateLabel = (value: string) => states[value] ?? value;
-const money = (minor: string | number | null | undefined, scale: number, currency: string) => {
-  if (minor === null || minor === undefined) return "—";
-  const value = BigInt(String(minor));
-  const negative = value < 0n;
-  const digits = (negative ? -value : value).toString().padStart(scale + 1, "0");
-  const whole = scale ? digits.slice(0, -scale) : digits;
-  return `${negative ? "-" : ""}${whole}${scale ? "." + digits.slice(-scale) : ""} ${currency}`;
-};
+const money = (minor: string | number | null | undefined, scale: number, currency: string) =>
+  formatMoney(minor == null ? minor : String(minor), scale, currency);
 const key = [sourceKey, "procurement"];
 
-export function Procurement() {
+export function Procurement({ onOfferReview }: { onOfferReview?: () => void }) {
   const client = useQueryClient();
   const revision = api.sessionRevision();
   const query = useQuery({
@@ -103,7 +103,7 @@ export function Procurement() {
     </> : query.data === undefined ? <p role="status">Đang tải…</p> : <>
       <Controls data={query.data} refresh={refresh} />
       <Workers data={query.data} />
-      <Accounts data={query.data} />
+      <Accounts data={query.data} onOfferReview={onOfferReview} />
       <SourceRechecks data={query.data} />
     </>}
     {/* R3-01: the batch confirmation session (selection, quote ID, max total, batch expiry and the outcome of the
@@ -165,7 +165,7 @@ function Workers({ data }: { data: Overview }) {
   </>;
 }
 
-function Accounts({ data }: { data: Overview }) {
+function Accounts({ data, onOfferReview }: { data: Overview; onOfferReview?: () => void }) {
   return <>
     <h3>Tài khoản, ví và chính sách</h3>
     <Table size="small" rowKey="id" pagination={false} dataSource={data.accounts} scroll={{ x: 900 }}
@@ -173,11 +173,13 @@ function Accounts({ data }: { data: Overview }) {
       columns={[
         { title: "Nhà cung cấp", render: (_, a) => `${a.supplierName} · ${a.environment}` },
         { title: "Tài khoản / ví", render: (_, a) => `${a.account} / ${a.wallet}` },
-        { title: "Chính sách", render: (_, a) => a.policy ? `Bản ${a.policy.revision}${a.policy.blocked ? " · " + a.policy.blocked : ""}` : "Chưa duyệt" },
+        { title: "Chính sách", render: (_, a) => a.policy ? `Bản ${a.policy.revision}${a.policy.blocked ? " · " + workerReason(a.policy.blocked).label : ""}` : "Chưa duyệt" },
         { title: "Exposure / trần", render: (_, a) => a.policy ? `${money(a.policy.usage.exposure, a.minorScale, a.currency)} / ${money(a.policy.maxExposureMinor, a.minorScale, a.currency)}` : "—" },
         { title: "Trong kỳ / trần", render: (_, a) => a.policy ? `${money(a.policy.usage.periodTotal, a.minorScale, a.currency)} / ${money(a.policy.maxPeriodTotalMinor, a.minorScale, a.currency)}` : "—" },
         { title: "Chưa bán / trần", render: (_, a) => a.policy ? `${a.policy.usage.unsoldUnits} / ${a.policy.maxUnsoldUnits}` : "—" },
         { title: "Số dư (nhà cung cấp)", render: (_, a) => a.balance ? `${money(a.balance.availableMinor, a.minorScale, a.currency)} · ${when(a.balance.observedAt)}` : "Chưa đọc" },
+        { title: "Thao tác", render: (_, a) => <PolicyActions account={a} accounts={data.accounts} offers={data.offers}
+          onOfferReview={onOfferReview} /> },
       ]} />
     <h3>Mặt hàng và tồn kho sẵn bán (theo hạn mức chuẩn)</h3>
     <p>Phạm vi “thử nghiệm” chỉ tính nguồn tổng hợp cho realm test; phạm vi “công khai” là tồn kho bán thật.</p>
@@ -235,7 +237,7 @@ function SourceRechecks({ data }: { data: Overview }) {
         { title: "Bằng chứng hiệu lực đến", render: (_, r) => r.evidenceUntil ? when(r.evidenceUntil) : "Hết hiệu lực" },
         { title: "Lần kiểm cuối", render: (_, r) => r.last
           ? <>{when(r.last.startedAt)} · {r.last.outcome ? recheckOutcomes[r.last.outcome] ?? r.last.outcome : "Bị gián đoạn, chưa có kết quả"}
-            {r.last.reason && <div>{r.last.reason}</div>}</>
+            {r.last.reason && <div><ReasonLabel code={r.last.reason} /></div>}</>
           : "Chưa kiểm" },
         { title: "Bán theo horizon", render: (_, r) => recheckSaleStatus(r, s.enabled) },
         // R7 (QA5-03): the earliest time the worker can actually claim the Source, not only the stored pause.
@@ -411,55 +413,123 @@ export function BatchForm({ data, refresh, unavailable = false }: { data: Overvi
 }
 
 function Jobs({ data, refresh }: { data: Overview; refresh: () => void }) {
-  const scale = (job: Job) => data.accounts.find(a => a.supplier === job.supplier && a.account === job.account)?.minorScale ?? 0;
+  const [selectedId, setSelectedId] = useState<string>();
+  const selected = data.jobs.find(job => job.id === selectedId);
+  const account = (job: Job) => data.accounts.find(a => a.supplier === job.supplier && a.account === job.account);
+  const scale = (job: Job) => account(job)?.minorScale ?? 0;
   const cancel = useMutation({
     mutationFn: (id: string) => api.request(`/admin/procurement/jobs/${id}/cancel`, { method: "POST", body: {} }),
     onSuccess: refresh,
   });
   return <>
-    <h3>Lô, yêu cầu Buyer và job</h3>
-    {cancel.isError && <Alert type="error" showIcon message={errorText(cancel.error)} />}
-    <Table size="small" rowKey="id" dataSource={data.jobs} pagination={false} scroll={{ x: 1200 }}
+    <h3>Đơn mua nguồn</h3>
+    <Table size="small" rowKey="id" dataSource={data.jobs} pagination={false} scroll={{ x: 820 }}
       locale={{ emptyText: "Chưa có lô hoặc yêu cầu chuẩn bị nguồn." }}
-      expandable={{ expandedRowRender: job => <JobItems id={job.id} /> }}
       columns={[
-        { title: "Tham chiếu", render: (_, j) => <><code>{j.reference}</code><div>{j.kind === "ADMIN_BATCH" ? "Lô Admin" : `Buyer ${j.buyer?.buyerId}`}</div></> },
-        { title: "Trạng thái", render: (_, j) => <>{stateLabel(j.state)}{j.reviewRequired && <Tag color="orange">Cần rà soát</Tag>}
-          {j.overrun && <Tag color="red">Vượt trần</Tag>}<div>{waiting(j, data.controls) ?? j.lastReason ?? ""}</div></> },
-        { title: "SKU × SL", render: (_, j) => `${j.sku} × ${j.quantity}` },
-        { title: "Item (lịch sử nhập)", render: (_, j) => `${j.items.ready} đã nhập (${j.items.importedNotAllocated} chưa phân bổ) · ${j.items.pending} chờ · ${j.items.failed + j.items.quarantined + j.items.duplicate + j.items.missing} khác` },
-        { title: "Giữ ngân sách", render: (_, j) => j.hold ? `${stateLabel(j.hold.state)} ${money(j.hold.actualMinor ?? j.hold.amountMinor, scale(j), j.currency)}` : "—" },
-        { title: "Lease / fencing", render: (_, j) => j.leaseOwner ? `${j.leaseOwner} · #${j.fencing} · ${when(j.leaseExpiresAt)}` : `#${j.fencing}` },
-        { title: "Lượt", render: (_, j) => `gửi ${j.attempt} · tra ${j.lookupAttempts}` },
-        { title: "Tạo", render: (_, j) => when(j.createdAt) },
-        { title: "", render: (_, j) => j.state === "BUDGET_HELD" && !j.leaseOwner
-          ? <Button size="small" onClick={() => cancel.mutate(j.id)} loading={cancel.isPending}>Hủy</Button> : null },
+        { title: "Mã đơn", dataIndex: "reference" },
+        { title: "Nhà cung cấp / mặt hàng", render: (_, j) => {
+          const offer = data.offers.find(o => o.supplier === j.supplier && o.sku === j.sku);
+          return <>{account(j)?.supplierName ?? j.supplier}<div>{offer?.title ?? j.sku}</div></>;
+        } },
+        { title: "Số lượng", dataIndex: "quantity" },
+        { title: "Đang giữ / thực trả", render: (_, j) => {
+          const held = j.hold?.state === "HELD" ? j.hold.amountMinor : null;
+          const charged = j.hold?.actualMinor ?? j.chargedMinor;
+          if (held == null && charged == null) return "—";
+          return `${money(held, scale(j), j.currency)} / ${money(charged, scale(j), j.currency)}`;
+        } },
+        { title: "Trạng thái", render: (_, j) => {
+          const reason = waitingReason(j, data.controls) ?? j.lastReason
+            ?? (j.reviewRequired ? "RECONCILE_REVIEW" : j.overrun ? "SUPPLIER_OVERRUN" : null);
+          return <>{stateLabel(j.state)}{reason && <div><ReasonLabel code={reason} /></div>}</>;
+        } },
+        { title: "Cập nhật", render: (_, j) => when(j.updatedAt) },
+        { title: "Chi tiết", render: (_, j) => <Button size="small" onClick={() => {
+          cancel.reset();
+          setSelectedId(j.id);
+        }}>Xem</Button> },
       ]} />
+    <Drawer open={!!selected} title={selected ? `Đơn ${selected.reference}` : "Chi tiết đơn"} size={760}
+      onClose={() => setSelectedId(undefined)}>
+      {selected && <>
+        {cancel.isError && <Alert type="error" showIcon message={errorText(cancel.error)} />}
+        <RecordDetails fields={[
+          ["ID công việc", selected.id], ["ID yêu cầu", selected.intentId], ["ID đối chiếu", selected.correlationId],
+          ["Tài khoản", selected.account], ["SKU", selected.sku], ["Mã đơn nhà cung cấp", selected.supplierOrderId ?? "—"],
+          ["Khách Telegram", selected.buyer ? `${selected.buyer.botId} / ${selected.buyer.buyerId}` : "—"],
+          ["Tạo lúc", when(selected.createdAt)], ["Hạn xử lý", when(selected.deadlineAt)],
+          ["Lượt gửi / tra cứu", `${selected.attempt} / ${selected.lookupAttempts}`], ["Lần thử tiếp", when(selected.nextAttemptAt)],
+          ["Lease / fencing", `${selected.leaseOwner ?? "—"} · #${selected.fencing} · ${when(selected.leaseExpiresAt)}`],
+          ["Trần đã duyệt", money(selected.maxTotalMinor, scale(selected), selected.currency)],
+          ["Khoản giữ", selected.hold ? `${stateLabel(selected.hold.state)} · ${money(selected.hold.amountMinor, scale(selected), selected.currency)}` : "—"],
+        ]} />
+        {selected.state === "BUDGET_HELD" && !selected.leaseOwner &&
+          <Button size="small" onClick={() => cancel.mutate(selected.id)} loading={cancel.isPending}>Hủy đơn</Button>}
+        <JobItems job={selected} scale={scale(selected)} />
+      </>}
+    </Drawer>
   </>;
 }
 
-// QA-10: say why a job that has not reached the supplier is waiting.
-function waiting(job: Job, controls: Overview["controls"]) {
+function waitingReason(job: Job, controls: Overview["controls"]) {
   if (job.state !== "BUDGET_HELD") return null;
-  if (controls.emergencyConnectionStop) return "Đang chờ: dừng khẩn cấp kết nối";
-  if (controls.stopNewPurchases) return "Đang chờ: đã dừng mua mới";
+  if (controls.emergencyConnectionStop) return "EMERGENCY_STOP";
+  if (controls.stopNewPurchases) return "PURCHASES_STOPPED";
   return null;
 }
 
-function JobItems({ id }: { id: string }) {
+function ReasonLabel({ code }: { code: string }) {
+  const { label, hint } = workerReason(code);
+  return <span title={hint}>{label}</span>;
+}
+
+function ReasonDetail({ code }: { code?: string | null }) {
+  if (!code) return "—";
+  const { label, hint } = workerReason(code);
+  const safe = safeReasonCode(code);
+  return <>{label}<div>{hint}</div>{safe && <code>{safe}</code>}</>;
+}
+
+function JobItems({ job, scale }: { job: Job; scale: number }) {
   const query = useQuery({
-    queryKey: [...key, api.sessionRevision(), "job", id],
-    queryFn: ({ signal }) => api.request<JobDetail>(`/admin/procurement/jobs/${id}`, { signal }),
+    queryKey: [...key, api.sessionRevision(), "job", job.id],
+    queryFn: ({ signal }) => api.request<JobDetail>(`/admin/procurement/jobs/${job.id}`, { signal }),
   });
-  return <QueryContent query={query}>{detail => <>
-    {detail.excessDeliveries > 0 && <Alert type="warning" showIcon message={`${detail.excessDeliveries} tài nguyên giao vượt số lượng đặt, được giữ trong hộp nhận và không nhập kho.`} />}
-    <Table size="small" rowKey="ordinal" pagination={false} dataSource={detail.items} columns={[
-      { title: "#", dataIndex: "ordinal" },
-      { title: "Trạng thái", render: (_, i) => stateLabel(i.state) + (i.sold ? " · đã bán" : "") },
-      { title: "Mã item nhà cung cấp", render: (_, i) => i.supplierItemId ?? "—" },
-      { title: "Nguồn", render: (_, i) => i.sourceId ? <a href={`/sources/${i.sourceId}`}>{i.sourceId.slice(0, 8)}</a> : "—" },
-      { title: "Hiệu lực đến", render: (_, i) => when(i.validUntil) },
-      { title: "Lý do", render: (_, i) => i.reason ?? "" },
-    ]} />
-  </>}</QueryContent>;
+  const quote = query.data?.dispatchQuote;
+  return <>
+    <RecordDetails fields={[["Lý do", <ReasonDetail code={query.isSuccess ? query.data.lastReason ?? job.lastReason : job.lastReason} />]]} />
+    <QueryContent query={query}>{detail => <>
+      <h3>Báo giá gửi mua</h3>
+      {quote ? <RecordDetails fields={[
+        ["Mã báo giá", quote.ref], ["Đơn giá", money(quote.unitMinor, scale, quote.currency)],
+        ["Phí", money(quote.feeMinor, scale, quote.currency)], ["Giảm giá", money(quote.discountMinor, scale, quote.currency)],
+        ["Tổng tiền", money(quote.totalMinor, scale, quote.currency)], ["Hết hạn", when(quote.expiresAt)],
+      ]} /> : <p>Chưa có dữ liệu</p>}
+      <h3>Giao hàng</h3>
+      {job.items && <p>{job.items.ready} đã nhập ({job.items.importedNotAllocated} chưa phân bổ) · {job.items.pending} đang chờ</p>}
+      {detail.excessDeliveries > 0 && <Alert type="warning" showIcon message={`${detail.excessDeliveries} tài nguyên giao vượt số lượng đặt, được giữ trong hộp nhận và không nhập kho.`} />}
+      <Table size="small" rowKey="ordinal" pagination={false} dataSource={detail.items} columns={[
+        { title: "#", dataIndex: "ordinal" },
+        { title: "Trạng thái", render: (_, i) => stateLabel(i.state) + (i.sold ? " · đã bán" : "") },
+        { title: "Mã hàng đã giao", render: (_, i) => i.supplierItemId ?? "—" },
+        { title: "Nguồn", render: (_, i) => i.sourceId ? <a href={`/sources/${i.sourceId}`}>{i.sourceId.slice(0, 8)}</a> : "—" },
+        { title: "Hiệu lực đến", render: (_, i) => when(i.validUntil) },
+        { title: "Thực trả", render: (_, i) => money(i.actualMinor, scale, job.currency) },
+        { title: "Lý do", render: (_, i) => <ReasonDetail code={i.reason} /> },
+      ]} />
+      <h3>Lịch sử xử lý</h3>
+      <Table size="small" rowKey={o => `${o.recordedAt}:${o.kind}:${o.fencing}`} pagination={{ pageSize: 10 }}
+        dataSource={detail.observations} columns={[
+          { title: "Bước", dataIndex: "kind" },
+          { title: "Thời điểm", render: (_, o) => when(o.recordedAt) },
+          { title: "Worker / fencing", render: (_, o) => `${o.worker} · #${o.fencing}` },
+          { title: "Kết quả", render: (_, o) => {
+            if (o.payload?.reason) return <ReasonDetail code={o.payload.reason} />;
+            if (o.payload?.orderId) return o.payload.orderId;
+            if (o.payload?.found === false) return "Chưa tìm thấy đơn";
+            return o.payload?.count ?? "—";
+          } },
+        ]} />
+    </>}</QueryContent>
+  </>;
 }

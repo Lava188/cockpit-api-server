@@ -224,6 +224,12 @@ textarea {
   border-radius: 12px;
   box-shadow: var(--shadow);
 }
+.workspace .surface:not(.source-panel, .operations-panel, .catalog-section) > :is(h2, h3, .section-heading) {
+  margin-inline: 16px;
+}
+.workspace .surface:not(.source-panel, .operations-panel, .catalog-section) > :is(h2, h3, .section-heading):first-child {
+  margin-block-start: 16px;
+}
 .toolbar {
   display: flex;
   justify-content: space-between;

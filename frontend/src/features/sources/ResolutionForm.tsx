@@ -1,11 +1,12 @@
 import { useRef, useState } from "react";
 import { Alert, Button, Checkbox, Form, Input, Select, Space } from "antd";
 import { api, ApiError, errorText } from "../../api/client";
-import { actionInfo, evidenceLabels, resolutionPath, type EvidenceKind, type ResolutionAction } from "./resolutionData";
+import { actionInfo, evidenceLabels, resolutionPath, type EvidenceKind, type ResolutionAction, type ResolutionCoinState } from "./resolutionData";
+import { signedMinor } from "./connectorData";
 
 interface Fields {
   note: string; kind: EvidenceKind; reference: string;
-  chargeMinor?: string; beforeMinor?: string; afterMinor?: string; confirmNoCharge?: boolean;
+  chargeMinor?: string; nativeCharge?: string; beforeMinor?: string; afterMinor?: string; confirmNoCharge?: boolean;
 }
 
 const unsigned = /^(0|[1-9][0-9]{0,17})$/;
@@ -22,8 +23,9 @@ export function hasPendingResolution(jobId: string, action: ResolutionAction) {
   return attempts.has(attemptKeyFor(jobId, action));
 }
 
-export function ResolutionForm({ jobId, currency, action, allowed, busy, setBusy, reload, done, cancel }: {
+export function ResolutionForm({ jobId, currency, action, coin, allowed, busy, setBusy, reload, done, cancel }: {
   jobId: string; currency: string; action: ResolutionAction; allowed: boolean; busy: boolean;
+  coin?: ResolutionCoinState | null;
   setBusy: (busy: boolean) => void; reload: () => Promise<unknown>; done: () => Promise<unknown>; cancel: () => void;
 }) {
   const [error, setError] = useState<string>();
@@ -34,6 +36,9 @@ export function ResolutionForm({ jobId, currency, action, allowed, busy, setBusy
   const dispute = action === "CHARGED_NO_GOODS";
   const received = action === "GOODS_RECEIVED";
   const needsCharge = dispute || received;
+  const [form] = Form.useForm<Fields>();
+  const nativeCharge = Form.useWatch("nativeCharge", form);
+  const showNative = needsCharge && coin && (coin.held || coin.state === "SETTLED" || pending?.fields.nativeCharge);
   const [initialValues] = useState(() => pending?.fields ?? (notCharged ? { kind: "BALANCE" } : undefined));
   const unit = currency === "VND" ? "đồng" : `đơn vị nhỏ nhất của ${currency}`;
   const kinds = (Object.keys(evidenceLabels) as EvidenceKind[]).filter(
@@ -42,11 +47,13 @@ export function ResolutionForm({ jobId, currency, action, allowed, busy, setBusy
 
   async function submit(fields: Fields) {
     if (submitting.current) return;
+    const nativeChargeMinor = showNative && fields.nativeCharge
+      ? signedMinor(fields.nativeCharge, coin.nativeScale, dispute) : null;
     const payload = {
       action, note: fields.note.trim(),
       evidence: { kind: fields.kind, ref: fields.reference.trim(),
         ...(notCharged && { beforeMinor: fields.beforeMinor, afterMinor: fields.afterMinor }) },
-      ...(needsCharge && { chargeMinor: fields.chargeMinor }),
+      ...(nativeChargeMinor !== null ? { nativeChargeMinor } : needsCharge && { chargeMinor: fields.chargeMinor }),
       ...(notCharged && { confirmNoCharge: fields.confirmNoCharge }),
     };
     const signature = JSON.stringify(payload);
@@ -76,7 +83,7 @@ export function ResolutionForm({ jobId, currency, action, allowed, busy, setBusy
     }
   }
 
-  return <Form name="procurement-resolution" layout="vertical" onFinish={submit} disabled={busy}
+  return <Form form={form} name="procurement-resolution" layout="vertical" onFinish={submit} disabled={busy}
     initialValues={initialValues}>
     <h3>{actionInfo[action].label}</h3>
     <p>{actionInfo[action].help}</p>
@@ -96,7 +103,15 @@ export function ResolutionForm({ jobId, currency, action, allowed, busy, setBusy
     ]}>
       <Input maxLength={300} />
     </Form.Item>
-    {needsCharge && <Form.Item name="chargeMinor" label="Số tiền thực bị trừ" extra={unit} dependencies={received ? ["kind"] : undefined}
+    {showNative && <Form.Item name="nativeCharge" label="Số coin thực bị trừ" extra={coin.nativeCurrency}
+      rules={[{ validator: (_, value?: string) => {
+        if (!value && !(received && coin.held)) return Promise.resolve();
+        const minor = value ? signedMinor(value, coin.nativeScale, dispute) : null;
+        return minor === null || minor.startsWith("-") ? Promise.reject(new Error("Nhập số coin thực bị trừ hợp lệ."))
+          : Promise.resolve();
+      } }]}><Input inputMode="decimal" /></Form.Item>}
+    {needsCharge && !(showNative && (nativeCharge || (received && coin.held))) &&
+      <Form.Item name="chargeMinor" label="Số tiền thực bị trừ" extra={unit} dependencies={received ? ["kind"] : undefined}
       rules={[{ required: true, pattern: unsigned, message: "Nhập số nguyên không âm, tối đa 18 chữ số." },
         ...(dispute ? [{ validator: (_: unknown, value?: string) => value === "0"
           ? Promise.reject(new Error("Số tiền phải lớn hơn 0.")) : Promise.resolve() }] : []),

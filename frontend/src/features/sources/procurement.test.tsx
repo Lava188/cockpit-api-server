@@ -27,11 +27,13 @@ const quoteFor = (quantity: number, expiresAt: string) => ({ id: uuid(10 + quant
   observedAt: "2026-12-14T10:00:00Z", expiresAt, validitySeconds: 2592000 });
 
 function mount(quote: (quantity: number) => Promise<unknown>, current: () => unknown = () => overview,
-  batch: (body: unknown) => Promise<unknown> = async () => { throw new Error("Unexpected batch"); }) {
+  batch: (body: unknown) => Promise<unknown> = async () => { throw new Error("Unexpected batch"); },
+  poll?: (path: string) => unknown) {
   const request = vi.spyOn(api, "request").mockImplementation(async (path, options) => {
     if (path.startsWith("/admin/procurement/overview")) return current();
     if (path === "/admin/procurement/quotes") return quote((options?.body as { quantity: number }).quantity);
     if (path === "/admin/procurement/batches") return batch(options?.body);
+    if (path.startsWith("/admin/procurement/connectors/tests/") && poll) return poll(path);
     throw new Error("Unexpected fixture request " + path);
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -51,6 +53,24 @@ it("QA-09 shows stock split by origin and its scope", async () => {
   mount(async () => null);
   expect(await screen.findByText(/thủ công 1 · mua ngoài 2/)).toBeTruthy();
   expect(screen.getByText("Thử nghiệm")).toBeTruthy();
+});
+
+it("waits for the worker quote and confirms the batch with its recorded quote ID", async () => {
+  const requestId = uuid(80);
+  const pollPath = "/admin/procurement/connectors/tests/" + requestId;
+  const quote = quoteFor(1, new Date(Date.now() + 600000).toISOString());
+  const batch = vi.fn(async () => ({ reference: "batch-queued" }));
+  const poll = vi.fn(() => ({ testId: requestId, kind: "QUOTE", state: "PASSED", result: { quote } }));
+  mount(async () => ({ pending: true, kind: "QUOTE", state: "QUEUED", requestId, pollPath }),
+    () => overview, batch, poll);
+  await choose("Tài khoản", "fixture · acct-a");
+  await choose("SKU", "SKU-1");
+  fireEvent.click(screen.getByRole("button", { name: "Lấy báo giá" }));
+  expect(await screen.findByRole("button", { name: /Đang hỏi giá…/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Xác nhận lô" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Xác nhận lô" }, { timeout: 4500 }));
+  await waitFor(() => expect(batch).toHaveBeenCalledWith(expect.objectContaining({ quoteId: quote.id })));
+  expect(poll).toHaveBeenCalledExactlyOnceWith(pollPath);
 });
 
 it("R1-13 discards a quote that returns after the selection changed", async () => {

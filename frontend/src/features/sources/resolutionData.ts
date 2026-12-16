@@ -4,6 +4,7 @@ import { sourceKey } from "./data";
 
 export const resolutionKey = [sourceKey, "procurement", "resolutions"];
 export const resolutionPath = (jobId: string) => "/admin/procurement/jobs/" + encodeURIComponent(jobId) + "/resolutions";
+export const creditActionPath = (jobId: string) => "/admin/procurement/jobs/" + encodeURIComponent(jobId) + "/credit-actions";
 
 export const actionInfo = {
   RELOOKUP: { label: "Tra lại ngay", help: "Hệ thống tra thêm 3 lần trong 15 phút bằng cùng mã đơn và không đặt đơn mới." },
@@ -31,7 +32,16 @@ export interface ResolutionJob {
   block: Block | null;
 }
 export interface ResolutionPage { items: ResolutionJob[]; totals: Record<string, string>; nextCursor: string | null }
+export type CreditAction = "CREDIT_SETTLE" | "CREDIT_RELEASE" | "CREDIT_REFUND";
+export interface ResolutionCoinState {
+  nativeCurrency: string; nativeScale: number; state: "RESERVED" | "SETTLED" | "RELEASED" | null;
+  held: boolean | null; label: "coin đang giữ" | null;
+  openNativeMinor: string; openVndMinor: string; settledNativeMinor: string; settledVndMinor: string;
+  refundedNativeMinor: string; refundedVndMinor: string; eligibleActions: CreditAction[];
+  requests: { requestId: string; action: CreditAction; note: string; credit: unknown; actorId: string; createdAt: string }[];
+}
 export interface ResolutionDetail {
+  coin?: ResolutionCoinState | null;
   job: ResolutionJob; outcome: string | null; eligibleActions: string[]; eligibleOrdinals: number[];
   linkedSources: { ordinal: number; sourceId: string; name: string; linkedAt: string }[];
   actions: { id: string; action: ResolutionAction; note: string; evidenceKind: EvidenceKind; evidenceRef: string;

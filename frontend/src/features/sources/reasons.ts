@@ -1,6 +1,7 @@
 interface Reason { label: string; hint: string }
 
 const entries: [string[], string, string][] = [
+  [["CREDIT_HELD"], "Đơn đã đóng nhưng coin vẫn đang giữ", "Mở chi tiết đơn để chốt trừ hoặc trả coin."],
   [["DAILY_CAP"], "Chạm hạn mức ngày", "Kiểm tra chi tiêu và các khoản đang giữ."],
   [["PERIOD_CAP"], "Chạm trần chính sách", "Kiểm tra tổng chi theo kỳ của tài khoản."],
   [["PER_PURCHASE_CAP"], "Vượt trần mỗi lần mua", "Kiểm tra số tiền tối đa đã duyệt."],

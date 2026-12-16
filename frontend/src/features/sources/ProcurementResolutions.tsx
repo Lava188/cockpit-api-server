@@ -10,6 +10,7 @@ import { RecordDetails, when } from "../commerce/shared";
 import { sourceKey, useSourceRefresh } from "./data";
 import { workerReason } from "./reasons";
 import { hasPendingResolution, ResolutionForm } from "./ResolutionForm";
+import { ResolutionCoin } from "./ResolutionCoin";
 import {
   actionInfo, blockLabel, evidenceLabels, resolutionKey, resolutionMoney, resolutionPath,
   type ResolutionAction, type ResolutionDetail, type ResolutionJob, type ResolutionPage,
@@ -125,6 +126,7 @@ function ResolutionDrawer({ jobId, close }: { jobId: string; close: () => void }
     {query.isError && <ErrorState error={query.error} retry={() => void query.refetch()} />}
     {detail && !query.isError && <>
       <ResolutionHistory detail={detail} />
+      {detail.coin && <ResolutionCoin jobId={jobId} coin={detail.coin} disabled={busy || !!selectedAction} />}
       {ordinals.length > 0 && <Space wrap>
         <Select aria-label="Mặt hàng đã nhận" placeholder="Chọn mặt hàng đã nhận" value={selectedOrdinal}
           onChange={setOrdinal} options={ordinals.map(value => ({ value, label: `Mặt hàng #${value}` }))} />
@@ -136,7 +138,7 @@ function ResolutionDrawer({ jobId, close }: { jobId: string; close: () => void }
         {availableActions.map(item => <Button key={item} disabled={busy || !!selectedAction} onClick={() => setAction(item)}>{actionInfo[item].label}</Button>)}
       </Space> : !blocked && <p>Không có thao tác xử lý khả dụng.</p>}
     </>}
-    {selectedAction && job && <ResolutionForm key={selectedAction} jobId={jobId} currency={job.currency} action={selectedAction}
+    {selectedAction && job && <ResolutionForm key={selectedAction} jobId={jobId} currency={job.currency} action={selectedAction} coin={detail?.coin}
       allowed={actions.includes(selectedAction)} busy={busy} setBusy={setBusy} reload={query.refetch} done={done} cancel={() => setAction(undefined)} />}
     {importing !== undefined && job && <ImportPurchasedSource target={{ procurementJobId: jobId }}
       ordinal={importing} reference={job.reference} title={job.offer.name} blockedReason={importBlocked}

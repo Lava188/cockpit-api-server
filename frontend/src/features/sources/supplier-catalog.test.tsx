@@ -131,6 +131,24 @@ it("shows sync only for API suppliers and reports a failed sync", async () => {
   expect(await screen.findByText("Không đọc được danh mục nhà cung cấp. Danh mục hiện tại được giữ nguyên.")).toBeTruthy();
 });
 
+it("polls a queued sync from the catalog tab and reports the worker's refusal", async () => {
+  const requestId = uuid(90);
+  const pollPath = "/admin/procurement/connectors/tests/" + requestId;
+  const request = mount(path => {
+    if (path === pollPath) return { testId: requestId, kind: "CATALOG_SYNC", state: "FAILED",
+      result: { errors: [{ code: "CATALOG_SNAPSHOT_STALE", message: "Danh mục đã được cập nhật trong khi đồng bộ." }] } };
+    if (path === `/admin/procurement/suppliers/${uuid(2)}/sync`)
+      return { pending: true, kind: "CATALOG_SYNC", state: "QUEUED", requestId, pollPath };
+    throw new Error(path);
+  });
+  fireEvent.click(await screen.findByRole("tab", { name: "Danh mục" }));
+  await choose("Chọn nhà cung cấp", "Sky World");
+  fireEvent.click(screen.getByRole("button", { name: "Đồng bộ danh mục" }));
+  expect(await screen.findByRole("button", { name: /Đang đồng bộ…/ })).toBeTruthy();
+  expect(await screen.findByText("Danh mục đã được cập nhật trong khi đồng bộ.", {}, { timeout: 4500 })).toBeTruthy();
+  expect(request).toHaveBeenCalledWith(pollPath, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+});
+
 it("imports a purchased credential in one request bound to the purchase slot", async () => {
   const purchase = { id: uuid(50), reference: "man-abc123def456", supplierId: uuid(1), offerId: uuid(30), quantity: 2, paidMinor: "900000",
     currency: "VND", minorScale: 0, unitCostMinor: "450000", paymentRef: "FT9", purchasedAt: "2026-12-15T03:00:00Z", note: null,

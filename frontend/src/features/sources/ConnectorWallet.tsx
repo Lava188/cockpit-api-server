@@ -47,6 +47,7 @@ export function ConnectorWallet({ id }: { id: string }) {
   const query = useCredit(id);
   const [action, setAction] = useState<"native" | "topup" | "correction">();
   const [notice, setNotice] = useState("");
+  const [correctionId, setCorrectionId] = useState<string>();
   if (query.isError) return <ErrorState error={query.error} retry={() => void query.refetch()} />;
   if (!query.data) return <p role="status">Đang tải ví…</p>;
   const data = query.data;
@@ -73,7 +74,9 @@ export function ConnectorWallet({ id }: { id: string }) {
     <WalletSummary data={data} />
     <Space wrap className="connector-actions">
       <Button type="primary" onClick={() => { setNotice(""); setAction("topup"); }}>Ghi nhận nạp coin</Button>
-      <Button disabled={!lots.length} onClick={() => { setNotice(""); setAction("correction"); }}>Điều chỉnh lô coin</Button>
+      <Button disabled={!lots.length} onClick={() => {
+        setNotice(""); setCorrectionId(crypto.randomUUID()); setAction("correction");
+      }}>Điều chỉnh lô coin</Button>
     </Space>
     {notice && <Alert role="status" type="success" title={notice} />}
     <h3>Các lô coin</h3>
@@ -113,16 +116,17 @@ export function ConnectorWallet({ id }: { id: string }) {
       <Form.Item name="evidenceRef" label="Mã bằng chứng" rules={evidenceRules}><Input maxLength={300} /></Form.Item>
       <Form.Item name="note" label="Ghi chú"><Input maxLength={500} /></Form.Item>
     </ConnectorDialog>}
-    {action === "correction" && <ConnectorDialog<CorrectionFields> title="Điều chỉnh lô coin" submitLabel="Xác nhận điều chỉnh"
+    {action === "correction" && correctionId && <ConnectorDialog<CorrectionFields> title="Điều chỉnh lô coin" submitLabel="Xác nhận điều chỉnh"
       explanation="Thao tác này ghi thêm một khoản điều chỉnh vào sổ ví. Hãy kiểm tra dấu của các số trước khi xác nhận."
       initialValues={{ coin: "0", vnd: "0" }} close={close}
       submit={async values => {
         const nativeDeltaMinor = signedMinor(values.coin, native.scale);
         const vndDelta = signedMinor(values.vnd, 0);
         if (nativeDeltaMinor === "0" && vndDelta === "0") throw new Error("Nhập mức thay đổi khác 0.");
-        return connectorPost("/credit/lots/" + segment(values.lotId) + "/corrections",
-          { nativeDeltaMinor, vndDelta, reason: values.reason.trim() });
-      }} done={() => setNotice("Đã ghi điều chỉnh lô coin.")}>
+        return connectorPost<{ replayed: boolean }>("/credit/lots/" + segment(values.lotId) + "/corrections",
+          { requestId: correctionId, nativeDeltaMinor, vndDelta, reason: values.reason.trim() });
+      }} done={result => setNotice((result as { replayed: boolean }).replayed
+        ? "Điều chỉnh này đã ghi trước đó." : "Đã ghi điều chỉnh lô coin.")}>
       <Form.Item name="lotId" label="Lô coin" rules={[required]}>
         <Select options={lots.map(lot => ({ value: lot.id, label: lot.topupRef + " · " + when(lot.creditedAt) }))} />
       </Form.Item>

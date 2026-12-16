@@ -246,6 +246,30 @@ it("shows top-up cash, consumed cost and a reconciliation result separately", ()
   expect(screen.getByText("Đã khớp sổ VND và coin")).toBeTruthy();
 });
 
+it("retries the same wallet correction ID and reports a replay", async () => {
+  const attempts: unknown[] = [];
+  mockApi((path, body) => {
+    if (!path.endsWith("/corrections")) return wallet;
+    attempts.push(body);
+    if (attempts.length === 1) throw new Error("Mất kết nối.");
+    return { replayed: true };
+  });
+  mount(<ConnectorWallet id="wallet" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Điều chỉnh lô coin" }));
+  fireEvent.mouseDown(dialog().getByLabelText("Lô coin"));
+  fireEvent.click(await screen.findByTitle(/topup-1 ·/));
+  change("Thay đổi coin", "-0.000001");
+  change("Lý do điều chỉnh", "Đối chiếu biên nhận.");
+  const submit = () => fireEvent.click(dialog().getByRole("button", { name: "Xác nhận điều chỉnh" }));
+  submit();
+  expect(await screen.findByText("Mất kết nối.")).toBeTruthy();
+  submit();
+  expect(await screen.findByText("Điều chỉnh này đã ghi trước đó.")).toBeTruthy();
+  expect(attempts[0]).toEqual({ requestId: expect.stringMatching(/^[\da-f-]{36}$/i), nativeDeltaMinor: "-1", vndDelta: "0",
+    reason: "Đối chiếu biên nhận." });
+  expect(attempts[1]).toEqual(attempts[0]);
+});
+
 it("formats and parses coin amounts without a floating-point conversion", () => {
   expect(exactMoney("1", 6, "COIN")).toBe("0,000001 COIN");
   expect(exactMoney("123450000", 6, "COIN")).toBe("123,45 COIN");

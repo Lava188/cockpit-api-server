@@ -268,7 +268,7 @@ export class ApiClient {
           throw new ApiError(response.status, telegramRetryErrors[code], code);
       }
       if (path.startsWith("/admin/procurement/") && ([409, 503].includes(response.status) ||
-        (response.status === 400 && /^\/admin\/procurement\/jobs\/[^/]+\/resolutions$/.test(path)))) {
+        (response.status === 400 && /^\/admin\/procurement\/jobs\/[^/]+\/(resolutions|credit-actions)$/.test(path)))) {
         const body = await response.json().catch(() => null);
         const code = body?.error?.code;
         if (path.startsWith("/admin/procurement/alerts/") && response.status === 409 &&
@@ -276,6 +276,8 @@ export class ApiClient {
           throw new ApiError(response.status, procurementErrors.procurement_alert_recipient_disabled, "ALERT_RECIPIENT_DISABLED");
         if (typeof code === "string" && Object.hasOwn(procurementErrors, code))
           throw new ApiError(response.status, procurementErrors[code], code);
+        if (typeof code === "string" && Object.hasOwn(connectorRefusals, code))
+          throw new ApiError(response.status, connectorRefusals[code], code);
       }
       if (response.status === 409 && path.startsWith("/admin/customers/")) {
         const body = await response.json().catch(() => null);

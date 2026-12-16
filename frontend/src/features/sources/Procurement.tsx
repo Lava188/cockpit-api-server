@@ -11,6 +11,9 @@ import { batchSession } from "./batchSession";
 import { PolicyActions } from "./ProcurementPolicy";
 import { safeReasonCode, workerReason } from "./reasons";
 import { formatMoney } from "./SupplierCatalog";
+import { useSupplierRequest } from "./supplierRequests";
+import { ResolutionCoin } from "./ResolutionCoin";
+import { resolutionKey, resolutionPath, type ResolutionDetail } from "./resolutionData";
 
 // Task 3.7 procurement view. Real Admin API only (/admin/procurement/*); no client-side data.
 interface Usage { exposure: number; buyerExposure: number; periodTotal: number; unsoldUnits: number }
@@ -297,8 +300,10 @@ export function BatchForm({ data, refresh, unavailable = false }: { data: Overvi
   const offers = data.offers.filter(o => !account || account.policy?.offerIds.includes(o.id));
   const shown = quote && sameSelection(quote, current) ? quote : null;
   const expired = !!shown && new Date(shown.expiresAt).getTime() <= now;
+  const { request: requestQuote, queued: quoteQueued } = useSupplierRequest<"QUOTE", Quote>("QUOTE", "quote",
+    "Đã hết 2 phút chờ báo giá. Hãy kiểm tra tiến trình mua rồi thử lại.");
   const quoting = useMutation({
-    mutationFn: (values: Selection) => api.request<Quote>("/admin/procurement/quotes", { method: "POST", body: values }),
+    mutationFn: (values: Selection) => requestQuote("/admin/procurement/quotes", values),
     // QA2-02: a new quote request replaces the previous quote; a failed or hanging request never leaves the
     // old (possibly expired) quote on screen.
     onMutate: () => {
@@ -379,7 +384,9 @@ export function BatchForm({ data, refresh, unavailable = false }: { data: Overvi
       <Form.Item name="quantity" label="Số lượng" rules={[{ required: true }]}>
         <InputNumber min={1} max={account?.policy?.maxBatchQuantity ?? 1000} precision={0} />
       </Form.Item>
-      <Button htmlType="submit" disabled={unavailable} loading={quoting.isPending}>Lấy báo giá</Button>
+      <Button htmlType="submit" disabled={unavailable} loading={quoting.isPending}>
+        {quoting.isPending && quoteQueued ? "Đang hỏi giá…" : "Lấy báo giá"}
+      </Button>
     </Form>
     {quoting.isError && <Alert type="error" showIcon message={errorText(quoting.error)} />}
     {shown && <>
@@ -467,9 +474,19 @@ function Jobs({ data, refresh }: { data: Overview; refresh: () => void }) {
         {selected.state === "BUDGET_HELD" && !selected.leaseOwner &&
           <Button size="small" onClick={() => cancel.mutate(selected.id)} loading={cancel.isPending}>Hủy đơn</Button>}
         <JobItems job={selected} scale={scale(selected)} />
+        <JobCoin key={selected.id} jobId={selected.id} />
       </>}
     </Drawer>
   </>;
+}
+
+function JobCoin({ jobId }: { jobId: string }) {
+  const query = useQuery({
+    queryKey: [...resolutionKey, api.sessionRevision(), jobId],
+    queryFn: ({ signal }) => api.request<ResolutionDetail>(resolutionPath(jobId), { signal }),
+  });
+  if (query.isError) return <ErrorState error={query.error} retry={() => void query.refetch()} />;
+  return query.data?.coin ? <ResolutionCoin jobId={jobId} coin={query.data.coin} /> : null;
 }
 
 function waitingReason(job: Job, controls: Overview["controls"]) {

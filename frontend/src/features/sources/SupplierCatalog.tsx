@@ -9,6 +9,7 @@ import { when } from "../commerce/shared";
 import { sourceKey, useSourceRefresh } from "./data";
 import { workerReason } from "./reasons";
 import { SourceActionError, SourceNameField, SourceValidationModel } from "./Lifecycle";
+import { useSupplierRequest } from "./supplierRequests";
 
 // Task 3.8: suppliers, their catalog, catalog-backed offers with priority, daily spend and manual purchases.
 // Real Admin API only (/admin/procurement/catalog and friends).
@@ -77,15 +78,17 @@ export function SupplierCatalog({ offerReview = 0 }: { offerReview?: number }) {
   const [openedReview, setOpenedReview] = useState(0);
   const activeTab = offerReview === openedReview ? tab : "offers";
   const query = useCatalogData();
+  const sync = useCatalogSync();
   return <section id="supplier-catalog" className="surface commerce-section" aria-label="Nhà cung cấp và danh mục">
     <h2>Nhà cung cấp và danh mục</h2>
     {query.isError && <ErrorState error={query.error} retry={() => void query.refetch()} />}
     {query.data === undefined ? !query.isError && <p role="status">Đang tải…</p> : <Tabs activeKey={activeTab} onChange={next => { setOpenedReview(offerReview); setTab(next); }} items={[
-      { key: "suppliers", label: "Nhà cung cấp", children: <Suppliers data={query.data} /> },
-      { key: "catalog", label: "Danh mục", children: <Catalog data={query.data} /> },
+      { key: "suppliers", label: "Nhà cung cấp", children: <Suppliers data={query.data} sync={sync} /> },
+      { key: "catalog", label: "Danh mục", children: <Catalog data={query.data} sync={sync} /> },
       { key: "offers", label: "Gói nguồn", children: <Offers data={query.data} /> },
       { key: "manual", label: "Mua thủ công", children: <ManualPurchases data={query.data} /> },
     ]} />}
+    {sync.isError && <Alert type="error" showIcon title={errorText(sync.error)} />}
   </section>;
 }
 
@@ -95,23 +98,36 @@ export function SupplierCatalog({ offerReview = 0 }: { offerReview?: number }) {
 type SupplierAction = { kind: "create" } | { kind: "edit"; supplier: Supplier } | { kind: "account"; supplier: Supplier }
   | { kind: "item"; supplier: Supplier; item?: CatalogItem };
 
-function Suppliers({ data }: { data: CatalogView }) {
-  const [action, setAction] = useState<SupplierAction | null>(null);
+interface SyncSummary { items: number; added: number; priceChanged: number; unavailable: number }
+function useCatalogSync() {
   const { message } = App.useApp();
   const refresh = useRefresh();
+  const { request: requestSync, queued } = useSupplierRequest<"CATALOG_SYNC", SyncSummary>("CATALOG_SYNC", "sync",
+    "Đã hết 2 phút chờ đồng bộ. Hãy kiểm tra tiến trình mua rồi tải lại danh mục.");
   const sync = useMutation({
-    mutationFn: (id: string) => api.request<{ items: number; added: number; priceChanged: number; unavailable: number }>(
-      `/admin/procurement/suppliers/${id}/sync`, { method: "POST", body: {} }),
+    mutationFn: (id: string) => requestSync(`/admin/procurement/suppliers/${encodeURIComponent(id)}/sync`, {}),
     onSuccess: result => {
       void refresh();
       void message.success(`Đã đồng bộ ${result.items} mặt hàng: ${result.added} mới, ${result.priceChanged} đổi giá, ${result.unavailable} ngừng bán.`);
     },
   });
+  return { ...sync, queued };
+}
+
+type CatalogSync = ReturnType<typeof useCatalogSync>;
+function CatalogSyncButton({ sync, supplier }: { sync: CatalogSync; supplier: Supplier }) {
+  const pending = sync.isPending && sync.variables === supplier.id;
+  return <Button size="small" loading={pending} disabled={sync.isPending} onClick={() => sync.mutate(supplier.id)}>
+    {pending && sync.queued ? "Đang đồng bộ…" : "Đồng bộ danh mục"}
+  </Button>;
+}
+
+function Suppliers({ data, sync }: { data: CatalogView; sync: CatalogSync }) {
+  const [action, setAction] = useState<SupplierAction | null>(null);
   return <>
     <Space style={{ marginBottom: 12 }}>
       <Button type="primary" onClick={() => setAction({ kind: "create" })}>Thêm nhà cung cấp</Button>
     </Space>
-    {sync.isError && <Alert type="error" showIcon title={errorText(sync.error)} />}
     <Table size="small" rowKey="id" pagination={false} dataSource={data.suppliers} scroll={{ x: 900 }}
       locale={{ emptyText: "Chưa có nhà cung cấp. Bấm “Thêm nhà cung cấp”." }}
       columns={[
@@ -127,8 +143,7 @@ function Suppliers({ data }: { data: CatalogView }) {
           <Button size="small" onClick={() => setAction({ kind: "edit", supplier: s })}>Sửa</Button>
           {s.purchaseMode === "API" ? <>
             <Button size="small" onClick={() => setAction({ kind: "account", supplier: s })}>Thêm tài khoản</Button>
-            <Button size="small" loading={sync.isPending && sync.variables === s.id} disabled={sync.isPending}
-              onClick={() => sync.mutate(s.id)}>Đồng bộ danh mục</Button>
+            <CatalogSyncButton sync={sync} supplier={s} />
           </> : <Button size="small" onClick={() => setAction({ kind: "item", supplier: s })}>Thêm mặt hàng</Button>}
         </Space> },
       ]} />
@@ -259,7 +274,7 @@ function ItemForm({ supplier, item, close }: { supplier: Supplier; item?: Catalo
 // ---------------------------------------------------------------------------------------------------------------
 // Catalog browser: Supplier -> category -> items
 // ---------------------------------------------------------------------------------------------------------------
-function Catalog({ data }: { data: CatalogView }) {
+function Catalog({ data, sync }: { data: CatalogView; sync: CatalogSync }) {
   const [supplierId, setSupplierId] = useState<string | undefined>(data.suppliers[0]?.id);
   const [category, setCategory] = useState<string>();
   const [editing, setEditing] = useState<CatalogItem | null>(null);
@@ -271,9 +286,10 @@ function Catalog({ data }: { data: CatalogView }) {
         options={data.suppliers.map(s => ({ value: s.id, label: s.name }))} onChange={value => { setSupplierId(value); setCategory(undefined); }} />
       <Select aria-label="Chọn phân loại" style={{ minWidth: 200 }} allowClear placeholder="Tất cả phân loại" value={category}
         options={[...new Set(supplier?.items.map(i => i.category))].map(value => ({ value, label: value }))} onChange={setCategory} />
+      {supplier?.purchaseMode === "API" && <CatalogSyncButton sync={sync} supplier={supplier} />}
     </Space>
     <Table size="small" rowKey="id" pagination={{ pageSize: 20 }} dataSource={items} scroll={{ x: 800 }}
-      locale={{ emptyText: supplier?.purchaseMode === "API" ? "Chưa có mặt hàng. Bấm “Đồng bộ danh mục” ở tab Nhà cung cấp." : "Chưa có mặt hàng." }}
+      locale={{ emptyText: supplier?.purchaseMode === "API" ? "Chưa có mặt hàng. Bấm “Đồng bộ danh mục”." : "Chưa có mặt hàng." }}
       columns={[
         { title: "Phân loại", dataIndex: "category" },
         { title: "Mã", dataIndex: "code" },

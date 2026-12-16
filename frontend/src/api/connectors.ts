@@ -37,6 +37,11 @@ export const connectorRefusals: Record<string, string> = {
   procurement_credit_amount_invalid: "Số coin không hợp lệ",
   procurement_credit_wallet_mismatch: "Ví không thuộc nhà cung cấp của đơn mua tay",
   procurement_credit_debit_mismatch: "Đơn mua tay đã trừ coin với số khác",
+  procurement_credit_request_conflict: "Mã yêu cầu đã dùng cho nội dung khác.",
+  procurement_credit_not_held: "Đơn này không còn coin đang giữ để xử lý.",
+  procurement_credit_overrun: "Số coin thực bị trừ vượt quá số coin đang giữ.",
+  procurement_credit_refund_exceeds: "Số coin hoàn vượt quá số còn có thể hoàn cho đơn.",
+  procurement_credit_settlement_mismatch: "Số coin không khớp với lần quyết toán trước.",
 };
 
 export interface ProfileFieldError { path: string; message: string }

@@ -1,0 +1,141 @@
+{
+  "schemaVersion": 1,
+  "name": "Nested JSON fixture",
+  "transport": {
+    "baseUrl": "https://nested.example.test",
+    "allowedHosts": [
+      "nested.example.test"
+    ],
+    "connectTimeoutMs": 5000,
+    "totalTimeoutMs": 25000,
+    "maxResponseBytes": 1048576
+  },
+  "auth": {"kind": "header", "name": "X-API-Key", "secretRef": "fixture.nested"},
+  "money": {"currency": "CRED", "minorScale": 2, "numberFormat": "decimal-string"},
+  "quote": {"kind": "NATIVE", "quoteTtlSeconds": 60},
+  "idempotency": {"createDeduplicates": true, "windowSeconds": 86400},
+  "operations": {
+    "quote": {
+      "inputs": {"sku": "required", "quantity": "required"},
+      "request": {
+        "method": "POST",
+        "path": "/quotes",
+        "body": {
+          "kind": "json",
+          "fields": {
+            "product": {"input": "sku"},
+            "count": {"input": "quantity"}
+          }
+        }
+      },
+      "codePath": "$.meta.code",
+      "outcomes": [
+        {"status": 200, "code": "OK", "kind": "success"}
+      ],
+      "mapping": {
+        "unitMinor": {
+          "op": "decimalToMinor",
+          "value": {"op": "path", "path": "$.data.quote.unit"}
+        },
+        "feeMinor": {
+          "op": "decimalToMinor",
+          "value": {"op": "path", "path": "$.data.quote.fee"}
+        },
+        "discountMinor": {
+          "op": "decimalToMinor",
+          "value": {"op": "path", "path": "$.data.quote.discount"}
+        },
+        "totalMinor": {
+          "op": "decimalToMinor",
+          "value": {"op": "path", "path": "$.data.quote.total"}
+        },
+        "quoteRef": {"op": "path", "path": "$.data.quote.id"},
+        "expiresAt": {
+          "op": "isoToDate",
+          "value": {"op": "path", "path": "$.data.quote.expires"}
+        },
+        "validitySeconds": {"op": "literal", "value": null}
+      }
+    },
+    "create": {
+      "inputs": {
+        "reference": "required",
+        "sku": "required",
+        "quantity": "required",
+        "maxTotalMinor": "required",
+        "expectedTotalMinor": "required",
+        "quoteRef": "required"
+      },
+      "request": {
+        "method": "POST",
+        "path": "/purchases",
+        "body": {
+          "kind": "json",
+          "fields": {
+            "clientRef": {"input": "reference"},
+            "product": {"input": "sku"},
+            "count": {"input": "quantity"},
+            "max": {"input": "maxTotalMinor"},
+            "expected": {"input": "expectedTotalMinor"},
+            "quoteId": {"input": "quoteRef"}
+          }
+        }
+      },
+      "codePath": "$.meta.code",
+      "outcomes": [
+        {"status": 201, "code": "OK", "kind": "success"},
+        {"status": 409, "code": "EXPIRED", "kind": "definitiveRejection", "reason": "QUOTE_EXPIRED"}
+      ],
+      "mapping": {
+        "orderId": {"op": "path", "path": "$.data.purchase.id"},
+        "status": {
+          "op": "map",
+          "value": {"op": "path", "path": "$.data.purchase.status"},
+          "table": {"queued": "PENDING", "shipped": "DELIVERED", "voided": "REJECTED"}
+        },
+        "chargedMinor": {
+          "op": "decimalToMinor",
+          "value": {"op": "path", "path": "$.data.purchase.charge"}
+        }
+      },
+      "documentedOutcomes": [
+        {"status": 201, "code": "OK"},
+        {"status": 409, "code": "EXPIRED"}
+      ]
+    },
+    "lookup": {
+      "REFERENCE": {
+        "inputs": {"reference": "required"},
+        "request": {
+          "method": "GET",
+          "path": "/purchases",
+          "query": {
+            "clientRef": {"input": "reference"}
+          }
+        },
+        "codePath": "$.meta.code",
+        "outcomes": [
+          {"status": 200, "code": "OK", "kind": "success"}
+        ],
+        "mapping": {
+          "orderId": {"op": "path", "path": "@.id"},
+          "status": {
+            "op": "map",
+            "value": {"op": "path", "path": "@.status"},
+            "table": {"queued": "PENDING", "shipped": "DELIVERED", "voided": "REJECTED"}
+          },
+          "chargedMinor": {
+            "op": "decimalToMinor",
+            "value": {"op": "path", "path": "@.charge"}
+          }
+        },
+        "selection": {
+          "items": {"op": "path", "path": "$.data.purchases"},
+          "field": "@.clientRef",
+          "input": "reference",
+          "total": {"op": "path", "path": "$.data.total"}
+        }
+      }
+    }
+  }
+}

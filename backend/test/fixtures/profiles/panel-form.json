@@ -1,0 +1,272 @@
+{
+  "schemaVersion": 1,
+  "name": "Panel form fixture",
+  "transport": {
+    "baseUrl": "https://panel.example.test",
+    "allowedHosts": [
+      "panel.example.test"
+    ],
+    "connectTimeoutMs": 5000,
+    "totalTimeoutMs": 25000,
+    "maxResponseBytes": 1048576
+  },
+  "auth": {"kind": "body", "name": "key", "secretRef": "fixture.panel"},
+  "money": {"currency": "VND", "minorScale": 0, "numberFormat": "decimal-string"},
+  "quote": {"kind": null, "quoteTtlSeconds": 0},
+  "idempotency": {"createDeduplicates": false, "windowSeconds": 0},
+  "operations": {
+    "catalog": {
+      "inputs": {},
+      "request": {
+        "method": "POST",
+        "path": "/api",
+        "body": {
+          "kind": "form",
+          "fields": {"action": "services"}
+        }
+      },
+      "codePath": "$.code",
+      "outcomes": [
+        {"status": 200, "code": null, "kind": "success"},
+        {
+          "status": 401,
+          "code": "invalid_key",
+          "kind": "definitiveRejection",
+          "reason": "INVALID_REQUEST",
+          "credentialRejected": true
+        },
+        {
+          "status": 429,
+          "code": "otp_too_many",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "deposit_limit",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "rate_limited",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "watch_too_many",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "too_many_bad_keys",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {"status": 429, "code": null, "kind": "readFailure", "reason": "RATE_LIMITED", "retryable": true}
+      ],
+      "mapping": {
+        "items": {"op": "path", "path": "$.services[*]"},
+        "code": {"op": "path", "path": "@.service"},
+        "title": {"op": "path", "path": "@.name"},
+        "category": {"op": "path", "path": "@.category"},
+        "unitMinor": {
+          "op": "decimalToMinor",
+          "value": {"op": "path", "path": "@.rate"}
+        },
+        "minQuantity": {"op": "path", "path": "@.min"},
+        "maxQuantity": {"op": "path", "path": "@.max"},
+        "available": {
+          "op": "equals",
+          "left": {"op": "path", "path": "@.state"},
+          "right": {"op": "literal", "value": "enabled"}
+        }
+      }
+    },
+    "balance": {
+      "inputs": {},
+      "request": {
+        "method": "POST",
+        "path": "/api",
+        "body": {
+          "kind": "form",
+          "fields": {"action": "balance"}
+        }
+      },
+      "codePath": "$.code",
+      "outcomes": [
+        {"status": 200, "code": null, "kind": "success"},
+        {
+          "status": 401,
+          "code": "invalid_key",
+          "kind": "definitiveRejection",
+          "reason": "INVALID_REQUEST",
+          "credentialRejected": true
+        },
+        {
+          "status": 429,
+          "code": "otp_too_many",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "deposit_limit",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "rate_limited",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "watch_too_many",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "too_many_bad_keys",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {"status": 429, "code": null, "kind": "readFailure", "reason": "RATE_LIMITED", "retryable": true}
+      ],
+      "mapping": {
+        "availableMinor": {
+          "op": "decimalToMinor",
+          "value": {"op": "path", "path": "$.balance"}
+        },
+        "reflectedReferences": {
+          "op": "literal",
+          "value": []
+        }
+      }
+    },
+    "create": {
+      "inputs": {"reference": "required", "sku": "required", "quantity": "required"},
+      "request": {
+        "method": "POST",
+        "path": "/api",
+        "body": {
+          "kind": "form",
+          "fields": {
+            "action": "add",
+            "reference": {"input": "reference"},
+            "service": {"input": "sku"},
+            "quantity": {"input": "quantity"}
+          }
+        }
+      },
+      "codePath": "$.code",
+      "outcomes": [
+        {"status": 200, "code": null, "kind": "success"}
+      ],
+      "mapping": {
+        "orderId": {"op": "path", "path": "$.id"},
+        "status": {
+          "op": "map",
+          "value": {"op": "path", "path": "$.status"},
+          "table": {"running": "PENDING", "done": "DELIVERED", "cancelled": "REJECTED"}
+        },
+        "chargedMinor": {
+          "op": "decimalToMinor",
+          "value": {"op": "path", "path": "$.charge"}
+        }
+      },
+      "documentedOutcomes": [
+        {"status": 200, "code": null}
+      ]
+    },
+    "lookup": {
+      "ORDER_ID": {
+        "inputs": {"orderId": "required"},
+        "request": {
+          "method": "POST",
+          "path": "/api",
+          "body": {
+            "kind": "form",
+            "fields": {
+              "action": "status",
+              "order": {"input": "orderId"}
+            }
+          }
+        },
+        "codePath": "$.code",
+        "outcomes": [
+          {"status": 200, "code": null, "kind": "success"},
+          {
+            "status": 401,
+            "code": "invalid_key",
+            "kind": "definitiveRejection",
+            "reason": "INVALID_REQUEST",
+            "credentialRejected": true
+          },
+          {
+            "status": 429,
+            "code": "otp_too_many",
+            "kind": "readFailure",
+            "reason": "RATE_LIMITED",
+            "retryable": true
+          },
+          {
+            "status": 429,
+            "code": "deposit_limit",
+            "kind": "readFailure",
+            "reason": "RATE_LIMITED",
+            "retryable": true
+          },
+          {
+            "status": 429,
+            "code": "rate_limited",
+            "kind": "readFailure",
+            "reason": "RATE_LIMITED",
+            "retryable": true
+          },
+          {
+            "status": 429,
+            "code": "watch_too_many",
+            "kind": "readFailure",
+            "reason": "RATE_LIMITED",
+            "retryable": true
+          },
+          {
+            "status": 429,
+            "code": "too_many_bad_keys",
+            "kind": "readFailure",
+            "reason": "RATE_LIMITED",
+            "retryable": true
+          },
+          {"status": 429, "code": null, "kind": "readFailure", "reason": "RATE_LIMITED", "retryable": true}
+        ],
+        "mapping": {
+          "orderId": {"op": "path", "path": "$.id"},
+          "status": {
+            "op": "map",
+            "value": {"op": "path", "path": "$.status"},
+            "table": {"running": "PENDING", "done": "DELIVERED", "cancelled": "REJECTED"}
+          },
+          "chargedMinor": {
+            "op": "decimalToMinor",
+            "value": {"op": "path", "path": "$.charge"}
+          }
+        }
+      }
+    }
+  }
+}

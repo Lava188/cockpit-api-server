@@ -1,0 +1,622 @@
+{
+  "schemaVersion": 1,
+  "name": "Sky World",
+  "transport": {
+    "baseUrl": "https://sky-sky-sky.com/api/partner",
+    "allowedHosts": [
+      "sky-sky-sky.com"
+    ],
+    "connectTimeoutMs": 5000,
+    "totalTimeoutMs": 25000,
+    "maxResponseBytes": 1048576
+  },
+  "auth": {"kind": "bearer", "name": "Authorization", "secretRef": "sky-world.partner"},
+  "money": {"currency": "COIN", "minorScale": 6, "numberFormat": "json-number"},
+  "quote": {"kind": "CATALOG_CEILING", "quoteTtlSeconds": 60},
+  "idempotency": {"createDeduplicates": true, "windowSeconds": 86400},
+  "operations": {
+    "catalog": {
+      "inputs": {"etag": "optional"},
+      "request": {
+        "method": "GET",
+        "path": "/products",
+        "query": {"lang": "vi"},
+        "headers": {
+          "If-None-Match": {"input": "etag"}
+        }
+      },
+      "codePath": "$.code",
+      "outcomes": [
+        {"status": 200, "code": null, "kind": "success"},
+        {
+          "status": 401,
+          "code": "invalid_key",
+          "kind": "definitiveRejection",
+          "reason": "INVALID_REQUEST",
+          "credentialRejected": true
+        },
+        {
+          "status": 429,
+          "code": "otp_too_many",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "deposit_limit",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "rate_limited",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "watch_too_many",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "too_many_bad_keys",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {"status": 429, "code": null, "kind": "readFailure", "reason": "RATE_LIMITED", "retryable": true}
+      ],
+      "mapping": {
+        "items": {
+          "op": "flatten",
+          "items": {"op": "path", "path": "$.products"},
+          "children": "@.variants"
+        },
+        "code": {
+          "op": "sku",
+          "product": {"op": "parentPath", "path": "@.id"},
+          "variant": {"op": "childPath", "path": "@.id"}
+        },
+        "title": {"op": "path", "path": "@.label"},
+        "category": {"op": "literal", "value": "Sky World"},
+        "unitMinor": {
+          "op": "decimalToMinor",
+          "value": {"op": "path", "path": "@.coins"}
+        },
+        "minQuantity": {"op": "literal", "value": 1},
+        "maxQuantity": {"op": "path", "path": "@.maxBuyQuantity"},
+        "available": {"op": "literal", "value": true}
+      }
+    },
+    "balance": {
+      "inputs": {},
+      "request": {"method": "GET", "path": "/balance"},
+      "codePath": "$.code",
+      "outcomes": [
+        {"status": 200, "code": null, "kind": "success"},
+        {
+          "status": 401,
+          "code": "invalid_key",
+          "kind": "definitiveRejection",
+          "reason": "INVALID_REQUEST",
+          "credentialRejected": true
+        },
+        {
+          "status": 429,
+          "code": "otp_too_many",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "deposit_limit",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "rate_limited",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "watch_too_many",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "too_many_bad_keys",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {"status": 429, "code": null, "kind": "readFailure", "reason": "RATE_LIMITED", "retryable": true}
+      ],
+      "mapping": {
+        "availableMinor": {
+          "op": "decimalToMinor",
+          "value": {"op": "path", "path": "$.balance"}
+        },
+        "reflectedReferences": {
+          "op": "literal",
+          "value": []
+        }
+      }
+    },
+    "create": {
+      "inputs": {"sku": "required", "quantity": "required", "reference": "required", "maxTotalMinor": "required"},
+      "request": {
+        "method": "POST",
+        "path": "/orders",
+        "skuSplit": "colon",
+        "body": {
+          "kind": "json",
+          "fields": {
+            "productId": {"skuPart": "product"},
+            "variantId": {"skuPart": "variant"},
+            "quantity": {"input": "quantity"},
+            "requestId": {"input": "reference"},
+            "maxCoins": {"input": "maxTotalMinor"}
+          }
+        }
+      },
+      "codePath": "$.code",
+      "outcomes": [
+        {"status": 200, "code": null, "kind": "success"},
+        {"status": 201, "code": null, "kind": "success"},
+        {
+          "status": 401,
+          "code": "invalid_key",
+          "kind": "definitiveRejection",
+          "reason": "INVALID_REQUEST",
+          "credentialRejected": true
+        },
+        {"status": 400, "code": "invalid_request", "kind": "definitiveRejection", "reason": "INVALID_REQUEST"},
+        {
+          "status": 400,
+          "code": "invalid_request_id",
+          "kind": "definitiveRejection",
+          "reason": "INVALID_REQUEST"
+        },
+        {"status": 400, "code": "invalid_quantity", "kind": "definitiveRejection", "reason": "INVALID_REQUEST"},
+        {"status": 400, "code": "variant_required", "kind": "definitiveRejection", "reason": "INVALID_REQUEST"},
+        {"status": 400, "code": "invalid_max_coins", "kind": "definitiveRejection", "reason": "INVALID_REQUEST"},
+        {"status": 400, "code": "otp_bad_request", "kind": "definitiveRejection", "reason": "INVALID_REQUEST"},
+        {"status": 400, "code": "invalid_amount", "kind": "definitiveRejection", "reason": "INVALID_REQUEST"},
+        {"status": 400, "code": "invalid_query", "kind": "definitiveRejection", "reason": "INVALID_REQUEST"},
+        {"status": 402, "code": "shortfall", "kind": "definitiveRejection", "reason": "INSUFFICIENT_FUNDS"},
+        {"status": 404, "code": "product_not_found", "kind": "definitiveRejection", "reason": "INVALID_REQUEST"},
+        {"status": 404, "code": "order_not_found", "kind": "uncertain", "reason": "INVALID_REQUEST"},
+        {"status": 404, "code": "otp_unknown_service", "kind": "uncertain", "reason": "INVALID_REQUEST"},
+        {"status": 404, "code": "otp_missing", "kind": "uncertain", "reason": "INVALID_REQUEST"},
+        {"status": 404, "code": "unknown_endpoint", "kind": "uncertain", "reason": "INVALID_REQUEST"},
+        {"status": 404, "code": "deposit_not_found", "kind": "uncertain", "reason": "INVALID_REQUEST"},
+        {"status": 409, "code": "sold_out", "kind": "definitiveRejection", "reason": "OUT_OF_STOCK"},
+        {"status": 409, "code": "sales_paused", "kind": "definitiveRejection", "reason": "OUT_OF_STOCK"},
+        {"status": 409, "code": "price_changed", "kind": "definitiveRejection", "reason": "QUOTE_MISMATCH"},
+        {
+          "status": 409,
+          "code": "request_id_conflict",
+          "kind": "uncertain",
+          "reason": "REFERENCE_CONFLICT",
+          "reviewRequired": true
+        },
+        {"status": 409, "code": "otp_sold_out", "kind": "uncertain", "reason": "INVALID_REQUEST"},
+        {"status": 409, "code": "otp_price_changed", "kind": "uncertain", "reason": "INVALID_REQUEST"},
+        {"status": 409, "code": "fleet_price_changed", "kind": "uncertain", "reason": "INVALID_REQUEST"},
+        {"status": 409, "code": "otp_cancel_wait", "kind": "uncertain", "reason": "INVALID_REQUEST"},
+        {"status": 409, "code": "otp_not_cancellable", "kind": "uncertain", "reason": "INVALID_REQUEST"},
+        {"status": 409, "code": "otp_not_resendable", "kind": "uncertain", "reason": "INVALID_REQUEST"},
+        {"status": 409, "code": "payment_channel_off", "kind": "uncertain", "reason": "INVALID_REQUEST"},
+        {"status": 409, "code": "payment_channel_paused", "kind": "uncertain", "reason": "INVALID_REQUEST"},
+        {"status": 429, "code": "otp_too_many", "kind": "uncertain", "reason": "RATE_LIMITED"},
+        {"status": 429, "code": "deposit_limit", "kind": "uncertain", "reason": "RATE_LIMITED"},
+        {"status": 429, "code": "rate_limited", "kind": "uncertain", "reason": "RATE_LIMITED"},
+        {"status": 429, "code": "watch_too_many", "kind": "uncertain", "reason": "RATE_LIMITED"},
+        {"status": 429, "code": "too_many_bad_keys", "kind": "uncertain", "reason": "RATE_LIMITED"},
+        {"status": 429, "code": null, "kind": "uncertain", "reason": "RATE_LIMITED"},
+        {"status": 503, "code": "source_unavailable", "kind": "uncertain", "reason": "SUPPLIER_UNAVAILABLE"},
+        {"status": 503, "code": "purchase_unconfirmed", "kind": "uncertain", "reason": "SUPPLIER_UNAVAILABLE"},
+        {"status": 503, "code": "otp_unavailable", "kind": "uncertain", "reason": "SUPPLIER_UNAVAILABLE"},
+        {"status": 503, "code": "otp_uncertain", "kind": "uncertain", "reason": "SUPPLIER_UNAVAILABLE"},
+        {"status": 503, "code": "topup_pending", "kind": "uncertain", "reason": "SUPPLIER_UNAVAILABLE"},
+        {"status": 503, "code": "payment_unavailable", "kind": "uncertain", "reason": "SUPPLIER_UNAVAILABLE"},
+        {"status": 503, "code": null, "kind": "uncertain", "reason": "SUPPLIER_UNAVAILABLE"},
+        {"status": 502, "code": null, "kind": "uncertain", "reason": "SUPPLIER_UNAVAILABLE"},
+        {"status": 504, "code": null, "kind": "uncertain", "reason": "SUPPLIER_UNAVAILABLE"}
+      ],
+      "mapping": {
+        "orderId": {"op": "path", "path": "$.id"},
+        "status": {
+          "op": "map",
+          "value": {"op": "path", "path": "$.status"},
+          "table": {"processing": "PENDING", "delivered": "DELIVERED", "cancelled": "REJECTED"}
+        },
+        "chargedMinor": {
+          "op": "subtractMinor",
+          "left": {
+            "op": "decimalToMinor",
+            "value": {"op": "path", "path": "$.coinsSpent"}
+          },
+          "right": {
+            "op": "decimalToMinor",
+            "value": {"op": "path", "path": "$.refundedCoins"}
+          }
+        },
+        "refundContent": {"op": "path", "path": "$.content"}
+      },
+      "documentedOutcomes": [
+        {"status": 200, "code": null},
+        {"status": 201, "code": null},
+        {"status": 401, "code": "invalid_key"},
+        {"status": 400, "code": "invalid_request"},
+        {"status": 400, "code": "invalid_request_id"},
+        {"status": 400, "code": "invalid_quantity"},
+        {"status": 400, "code": "variant_required"},
+        {"status": 400, "code": "invalid_max_coins"},
+        {"status": 400, "code": "otp_bad_request"},
+        {"status": 400, "code": "invalid_amount"},
+        {"status": 400, "code": "invalid_query"},
+        {"status": 402, "code": "shortfall"},
+        {"status": 404, "code": "product_not_found"},
+        {"status": 404, "code": "order_not_found"},
+        {"status": 404, "code": "otp_unknown_service"},
+        {"status": 404, "code": "otp_missing"},
+        {"status": 404, "code": "unknown_endpoint"},
+        {"status": 404, "code": "deposit_not_found"},
+        {"status": 409, "code": "sold_out"},
+        {"status": 409, "code": "sales_paused"},
+        {"status": 409, "code": "price_changed"},
+        {"status": 409, "code": "request_id_conflict"},
+        {"status": 409, "code": "otp_sold_out"},
+        {"status": 409, "code": "otp_price_changed"},
+        {"status": 409, "code": "fleet_price_changed"},
+        {"status": 409, "code": "otp_cancel_wait"},
+        {"status": 409, "code": "otp_not_cancellable"},
+        {"status": 409, "code": "otp_not_resendable"},
+        {"status": 409, "code": "payment_channel_off"},
+        {"status": 409, "code": "payment_channel_paused"},
+        {"status": 429, "code": "otp_too_many"},
+        {"status": 429, "code": "deposit_limit"},
+        {"status": 429, "code": "rate_limited"},
+        {"status": 429, "code": "watch_too_many"},
+        {"status": 429, "code": "too_many_bad_keys"},
+        {"status": 429, "code": null},
+        {"status": 503, "code": "source_unavailable"},
+        {"status": 503, "code": "purchase_unconfirmed"},
+        {"status": 503, "code": "otp_unavailable"},
+        {"status": 503, "code": "otp_uncertain"},
+        {"status": 503, "code": "topup_pending"},
+        {"status": 503, "code": "payment_unavailable"},
+        {"status": 503, "code": null},
+        {"status": 502, "code": null},
+        {"status": 504, "code": null}
+      ]
+    },
+    "lookup": {
+      "ORDER_ID": {
+        "inputs": {"orderId": "required"},
+        "request": {"method": "GET", "path": "/orders/{orderId}"},
+        "codePath": "$.code",
+        "outcomes": [
+          {"status": 200, "code": null, "kind": "success"},
+          {
+            "status": 401,
+            "code": "invalid_key",
+            "kind": "definitiveRejection",
+            "reason": "INVALID_REQUEST",
+            "credentialRejected": true
+          },
+          {
+            "status": 429,
+            "code": "otp_too_many",
+            "kind": "readFailure",
+            "reason": "RATE_LIMITED",
+            "retryable": true
+          },
+          {
+            "status": 429,
+            "code": "deposit_limit",
+            "kind": "readFailure",
+            "reason": "RATE_LIMITED",
+            "retryable": true
+          },
+          {
+            "status": 429,
+            "code": "rate_limited",
+            "kind": "readFailure",
+            "reason": "RATE_LIMITED",
+            "retryable": true
+          },
+          {
+            "status": 429,
+            "code": "watch_too_many",
+            "kind": "readFailure",
+            "reason": "RATE_LIMITED",
+            "retryable": true
+          },
+          {
+            "status": 429,
+            "code": "too_many_bad_keys",
+            "kind": "readFailure",
+            "reason": "RATE_LIMITED",
+            "retryable": true
+          },
+          {"status": 429, "code": null, "kind": "readFailure", "reason": "RATE_LIMITED", "retryable": true},
+          {"status": 404, "code": "order_not_found", "kind": "absent"}
+        ],
+        "mapping": {
+          "orderId": {"op": "path", "path": "$.id"},
+          "status": {
+            "op": "map",
+            "value": {"op": "path", "path": "$.status"},
+            "table": {"processing": "PENDING", "delivered": "DELIVERED", "cancelled": "REJECTED"}
+          },
+          "chargedMinor": {
+            "op": "subtractMinor",
+            "left": {
+              "op": "decimalToMinor",
+              "value": {"op": "path", "path": "$.coinsSpent"}
+            },
+            "right": {
+              "op": "decimalToMinor",
+              "value": {"op": "path", "path": "$.refundedCoins"}
+            }
+          },
+          "refundContent": {"op": "path", "path": "$.content"}
+        }
+      },
+      "REFERENCE": {
+        "inputs": {"reference": "required"},
+        "request": {
+          "method": "GET",
+          "path": "/orders",
+          "query": {
+            "page": 1,
+            "pageSize": 50,
+            "query": {"input": "reference"}
+          }
+        },
+        "codePath": "$.code",
+        "outcomes": [
+          {"status": 200, "code": null, "kind": "success"},
+          {
+            "status": 401,
+            "code": "invalid_key",
+            "kind": "definitiveRejection",
+            "reason": "INVALID_REQUEST",
+            "credentialRejected": true
+          },
+          {
+            "status": 429,
+            "code": "otp_too_many",
+            "kind": "readFailure",
+            "reason": "RATE_LIMITED",
+            "retryable": true
+          },
+          {
+            "status": 429,
+            "code": "deposit_limit",
+            "kind": "readFailure",
+            "reason": "RATE_LIMITED",
+            "retryable": true
+          },
+          {
+            "status": 429,
+            "code": "rate_limited",
+            "kind": "readFailure",
+            "reason": "RATE_LIMITED",
+            "retryable": true
+          },
+          {
+            "status": 429,
+            "code": "watch_too_many",
+            "kind": "readFailure",
+            "reason": "RATE_LIMITED",
+            "retryable": true
+          },
+          {
+            "status": 429,
+            "code": "too_many_bad_keys",
+            "kind": "readFailure",
+            "reason": "RATE_LIMITED",
+            "retryable": true
+          },
+          {"status": 429, "code": null, "kind": "readFailure", "reason": "RATE_LIMITED", "retryable": true}
+        ],
+        "mapping": {
+          "orderId": {"op": "path", "path": "@.id"},
+          "status": {
+            "op": "map",
+            "value": {"op": "path", "path": "@.status"},
+            "table": {"processing": "PENDING", "delivered": "DELIVERED", "cancelled": "REJECTED"}
+          },
+          "chargedMinor": {
+            "op": "subtractMinor",
+            "left": {
+              "op": "decimalToMinor",
+              "value": {"op": "path", "path": "@.coinsSpent"}
+            },
+            "right": {
+              "op": "decimalToMinor",
+              "value": {"op": "path", "path": "@.refundedCoins"}
+            }
+          },
+          "refundContent": {"op": "path", "path": "@.content"}
+        },
+        "selection": {
+          "items": {"op": "path", "path": "$.orders"},
+          "field": "@.requestId",
+          "input": "reference",
+          "total": {"op": "path", "path": "$.total"}
+        }
+      }
+    },
+    "deliveries": {
+      "inputs": {
+        "orderId": "required",
+        "quantity": "required",
+        "sku": "required",
+        "upstreamAccount": "required",
+        "deliverySuppressed": "required"
+      },
+      "request": {"method": "GET", "path": "/pool-keys"},
+      "codePath": "$.code",
+      "outcomes": [
+        {"status": 200, "code": null, "kind": "success"},
+        {
+          "status": 401,
+          "code": "invalid_key",
+          "kind": "definitiveRejection",
+          "reason": "INVALID_REQUEST",
+          "credentialRejected": true
+        },
+        {
+          "status": 429,
+          "code": "otp_too_many",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "deposit_limit",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "rate_limited",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "watch_too_many",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "too_many_bad_keys",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {"status": 429, "code": null, "kind": "readFailure", "reason": "RATE_LIMITED", "retryable": true}
+      ],
+      "mapping": {
+        "items": {
+          "op": "filterEquals",
+          "items": {"op": "path", "path": "$.keys"},
+          "field": "@.id",
+          "input": "orderId"
+        },
+        "itemId": {
+          "op": "concat",
+          "parts": [
+            {"op": "input", "name": "orderId"},
+            {"op": "literal", "value": ":"},
+            {"op": "index"}
+          ]
+        },
+        "sku": {"op": "input", "name": "sku"},
+        "upstreamAccount": {"op": "input", "name": "upstreamAccount"},
+        "quotaResource": {"op": "path", "path": "@.id"},
+        "validUntil": {
+          "op": "unixSecondsToDate",
+          "value": {"op": "path", "path": "@.expiresAt"}
+        },
+        "secret": {
+          "op": "firstLine",
+          "value": {"op": "path", "path": "@.key"}
+        }
+      },
+      "quantityInput": "quantity",
+      "refundFlagInput": "deliverySuppressed"
+    },
+    "verify": {
+      "inputs": {"resourceRef": "required"},
+      "request": {"method": "GET", "path": "/pool-keys"},
+      "codePath": "$.code",
+      "outcomes": [
+        {"status": 200, "code": null, "kind": "success"},
+        {
+          "status": 401,
+          "code": "invalid_key",
+          "kind": "definitiveRejection",
+          "reason": "INVALID_REQUEST",
+          "credentialRejected": true
+        },
+        {
+          "status": 429,
+          "code": "otp_too_many",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "deposit_limit",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "rate_limited",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "watch_too_many",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {
+          "status": 429,
+          "code": "too_many_bad_keys",
+          "kind": "readFailure",
+          "reason": "RATE_LIMITED",
+          "retryable": true
+        },
+        {"status": 429, "code": null, "kind": "readFailure", "reason": "RATE_LIMITED", "retryable": true}
+      ],
+      "mapping": {
+        "items": {
+          "op": "filterEquals",
+          "items": {"op": "path", "path": "$.keys"},
+          "field": "@.id",
+          "input": "resourceRef"
+        },
+        "active": {
+          "op": "map",
+          "value": {"op": "path", "path": "@.status"},
+          "table": {"active": true, "inactive": false, "expired": false, "revoked": false}
+        },
+        "validUntil": {
+          "op": "unixSecondsToDate",
+          "value": {"op": "path", "path": "@.expiresAt"}
+        }
+      }
+    }
+  }
+}

@@ -282,6 +282,11 @@ export function renderAlert(alert: { id: string; kind: string; reason: string; p
         return [`⚠️ Key mua về chưa tự duyệt được: ${job}`, 'Key đang ở trong kho nhưng chưa bán được.',
           'Mở Kho nguồn để kiểm tra và duyệt tay.', tag].join('\n');
       }
+      if (alert.reason === 'AUTO_BUY_FAILED') {
+        return [`🚨 Khách đã chuyển tiền nhưng chưa giao được key: ${text(p.reference)}`, 'Lý do: ' + text(p.why),
+          'Mở Đơn hàng → SePay cần xử lý để hoàn tiền cho khách.',
+          ['PURCHASE_NEEDS_CHECK', 'TIMEOUT'].includes(String(p.why)) ? 'Kiểm tra bên nhà cung cấp trước: có thể đã mua được key.' : '', tag].filter(Boolean).join('\n');
+      }
       if (alert.reason === 'AUTO_IMPORT_FAILED') {
         return [`⚠️ Key mua về chưa vào kho được: ${job}`, 'Đã thử nhưng key không qua kiểm tra hoặc trùng key đã có. Key vẫn được lưu mã hoá theo đơn.',
           'Kiểm tra với nhà cung cấp.', tag].join('\n');

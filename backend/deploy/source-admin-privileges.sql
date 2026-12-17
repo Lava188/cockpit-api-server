@@ -1118,4 +1118,13 @@ DO $$ BEGIN
   END IF;
 END $$;
 
+DO $$ BEGIN
+  IF to_regclass('public.sepay_autobuy_orders') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.sepay_autobuy_rules, public.sepay_autobuy_orders FROM PUBLIC, source_admin;
+    REVOKE ALL ON FUNCTION public.sepay_autobuy_holds(uuid), public.sepay_autobuy_view(public.sepay_autobuy_orders),
+      public.sepay_autobuy_fail(public.sepay_autobuy_orders,text), public.sepay_autobuy(text,jsonb) FROM PUBLIC, source_admin;
+    GRANT EXECUTE ON FUNCTION public.sepay_autobuy(text,jsonb) TO source_admin;
+  END IF;
+END $$;
+
 COMMIT;

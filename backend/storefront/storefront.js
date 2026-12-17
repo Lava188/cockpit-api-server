@@ -43,6 +43,7 @@ const states = {
   AWAITING_SOURCE: ["Chờ nguồn", "Shop TNS đã nhận yêu cầu. Khi giữ được nguồn đủ thời hạn, thông tin thanh toán sẽ hiện ở đây. Bạn có thể lưu mã tra cứu để quay lại."],
   SOURCE_REQUEST_EXPIRED: ["Yêu cầu đã hết hạn", "Bạn có thể gửi yêu cầu mới cho gói này."],
   AWAITING_PAYMENT: ["Chờ thanh toán", "Trạng thái sẽ tự cập nhật sau khi giao dịch được xác nhận."],
+  PREPARING: ["Đã nhận tiền, đang chuẩn bị key", "Shop TNS đã nhận được tiền và đang chuẩn bị key cho bạn, thường mất vài phút. Key sẽ tự hiện ở trang này. Bạn có thể lưu mã đơn hàng để quay lại sau. Nếu không chuẩn bị được, shop sẽ liên hệ và hoàn tiền."],
   PAID: ["Đã thanh toán", "Shop TNS đang chuẩn bị thông tin truy cập cho gói của bạn."],
   FULFILLED: ["Đã giao gói", "Gói dịch vụ của bạn đã sẵn sàng."],
   EXPIRED: ["Đơn đã hết hạn", "Nếu bạn đã chuyển khoản, hãy giữ mã đơn hàng để liên hệ hỗ trợ."],

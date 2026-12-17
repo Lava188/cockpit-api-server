@@ -90,6 +90,20 @@ const reasonLabels: Record<string, string> = {
   BANK_SCOPE_MISMATCH: "Sai tài khoản nhận",
   REFUND_DECISION_REQUIRED: "Đã thu tiền nhưng chưa giao được gói",
   TRANSFER_ID_CONFLICT: "Trùng mã giao dịch nhưng khác nội dung",
+  AUTO_BUY_IN_PROGRESS: "Đang tự mua key cho khách (tối đa 25 phút)",
+  AUTO_BUY_AMOUNT_MISMATCH: "Tự mua: khách chuyển sai số tiền",
+  AUTO_BUY_LATE_PAYMENT: "Tự mua: khách chuyển sau khi mã QR hết hạn",
+  AUTO_BUY_TIMEOUT: "Tự mua: quá 25 phút chưa có key",
+  AUTO_BUY_PRICE_ABOVE_LIMIT: "Tự mua: giá nguồn cao hơn mức trần",
+  AUTO_BUY_QUOTE_FAILED: "Tự mua: không lấy được giá từ nguồn",
+  AUTO_BUY_QUOTE_UNAVAILABLE: "Tự mua: không lấy được giá từ nguồn",
+  AUTO_BUY_PURCHASE_REFUSED: "Tự mua: hệ thống không cho đặt mua",
+  AUTO_BUY_SUPPLIER_DID_NOT_SELL: "Tự mua: nguồn không bán (hết hàng hoặc thiếu số dư)",
+  AUTO_BUY_PURCHASE_NEEDS_CHECK: "Tự mua: lần mua cần kiểm tra tay",
+  AUTO_BUY_KEY_UNUSABLE: "Tự mua: nguồn trả key không dùng được",
+  AUTO_BUY_KEY_FAILED_CHECK: "Tự mua: key mua về không qua kiểm tra",
+  AUTO_BUY_KEY_NOT_APPROVED: "Tự mua: key mua về không qua bước tự duyệt",
+  AUTO_BUY_KEY_NOT_SELLABLE: "Tự mua: key mua về không đủ điều kiện bán",
 };
 const reasonText = (reason?: string | null) => reason ? reasonLabels[reason] ?? label(reason) : undefined;
 const statusText = (status: string) => statusLabels[status.toLowerCase()] ?? label(status);
@@ -247,7 +261,7 @@ export function SePayReview() {
   }, [sourceRequests]);
 
   const actions = (row: ReviewTransfer) => <Space wrap>
-    {needsReview(row) && row.reason !== "AMOUNT_MISMATCH" && row.reason !== "ADDITIONAL_PAYMENT" &&
+    {needsReview(row) && row.reason !== "AMOUNT_MISMATCH" && row.reason !== "ADDITIONAL_PAYMENT" && !row.reason?.startsWith("AUTO_BUY_") &&
       <Button size="small" onClick={() => setAction({ kind: "assign", transfer: row })}>Gắn với đơn</Button>}
     {canClaimRefund(row, orders) && <Button size="small" danger
       onClick={() => setAction({ kind: "refund-claim", transfer: row })}>Bắt đầu hoàn tiền</Button>}

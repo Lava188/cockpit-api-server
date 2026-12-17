@@ -8,6 +8,7 @@ import { Api } from 'grammy';
 import { AdminDatabase } from '../admin/database.js';
 import { ApiKeysRepository } from '../api-keys/api-keys.module.js';
 import { UpstreamPolicy } from '../sources/upstream-policy.js';
+import { SePayAutoBuy } from './autobuy.js';
 import { sepayUuid } from './config.js';
 import { normalizeSePayPayment, sepayReference, verifySePayWebhook } from './webhook.js';
 
@@ -33,7 +34,7 @@ type TransferAlert = {
 };
 type Due = { fulfill: Pick<Order, 'reference'>[]; delivery: Order[]; review: TransferAlert[] };
 const states: Record<string, string> = {
-  awaiting_source: 'AWAITING_SOURCE', source_request_expired: 'SOURCE_REQUEST_EXPIRED',
+  awaiting_source: 'AWAITING_SOURCE', preparing: 'PREPARING', source_request_expired: 'SOURCE_REQUEST_EXPIRED',
   pending: 'AWAITING_PAYMENT', expired: 'EXPIRED', paid: 'PAID', fulfilled: 'FULFILLED',
   review: 'REVIEW', refund_pending: 'REFUND_PENDING', refunded: 'REFUNDED',
 };
@@ -51,6 +52,7 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
   private work?: Promise<void>;
   private alerts?: Api;
   private requestsAvailable = false;
+  private autoBuy?: SePayAutoBuy;
 
   constructor(private readonly db: AdminDatabase, private readonly config: ConfigService,
     private readonly keys: ApiKeysRepository, private readonly policy: UpstreamPolicy) {}
@@ -63,6 +65,9 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
     if (!grants?.enabled) throw new Error('Apply SePay migration and the SePay runtime grants before enabling settlement');
     if (this.sourceRequests && !grants.requests) throw new Error('Apply migration 053 before enabling SePay source requests');
     this.requestsAvailable = grants.requests;
+    const { rows: [autoBuy] } = await this.db.pool.query<{ ok: boolean }>(
+      `SELECT COALESCE(has_function_privilege(to_regprocedure('public.sepay_autobuy(text,jsonb)'), 'EXECUTE'), false) AS ok`);
+    if (this.sourceRequests && autoBuy?.ok) this.autoBuy = new SePayAutoBuy(this.db, this.policy);
   }
 
   onApplicationBootstrap() {
@@ -138,7 +143,7 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
     const state = states[order.status];
     if (!state) throw new ServiceUnavailableException();
     const support = this.config.get<string>(order.channel === 'web' ? 'SEPAY_WEB_SUPPORT_CONTACT' : 'TELEGRAM_BOT_SUPPORT_CONTACT') || undefined;
-    if (state === 'AWAITING_SOURCE' || state === 'SOURCE_REQUEST_EXPIRED') {
+    if (state === 'AWAITING_SOURCE' || state === 'SOURCE_REQUEST_EXPIRED' || state === 'PREPARING') {
       return { reference: order.reference, state, planName: order.planName, amountVnd: String(order.amountVnd),
         expiresAt: order.expiresAt, support };
     }
@@ -194,9 +199,24 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
     if (!sepayUuid.test(planId) || planId.toLowerCase() !== this.setting('SEPAY_PLAN_VERSION_ID').toLowerCase()) {
       throw new NotFoundException();
     }
-    return this.expose(await this.call<Order | null>('create', {
+    const order = await this.call<Order | null>('create', {
       channel, ...identity, reference, ...this.terms(planId), ...(this.sourceRequests ? { mayOpen: true } : {}),
-    }));
+    });
+    return this.expose(await this.payFirst(channel, identity, order));
+  }
+
+  /** A request that found no stock may have, or may now get, a pay-first checkout for its plan. */
+  private async payFirst(channel: Channel, identity: { owner: string; botId?: string }, order: Order | null) {
+    if (!this.autoBuy || order?.status !== 'awaiting_source') return order;
+    const buyer = { channel, reference: order.reference, owner: identity.owner, botId: identity.botId };
+    const view = this.intake(channel)
+      ? await this.autoBuy.offer(buyer, {
+        account: this.setting('SEPAY_BANK_ACCOUNT'), bankCode: this.setting('SEPAY_BANK_CODE'), bankName: this.setting('SEPAY_BANK_NAME'),
+        accountName: this.setting('SEPAY_ACCOUNT_NAME'), subAccount: this.config.get<string>('SEPAY_SUB_ACCOUNT') ?? '',
+        gatewayUrl: this.setting('CUSTOMER_GATEWAY_BASE_URL'),
+      })
+      : await this.autoBuy.view(buyer);
+    return (view as Order | null) ?? order;
   }
 
   private terms(planVersionId: string) {
@@ -223,12 +243,15 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
     return this.create('telegram', planId, reference, this.identity(buyer));
   }
 
-  private lookup(channel: Channel, reference: string, identity: { owner: string; botId?: string; chatId?: string }) {
+  private async lookup(channel: Channel, reference: string, identity: { owner: string; botId?: string; chatId?: string }) {
     this.requireEnabled();
     if (!sepayReference.test(reference)) throw new NotFoundException();
+    const waiting = await this.autoBuy?.view({ channel, reference, owner: identity.owner, botId: identity.botId });
+    if (waiting) return this.expose(waiting as Order);
     const terms = this.sourceRequests && this.intake(channel)
       ? { ...this.terms(this.setting('SEPAY_PLAN_VERSION_ID')), mayOpen: true } : {};
-    return this.call<Order | null>('lookup', { channel, reference, ...identity, ...terms }).then(order => this.expose(order));
+    const order = await this.call<Order | null>('lookup', { channel, reference, ...identity, ...terms });
+    return this.expose(await this.payFirst(channel, identity, order));
   }
 
   lookupWeb(reference: string, authorization?: string) {
@@ -259,6 +282,8 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
       payment.gateway.toLowerCase() === this.setting('SEPAY_WEBHOOK_GATEWAY').toLowerCase() &&
       (!this.config.get<string>('SEPAY_SUB_ACCOUNT') || payment.subAccount === this.config.get<string>('SEPAY_SUB_ACCOUNT'))) {
       await this.call('record', { ...payment, approvedEndpoints: this.policy.approvedPublicHttps() });
+      // Claims a pay-first transfer before the review alert can see it. The maintenance loop repeats this.
+      await this.autoBuy?.payments().catch(() => this.logger.warn('SePay auto-buy matching will retry.'));
       this.scheduleMaintenance();
     }
     return { success: true };
@@ -310,6 +335,7 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
   }
 
   private async maintain() {
+    await this.autoBuy?.tick().catch(() => this.logger.warn('SePay auto-buy will retry.'));
     const due = await this.call<Due>('due', { limit: 16 });
     for (const { reference } of due.fulfill) {
       try { await this.fulfill(reference); }
@@ -335,6 +361,16 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
       reference, keyId: key.id, keyHash: key.hash, keyEnvelope: this.encrypt(key.raw, reference),
       approvedEndpoints: this.policy.approvedPublicHttps(),
     });
+  }
+
+  async autoBuySettings(actorId: string) {
+    if (!this.autoBuy) return { available: false, plans: [], recent: [] };
+    return this.autoBuy.settings(actorId);
+  }
+
+  setAutoBuy(actorId: string, input: Record<string, unknown>) {
+    if (!this.autoBuy) throw new ServiceUnavailableException();
+    return this.autoBuy.set(actorId, input);
   }
 
   /** Each lane is paged separately; offsets come from the dashboard's table pagination. */

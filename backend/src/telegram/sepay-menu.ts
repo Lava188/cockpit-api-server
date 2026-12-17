@@ -173,6 +173,7 @@ export function registerSePayMenu(bot: Bot, service: Pick<SePayCheckoutService,
     const statuses: Record<string, string> = {
       AWAITING_SOURCE: 'Shop TNS đã nhận yêu cầu. Bấm kiểm tra lại để thanh toán khi có nguồn đủ thời hạn.',
       SOURCE_REQUEST_EXPIRED: 'Yêu cầu đã hết hạn. Bạn có thể chọn lại gói trong danh mục.',
+      PREPARING: 'Shop TNS đã nhận được tiền và đang chuẩn bị key cho bạn, thường mất vài phút. Bot sẽ gửi key khi xong. Nếu không chuẩn bị được, shop sẽ hoàn tiền.',
       PAID: 'Đã xác nhận thanh toán. Bot sẽ gửi thông tin truy cập khi gói sẵn sàng.',
       FULFILLED: `Gói đã được cấp. ${help}`,
       EXPIRED: `Đơn đã hết hạn. Vui lòng không chuyển khoản. ${help}`,
@@ -231,7 +232,7 @@ export function registerSePayMenu(bot: Bot, service: Pick<SePayCheckoutService,
           order.state === 'FULFILLED' && order.subscriptionExpiresAt && Date.parse(order.subscriptionExpiresAt) > Date.now());
         const labels: Record<string, string> = {
           AWAITING_SOURCE: 'Chờ nguồn', SOURCE_REQUEST_EXPIRED: 'Yêu cầu hết hạn',
-          AWAITING_PAYMENT: 'Chờ thanh toán', PAID: 'Đã thanh toán', FULFILLED: 'Đã giao gói',
+          AWAITING_PAYMENT: 'Chờ thanh toán', PREPARING: 'Đang chuẩn bị key', PAID: 'Đã thanh toán', FULFILLED: 'Đã giao gói',
           EXPIRED: 'Đã hết hạn', REVIEW: 'Đang đối soát', REFUND_PENDING: 'Chờ hoàn', REFUNDED: 'Đã hoàn',
         };
         const keyboard = new InlineKeyboard();

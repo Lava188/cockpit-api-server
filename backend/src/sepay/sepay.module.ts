@@ -60,6 +60,13 @@ class SePayWebhookController {
 class SePayAdminController {
   constructor(private readonly checkout: SePayCheckoutService) {}
 
+  @Get('plan-prices') planPrices() { return this.checkout.adminPlanPrices(); }
+
+  @Post('plan-prices/:id') @HttpCode(200)
+  setPlanPrice(@Req() r: AdminRequest, @Param('id') id: string, @Body() body: unknown) {
+    return this.checkout.setPlanPrice(r.admin.id, id, object(body));
+  }
+
   @Get('autobuy') autoBuy(@Req() r: AdminRequest) { return this.checkout.autoBuySettings(r.admin.id); }
 
   @Post('autobuy') @HttpCode(200)

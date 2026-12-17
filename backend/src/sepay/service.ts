@@ -6,6 +6,7 @@ import { ConfigService } from '@nestjs/config';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import { Api } from 'grammy';
 import { AdminDatabase } from '../admin/database.js';
+import { auditedMutation } from '../admin/mutation.js';
 import { ApiKeysRepository } from '../api-keys/api-keys.module.js';
 import { UpstreamPolicy } from '../sources/upstream-policy.js';
 import { SePayAutoBuy } from './autobuy.js';
@@ -28,6 +29,8 @@ type PublicOrder = {
   refundedVnd?: string; refundReferences?: string[]; receivedVnd?: string; refundPaidVnd?: string;
 };
 type Catalog = { plans: { id: string; name: string; description: string; durationSeconds: number; amountVnd: string; requestFirst?: true }[] };
+type PlanPrice = { planVersionId: string; priceVnd: number; enabled: boolean };
+type PublishedPlan = { planVersionId: string; name: string; version: number; durationSeconds: number };
 type TransferAlert = {
   account: string; transactionId: string; reference?: string; amountVnd: string;
   stage: 'review' | 'refund_due'; reason?: string;
@@ -52,6 +55,7 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
   private work?: Promise<void>;
   private alerts?: Api;
   private requestsAvailable = false;
+  private pricesAvailable?: boolean;
   private autoBuy?: SePayAutoBuy;
 
   constructor(private readonly db: AdminDatabase, private readonly config: ConfigService,
@@ -59,12 +63,14 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
 
   async onModuleInit() {
     if (!this.enabled) return;
-    const { rows: [grants] } = await this.db.pool.query<{ enabled: boolean; requests: boolean }>(`SELECT COALESCE(
+    const { rows: [grants] } = await this.db.pool.query<{ enabled: boolean; requests: boolean; prices: boolean }>(`SELECT COALESCE(
       has_function_privilege(to_regprocedure('public.sepay_checkout(text,jsonb)'), 'EXECUTE'), false) AS enabled,
-      COALESCE(has_function_privilege(to_regprocedure('public.sepay_source_request(text,jsonb)'), 'EXECUTE'), false) AS requests`);
+      COALESCE(has_function_privilege(to_regprocedure('public.sepay_source_request(text,jsonb)'), 'EXECUTE'), false) AS requests,
+      COALESCE(has_function_privilege(to_regprocedure('public.sepay_plan_price_list()'), 'EXECUTE'), false) AS prices`);
     if (!grants?.enabled) throw new Error('Apply SePay migration and the SePay runtime grants before enabling settlement');
     if (this.sourceRequests && !grants.requests) throw new Error('Apply migration 053 before enabling SePay source requests');
     this.requestsAvailable = grants.requests;
+    this.pricesAvailable = grants.prices;
     const { rows: [autoBuy] } = await this.db.pool.query<{ ok: boolean }>(
       `SELECT COALESCE(has_function_privilege(to_regprocedure('public.sepay_autobuy(text,jsonb)'), 'EXECUTE'), false) AS ok`);
     if (this.sourceRequests && autoBuy?.ok) this.autoBuy = new SePayAutoBuy(this.db, this.policy);
@@ -107,6 +113,9 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
   private digest(value: string) { return createHash('sha256').update(value).digest('hex'); }
 
   private async call<T>(action: string, data: Record<string, unknown> = {}): Promise<T> {
+    if (this.pricesAvailable && this.requestsAvailable && (action === 'create' || action === 'lookup')) {
+      return this.callWithQuote<T>(action, data);
+    }
     const functionName = this.requestsAvailable && ['create', 'lookup', 'history', 'queue'].includes(action)
       ? 'sepay_source_request' : 'sepay_checkout';
     const { rows: [row] } = await this.db.pool.query<{ result: T }>(
@@ -116,10 +125,61 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
 
   async catalog(channel: Channel): Promise<Catalog> {
     if (!this.intake(channel)) return { plans: [] };
-    const { plans } = await this.call<Catalog>('catalog', {
-      planVersionId: this.setting('SEPAY_PLAN_VERSION_ID'), amountVnd: this.setting('SEPAY_PRICE_VND'),
+    const prices = [...(await this.planPrices()).values()].filter(price => price.enabled);
+    if (!prices.length) return { plans: [] };
+    const { rows } = await this.db.pool.query<{ result: Catalog }>(`
+      SELECT public.sepay_checkout('catalog',jsonb_build_object('planVersionId',p.id,'amountVnd',p.price)) AS result
+      FROM unnest($1::uuid[],$2::bigint[]) WITH ORDINALITY AS p(id,price,position)
+      ORDER BY p.position`, [prices.map(price => price.planVersionId), prices.map(price => price.priceVnd)]);
+    return { plans: rows.flatMap(({ result }) => result.plans.map(plan => ({
+      ...plan, amountVnd: String(plan.amountVnd), ...(this.sourceRequests ? { requestFirst: true as const } : {}),
+    }))) };
+  }
+
+  private async planPrices() {
+    const rows = this.pricesAvailable
+      ? (await this.db.pool.query<PlanPrice>('SELECT * FROM public.sepay_plan_price_list()')).rows : [];
+    const prices = new Map(rows.map(row => [row.planVersionId, row]));
+    if (this.enabled) {
+      const planVersionId = this.setting('SEPAY_PLAN_VERSION_ID').toLowerCase();
+      if (!prices.has(planVersionId)) {
+        prices.set(planVersionId, { planVersionId, priceVnd: Number(this.setting('SEPAY_PRICE_VND')), enabled: true });
+      }
+    }
+    return prices;
+  }
+
+  private async requirePriceSettings() {
+    if (this.pricesAvailable === undefined) {
+      const { rows: [grants] } = await this.db.pool.query<{ prices: boolean }>(`
+        SELECT COALESCE(has_function_privilege(to_regprocedure('public.sepay_plan_price_list()'), 'EXECUTE'), false) AS prices`);
+      this.pricesAvailable = grants.prices;
+    }
+    if (!this.pricesAvailable) throw new ServiceUnavailableException();
+  }
+
+  async adminPlanPrices() {
+    await this.requirePriceSettings();
+    const { rows } = await this.db.pool.query<PublishedPlan>(`
+      SELECT v.id AS "planVersionId", p.name, v.version, v.duration_seconds AS "durationSeconds"
+      FROM public.plan_versions v JOIN public.plans p ON p.id=v.plan_id
+      WHERE v.publication_status='PUBLISHED' ORDER BY p.name,p.id,v.version DESC`);
+    const prices = await this.planPrices();
+    return { webEnabled: this.intake('web'), plans: rows.map(plan => ({
+      ...plan, priceVnd: prices.get(plan.planVersionId)?.priceVnd ?? null,
+      enabled: prices.get(plan.planVersionId)?.enabled ?? false,
+    })) };
+  }
+
+  async setPlanPrice(actor: string, planVersionId: string, body: Record<string, unknown>) {
+    const { priceVnd, enabled } = body;
+    if (!sepayUuid.test(planVersionId) || typeof priceVnd !== 'number' || !Number.isInteger(priceVnd)
+      || priceVnd < 1000 || priceVnd > 100000000 || typeof enabled !== 'boolean') throw new BadRequestException();
+    await this.requirePriceSettings();
+    return auditedMutation(this.db, actor, 'sepay.plan_price.set', 'plan_version', async c => {
+      await c.query('SELECT public.sepay_plan_price_set($1,$2,$3,$4)', [actor, planVersionId, priceVnd, enabled]);
+      return { id: planVersionId, result: { planVersionId, priceVnd, enabled }, metadata: { priceVnd, enabled } };
     });
-    return { plans: plans.map(plan => ({ ...plan, amountVnd: String(plan.amountVnd), ...(this.sourceRequests ? { requestFirst: true as const } : {}) })) };
   }
 
   private encrypt(key: string, orderReference: string) {
@@ -196,13 +256,24 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
 
   private async create(channel: Channel, planId: string, reference: string, identity: { owner: string; botId?: string; chatId?: string }) {
     if (!this.intake(channel)) throw new ServiceUnavailableException();
-    if (!sepayUuid.test(planId) || planId.toLowerCase() !== this.setting('SEPAY_PLAN_VERSION_ID').toLowerCase()) {
+    if (!sepayUuid.test(planId)) throw new NotFoundException();
+    const price = (await this.planPrices()).get(planId.toLowerCase());
+    if (!price?.enabled) {
+      if (channel === 'web' && this.pricesAvailable) {
+        const replay = await this.callWithQuote<Order | null>('lookup', {
+          channel, reference, ...identity, replayPlanVersionId: planId,
+        });
+        // A pay-first checkout opened before sales closed keeps answering with its own state.
+        const waiting = replay?.status === 'awaiting_source'
+          ? await this.autoBuy?.view({ channel, reference: replay.reference, owner: identity.owner, botId: identity.botId }) : null;
+        return this.expose((waiting as Order | null) ?? replay);
+      }
       throw new NotFoundException();
     }
-    const order = await this.call<Order | null>('create', {
-      channel, ...identity, reference, ...this.terms(planId), ...(this.sourceRequests ? { mayOpen: true } : {}),
-    });
-    return this.expose(await this.payFirst(channel, identity, order));
+    return this.expose(await this.payFirst(channel, identity, await this.call<Order | null>('create', {
+      channel, ...identity, reference, ...this.terms(), planVersionId: price.planVersionId, amountVnd: price.priceVnd,
+      ...(this.sourceRequests ? { mayOpen: true } : {}),
+    })));
   }
 
   /** A request that found no stock may have, or may now get, a pay-first checkout for its plan. */
@@ -219,9 +290,8 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
     return (view as Order | null) ?? order;
   }
 
-  private terms(planVersionId: string) {
+  private terms() {
     return {
-      planVersionId, amountVnd: this.setting('SEPAY_PRICE_VND'),
       gatewayUrl: this.setting('CUSTOMER_GATEWAY_BASE_URL'), approvedEndpoints: this.policy.approvedPublicHttps(),
       checkoutSeconds: 900, account: this.setting('SEPAY_BANK_ACCOUNT'), bankCode: this.setting('SEPAY_BANK_CODE'),
       bankName: this.setting('SEPAY_BANK_NAME'), accountName: this.setting('SEPAY_ACCOUNT_NAME'),
@@ -248,10 +318,19 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
     if (!sepayReference.test(reference)) throw new NotFoundException();
     const waiting = await this.autoBuy?.view({ channel, reference, owner: identity.owner, botId: identity.botId });
     if (waiting) return this.expose(waiting as Order);
-    const terms = this.sourceRequests && this.intake(channel)
-      ? { ...this.terms(this.setting('SEPAY_PLAN_VERSION_ID')), mayOpen: true } : {};
+    const mayOpen = this.sourceRequests && this.intake(channel);
+    const fallbackQuote = this.pricesAvailable ? {} : {
+      planVersionId: this.setting('SEPAY_PLAN_VERSION_ID'), amountVnd: this.setting('SEPAY_PRICE_VND'),
+    };
+    const terms = mayOpen ? { ...this.terms(), ...fallbackQuote, mayOpen } : {};
     const order = await this.call<Order | null>('lookup', { channel, reference, ...identity, ...terms });
     return this.expose(await this.payFirst(channel, identity, order));
+  }
+
+  private async callWithQuote<T>(action: string, data: Record<string, unknown>) {
+    const { rows: [row] } = await this.db.pool.query<{ result: T }>(
+      'SELECT public.sepay_source_request_with_quote($1,$2::jsonb) AS result', [action, JSON.stringify(data)]);
+    return row.result;
   }
 
   lookupWeb(reference: string, authorization?: string) {

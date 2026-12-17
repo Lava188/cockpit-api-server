@@ -228,6 +228,8 @@ BEGIN
     IF NOT FOUND OR NOT rule.enabled THEN RETURN NULL; END IF;
     IF NOT EXISTS (SELECT 1 FROM public.admin_users WHERE id=rule.set_by AND active AND role='ADMIN') THEN RETURN NULL; END IF;
     IF NOT public.commerce_catalog_available(w.plan_version_id) THEN RETURN NULL; END IF;
+    IF NOT coalesce((SELECT pp.enabled FROM public.sepay_plan_prices pp
+        WHERE pp.plan_version_id=w.plan_version_id ORDER BY pp.seq DESC LIMIT 1),true) THEN RETURN NULL; END IF;
     SELECT * INTO STRICT offer FROM public.procurement_offers WHERE id=rule.offer_id;
     IF NOT coalesce((SELECT ar.enabled FROM public.procurement_auto_approve_rules ar
         WHERE ar.supplier_id=offer.supplier_id ORDER BY ar.seq DESC LIMIT 1),false) THEN RETURN NULL; END IF;

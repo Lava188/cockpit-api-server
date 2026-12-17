@@ -588,9 +588,13 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
   const requestsMigration='053_sepay_source_requests.sql';
   const autoImportMigration='054_procurement_auto_import.sql';
   const autoApproveMigration='055_procurement_auto_approve.sql';
+  const sepayPricesMigration='056_sepay_plan_prices.sql';
   const autoBuyMigration='057_sepay_autobuy.sql';
-  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) THEN checksum END AS checksum,
+  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) THEN checksum END AS checksum,
     to_regclass('public.sepay_autobuy_rules') IS NOT NULL OR to_regclass('public.sepay_autobuy_orders') IS NOT NULL AS auto_buy_schema,
+    to_regclass('public.sepay_plan_prices') IS NOT NULL OR to_regprocedure('public.sepay_plan_price_list()') IS NOT NULL
+      OR to_regprocedure('public.sepay_plan_price_set(uuid,uuid,integer,boolean)') IS NOT NULL
+      OR to_regprocedure('public.sepay_source_request_with_quote(text,jsonb)') IS NOT NULL AS sepay_prices_schema,
     to_regclass('public.procurement_auto_approve_rules') IS NOT NULL OR to_regclass('public.procurement_auto_approvals') IS NOT NULL AS auto_approve_schema,
     to_regclass('public.procurement_auto_imports') IS NOT NULL OR to_regprocedure('public.procurement_auto_import_claim()') IS NOT NULL AS auto_import_schema,
     to_regclass('public.sepay_source_requests') IS NOT NULL OR to_regprocedure('public.sepay_source_request(text,jsonb)') IS NOT NULL AS requests_schema,
@@ -612,8 +616,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
       OR to_regprocedure('public.telegram_customer_orders(bigint,bigint,text,text,integer)') IS NOT NULL AS self_service_schema
     FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
-      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
-    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration,pilotMigration,settlementMigration,procurementMigration,sepayMigration,supplierCatalogMigration,hardeningMigration,connectorMigration,requestsMigration,autoImportMigration,autoApproveMigration,autoBuyMigration]);
+      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration,pilotMigration,settlementMigration,procurementMigration,sepayMigration,supplierCatalogMigration,hardeningMigration,connectorMigration,requestsMigration,autoImportMigration,autoApproveMigration,sepayPricesMigration,autoBuyMigration]);
   const identityApplied=migrations.rows.some(row=>row.version===identityMigration);
   if (requireTelegram || identityApplied || migrations.rows.some(row=>row.identity_table)) {
     if (!identityApplied || !migrations.rows[0].identity_table) {
@@ -691,6 +695,11 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
     if (!autoApproveApplied || !autoImportApplied) throw new Error('Procurement auto approval requires migration 055');
     sourceMigrations.push(autoApproveMigration);
   }
+  const sepayPricesApplied=migrations.rows.some(row=>row.version===sepayPricesMigration);
+  if (sepayPricesApplied || migrations.rows.some(row=>row.sepay_prices_schema)) {
+    if (!sepayPricesApplied || !requestsApplied) throw new Error('SePay plan prices require migration 056');
+    sourceMigrations.push(sepayPricesMigration);
+  }
   const autoBuyApplied=migrations.rows.some(row=>row.version===autoBuyMigration);
   if (autoBuyApplied || migrations.rows.some(row=>row.auto_buy_schema)) {
     if (!autoBuyApplied || !autoApproveApplied || !requestsApplied) throw new Error('SePay auto-buy requires migration 057');
@@ -716,6 +725,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
     ...(connectorApplied ? connectorTables : []),
     ...(autoImportApplied ? ['procurement_auto_imports'] : []),
     ...(autoApproveApplied ? ['procurement_auto_approve_rules','procurement_auto_approvals'] : []),
+    ...(sepayPricesApplied ? ['sepay_plan_prices'] : []),
     ...(autoBuyApplied ? ['sepay_autobuy_rules','sepay_autobuy_orders'] : []),
   ];
   tables.push(...telegramProtectedTables);
@@ -789,6 +799,9 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
       ['public.procurement_auto_approve_view()', 'admin', true] as const,
       ['public.procurement_auto_approve_claim()', 'admin', true] as const,
       ['public.procurement_auto_approve_finish(uuid,text,uuid,text,text)', 'admin', true] as const] : []),
+    ...(sepayPricesApplied ? [['public.sepay_plan_price_set(uuid,uuid,integer,boolean)', 'admin', true] as const,
+      ['public.sepay_plan_price_list()', 'admin', true] as const,
+      ['public.sepay_source_request_with_quote(text,jsonb)', 'admin', true] as const] : []),
     ...(autoBuyApplied ? [['public.sepay_autobuy(text,jsonb)', 'admin', true] as const] : [])];
   const result=await pool.query(`
     WITH expected AS (SELECT * FROM unnest($1::text[],$2::boolean[],$3::boolean[]) AS f(signature,allowed,definer))

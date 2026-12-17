@@ -14,7 +14,7 @@ const fulfilled = { ...pending, state: 'FULFILLED', key: 'synthetic-key', gatewa
 const checkAction = `tns:sepay:check:${pending.reference}`;
 const payAction = `tns:sepay:pay:${plan.id}`;
 
-async function setup(t, checkout) {
+async function setup(t, checkout, plans = [plan]) {
   const { Bot } = await import('grammy');
   const { registerSePayMenu } = await import('../dist/telegram/sepay-menu.js');
   const { registerTelegramMenu } = await import('../dist/telegram/telegram-menu.js');
@@ -33,7 +33,7 @@ async function setup(t, checkout) {
   let notices = [];
   const lookupCustomer = t.mock.fn(async () => undefined);
   const service = {
-    catalog: t.mock.fn(async () => ({ plans: [plan] })),
+    catalog: t.mock.fn(async () => ({ plans })),
     createTelegram: t.mock.fn(async () => state),
     historyTelegram: t.mock.fn(async () => [{ reference: pending.reference, planName: plan.name, state: state.state }]),
     lookupTelegram: t.mock.fn(async (_reference, request) => {
@@ -73,6 +73,22 @@ async function setup(t, checkout) {
 }
 
 const lastCall = (calls, method) => calls.findLast(call => call.method === method);
+
+test('SePay Telegram lists each plan with its own price and checks out the selected plan', async t => {
+  const second = { ...plan, id: '859ba04c-07d2-4724-9284-be41ea3a0876', name: 'Gói tháng', amountVnd: '455000' };
+  const { callback, service, calls, order } = await setup(t, true, [plan, second]);
+  order({ ...pending, planName: second.name, amountVnd: second.amountVnd });
+  await callback('tns:shop');
+  const [firstRow, secondRow] = lastCall(calls, 'sendMessage').reply_markup.inline_keyboard;
+  assert.match(firstRow[0].text, /129\.000 VND/);
+  assert.match(secondRow[0].text, /455\.000 VND/);
+  await callback(secondRow[0].callback_data);
+  const details = lastCall(calls, 'sendMessage');
+  assert.match(details.text, /Gói tháng[\s\S]*455\.000 VND/);
+  await callback(details.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.deepEqual(service.createTelegram.mock.calls[0].arguments, [second.id, identity]);
+  assert.match(lastCall(calls, 'sendPhoto').caption, /455\.000 VND/);
+});
 
 test('SePay replaces Stars purchase callbacks and sends exact private transfer instructions', async t => {
   const { command, callback, service, calls, categories, legacyConfirm, failures, selfService } = await setup(t, true);

@@ -9,6 +9,7 @@ import { durationLabel } from "../catalog/terms";
 import { label } from "../sources/data";
 import { keyLink, subscriptionLink, useCommercePage, useCommerceRead, useCommerceRefresh, type Allocation, type Fulfillment, type Order, type Payment } from "./data";
 import { SePayReview } from "./SePayReview";
+import { SePayPlanPrices } from "./SePayPlanPrices";
 import { SePayAutoBuy } from "./SePayAutoBuy";
 import { CustomerLink, CustomerPicker, EffectiveAccess, lifecycleLabel, RecordDetails, RecordScope, State, when } from "./shared";
 
@@ -71,7 +72,7 @@ export function CommerceTabs({ customerId, tab, view, changeTab }: {
       { key: "reservations", label: "Giữ chỗ", children: <OrdersTable key="reservations" customerId={customerId} reservations /> },
       ...(!customerId ? [
         { key: "telegram", label: "Telegram", children: <TelegramCommerce /> },
-        { key: "sepay", label: "SePay", children: <><SePayReview /><SePayAutoBuy /></> },
+        { key: "sepay", label: "SePay", children: <><SePayReview /><SePayPlanPrices /><SePayAutoBuy /></> },
       ] : []),
     ]} />;
 }

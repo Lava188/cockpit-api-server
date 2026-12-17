@@ -1119,6 +1119,16 @@ DO $$ BEGIN
 END $$;
 
 DO $$ BEGIN
+  IF to_regclass('public.sepay_plan_prices') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.sepay_plan_prices FROM PUBLIC, source_admin;
+    REVOKE ALL ON FUNCTION public.sepay_plan_price_set(uuid,uuid,integer,boolean), public.sepay_plan_price_list(),
+      public.sepay_source_request_with_quote(text,jsonb) FROM PUBLIC, source_admin;
+    GRANT EXECUTE ON FUNCTION public.sepay_plan_price_set(uuid,uuid,integer,boolean), public.sepay_plan_price_list(),
+      public.sepay_source_request_with_quote(text,jsonb) TO source_admin;
+  END IF;
+END $$;
+
+DO $$ BEGIN
   IF to_regclass('public.sepay_autobuy_orders') IS NOT NULL THEN
     REVOKE ALL ON TABLE public.sepay_autobuy_rules, public.sepay_autobuy_orders FROM PUBLIC, source_admin;
     REVOKE ALL ON FUNCTION public.sepay_autobuy_holds(uuid), public.sepay_autobuy_view(public.sepay_autobuy_orders),

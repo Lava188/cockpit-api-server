@@ -254,6 +254,18 @@ test('SePay auto-buy after payment', { timeout: 240000 }, async t => {
     assert.equal((await buy()).state, 'AWAITING_SOURCE');
   });
 
+  await t.test('taking the plan off sale stops new QR codes for requests that are already waiting', async () => {
+    await rule({ enabled: false });
+    const order = await buy();
+    assert.equal(order.state, 'AWAITING_SOURCE');
+    await service.setPlanPrice(actor, version, { priceVnd: 15000, enabled: false });
+    await rule();
+    assert.equal((await look(order)).state, 'AWAITING_SOURCE');
+    await service.setPlanPrice(actor, version, { priceVnd: 15000, enabled: true });
+    assert.equal((await look(order)).state, 'AWAITING_PAYMENT');
+    await owner.query("UPDATE sepay_autobuy_orders SET deadline=opened_at+interval '1 microsecond' WHERE state='awaiting_payment'");
+  });
+
   await t.test('Telegram buyers get the same checkout, and a new one after theirs expired', async () => {
     await rule();
     const buyer = { botId: '8802', userId: '78112', chatId: '78112' };

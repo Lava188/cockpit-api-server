@@ -1095,4 +1095,14 @@ DO $$ BEGIN
   END IF;
 END $$;
 
+DO $$ BEGIN
+  IF to_regclass('public.procurement_auto_imports') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.procurement_auto_imports FROM PUBLIC, source_admin;
+    REVOKE ALL ON FUNCTION public.procurement_auto_import_claim(),
+      public.procurement_auto_import_finish(uuid,text,uuid,text[],text,text) FROM PUBLIC, source_admin;
+    GRANT EXECUTE ON FUNCTION public.procurement_auto_import_claim(),
+      public.procurement_auto_import_finish(uuid,text,uuid,text[],text,text) TO source_admin;
+  END IF;
+END $$;
+
 COMMIT;

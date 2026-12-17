@@ -271,6 +271,13 @@ export function renderAlert(alert: { id: string; kind: string; reason: string; p
         ...credit, tag].filter(Boolean).join('\n');
     }
     default: {
+      if (alert.reason === 'AUTO_IMPORT_READY') {
+        return [`📦 Key mua về đã vào kho: ${job}`, 'Key gọi thử được, đang chờ bạn duyệt để bán. Mở Kho nguồn.', tag].join('\n');
+      }
+      if (alert.reason === 'AUTO_IMPORT_FAILED') {
+        return [`⚠️ Key mua về chưa vào kho được: ${job}`, 'Đã thử nhưng key không qua kiểm tra hoặc trùng key đã có. Key vẫn được lưu mã hoá theo đơn.',
+          'Kiểm tra với nhà cung cấp.', tag].join('\n');
+      }
       if (alert.reason === 'CREDIT_LOW') {
         const lots = formatMinor(p.lotsNativeMinor, p.nativeCurrency, p.nativeScale);
         const supplier = formatMinor(p.supplierNativeMinor, p.nativeCurrency, p.nativeScale);

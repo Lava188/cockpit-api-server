@@ -16,6 +16,7 @@ import { SourceOperations } from './source-operations.js';
 import { SourceLifecycle } from './source-lifecycle.js';
 import { ProcurementAdmin, ProcurementController } from '../procurement/admin.js';
 import { ProcurementAlertSender, ProcurementOperations, ProcurementOperationsController } from '../procurement/alerts.js';
+import { ProcurementAutoImporter } from '../procurement/auto-import.js';
 import { ProcurementCatalog, ProcurementCatalogController } from '../procurement/catalog.js';
 import { ProcurementResolutions, ProcurementResolutionsController } from '../procurement/resolutions.js';
 import { ConnectorsAdmin, ConnectorsAdminController, PROFILE_VALIDATOR } from '../procurement/connectors-admin.js';
@@ -74,7 +75,7 @@ export class AdminController {
 @Module({imports:[ApiKeysModule,ClientsModule,SourceConnectionModule,DatabaseModule],
   providers:[BillingManagement,AdminDatabase,AdminAuthService,AdminGuard,AdminTransportGuard,AdminManagement,CatalogManagement,
     EntitlementManagement,SourceIdentityManagement,CommerceReads,SourceOperations,SourceLifecycle,ProcurementAdmin,ProcurementCatalog,
-    ProcurementOperations,ProcurementAlertSender,ProcurementResolutions,ConnectorsAdmin,
+    ProcurementOperations,ProcurementAlertSender,ProcurementAutoImporter,ProcurementResolutions,ConnectorsAdmin,
     // Task 3.10: replaced by the profile engine's validateProfile when it is merged.
     {provide:PROFILE_VALIDATOR,useValue:{validate:validateProfile}}],
   controllers:[BillingController,AdminAuthController,AdminController,CatalogController,SourceIdentityController,CommerceReadController,ProcurementController,ProcurementCatalogController,ProcurementOperationsController,ProcurementResolutionsController,ConnectorsAdminController],

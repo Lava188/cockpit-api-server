@@ -17,7 +17,7 @@ const remote=['upstream-harness','upstream-direct','upstream-execution','upstrea
 const transition=['legacy-fulfillment-deactivation','legacy-fulfillment-upgrade','maintenance','subscription-catalog','subscription-migration','subscription-authorization','gateway-transport','protocol-usage','transport-security','source-identity','source-identity-review-safety','commerce','shop-tns-e2e','agent-contract',...remote,'source-operations','upstream-local-real','native-agent-session','operational-gateway','source-allocation-read','operations-monitoring','telegram',
   // Task 3.6/3.7 (B07): every Telegram and procurement file is classified so the classifier cannot stop npm test early.
   'telegram-stars','telegram-fulfillment','telegram-commercial','procurement','procurement-process','procurement-rollout','procurement-r2','procurement-r3',
-  'procurement-r4','procurement-r5','procurement-r5-execution','procurement-r6','procurement-r6-execution','procurement-r7','procurement-catalog','procurement-hardening',
+  'procurement-r4','procurement-r5','procurement-r5-execution','procurement-r6','procurement-r6-execution','procurement-r7','procurement-catalog','procurement-hardening','procurement-auto-import',
   'sepay-webhook','sepay-telegram','sepay-commerce','sepay-http',
   // Task 3.10 connector profiles and native credit lots.
   'connector-profiles','credit-lots',

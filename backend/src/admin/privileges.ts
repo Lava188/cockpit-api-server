@@ -586,7 +586,9 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
   const hardeningMigration='051_procurement_hardening.sql';
   const connectorMigration='052_connector_profiles.sql';
   const requestsMigration='053_sepay_source_requests.sql';
-  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) THEN checksum END AS checksum,
+  const autoImportMigration='054_procurement_auto_import.sql';
+  const migrations=await pool.query(`SELECT version,CASE WHEN version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) THEN checksum END AS checksum,
+    to_regclass('public.procurement_auto_imports') IS NOT NULL OR to_regprocedure('public.procurement_auto_import_claim()') IS NOT NULL AS auto_import_schema,
     to_regclass('public.sepay_source_requests') IS NOT NULL OR to_regprocedure('public.sepay_source_request(text,jsonb)') IS NOT NULL AS requests_schema,
     to_regclass('public.procurement_connector_profiles') IS NOT NULL AS connector_schema,
     to_regclass('public.procurement_alerts') IS NOT NULL AS hardening_schema,
@@ -606,8 +608,8 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
       OR to_regprocedure('public.telegram_customer_orders(bigint,bigint,text,text,integer)') IS NOT NULL AS self_service_schema
     FROM public.schema_migrations
     WHERE version IN ('011_subscription_catalog.sql','012_subscription_commercial_eligibility.sql',
-      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration,pilotMigration,settlementMigration,procurementMigration,sepayMigration,supplierCatalogMigration,hardeningMigration,connectorMigration,requestsMigration]);
+      '013_subscription_gateway_foundation.sql','014_legacy_fulfillment_deactivation.sql') OR version=ANY($1::text[]) OR version IN ($2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+    [sourceMigrations,identityMigration,paymentMigration,fulfillmentMigration,selfServiceMigration,sourceStatusMigration,pilotMigration,settlementMigration,procurementMigration,sepayMigration,supplierCatalogMigration,hardeningMigration,connectorMigration,requestsMigration,autoImportMigration]);
   const identityApplied=migrations.rows.some(row=>row.version===identityMigration);
   if (requireTelegram || identityApplied || migrations.rows.some(row=>row.identity_table)) {
     if (!identityApplied || !migrations.rows[0].identity_table) {
@@ -675,6 +677,11 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
     if (!requestsApplied || !sepayApplied) throw new Error('SePay source requests require migration 053');
     sourceMigrations.push(requestsMigration);
   }
+  const autoImportApplied=migrations.rows.some(row=>row.version===autoImportMigration);
+  if (autoImportApplied || migrations.rows.some(row=>row.auto_import_schema)) {
+    if (!autoImportApplied || !hardeningApplied) throw new Error('Procurement auto import requires migration 054');
+    sourceMigrations.push(autoImportMigration);
+  }
   if (migrations.rowCount!==4+sourceMigrations.length) throw new Error('Application privilege validation requires migrations 011 through 040');
   await Promise.all(sourceMigrations.map(async file=>{
     const bytes=await readFile(new URL('../../migrations/'+file,import.meta.url));
@@ -693,6 +700,7 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
     ...(supplierCatalogApplied ? supplierCatalogTables : []),
     ...(hardeningApplied ? hardeningTables : []),
     ...(connectorApplied ? connectorTables : []),
+    ...(autoImportApplied ? ['procurement_auto_imports'] : []),
   ];
   tables.push(...telegramProtectedTables);
   if (identityApplied) {
@@ -758,7 +766,9 @@ async function validatePrivileges(pool: Queryable, role: 'admin' | 'gateway' | '
     ...functions, ...(procurementApplied ? procurementFunctions : []), ...(sepayApplied ? sepayFunctions : []),
     ...(supplierCatalogApplied ? supplierCatalogFunctions : []), ...(hardeningApplied ? hardeningFunctions : []),
     ...(connectorApplied ? connectorFunctions : []),
-    ...(requestsApplied ? [['public.sepay_source_request(text,jsonb)', 'admin', true] as const] : [])];
+    ...(requestsApplied ? [['public.sepay_source_request(text,jsonb)', 'admin', true] as const] : []),
+    ...(autoImportApplied ? [['public.procurement_auto_import_claim()', 'admin', true] as const,
+      ['public.procurement_auto_import_finish(uuid,text,uuid,text[],text,text)', 'admin', true] as const] : [])];
   const result=await pool.query(`
     WITH expected AS (SELECT * FROM unnest($1::text[],$2::boolean[],$3::boolean[]) AS f(signature,allowed,definer))
     SELECT 1 FROM expected e LEFT JOIN pg_proc p ON p.oid=to_regprocedure(e.signature)

@@ -12,8 +12,35 @@ type Claim = {
 // Listed models that do not answer a plain text Responses request are a poor probe.
 const notText = /image|audio|realtime|embedding|tts|whisper|moderation/i;
 
+// True when the event stream finishes and contains a call to the probe's `ping` tool.
+async function callsTool(response: Response): Promise<boolean> {
+  const reader = response.body?.getReader();
+  if (!reader) return false;
+  const decoder = new TextDecoder();
+  let text = '', size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if ((size += value.byteLength) > 512 * 1024) return false;
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally { await reader.cancel().catch(() => {}); }
+  let called = false, completed = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.startsWith('data:')) continue;
+    let event: { type?: unknown; item?: { type?: unknown; name?: unknown } } | null;
+    try { event = JSON.parse(line.slice(5)); } catch { continue; }
+    if (event?.type === 'response.output_item.done' && event.item?.type === 'function_call' && event.item.name === 'ping') called = true;
+    if (event?.type === 'response.completed') completed = true;
+    if (event?.type === 'response.failed' || event?.type === 'error') return false;
+  }
+  return called && completed;
+}
+
 // Takes keys a LIVE supplier delivered, checks each against its upstream and saves the working ones as unreviewed
-// Sources (migration 054). It never approves a Source and never buys anything.
+// Sources (migration 054). For a supplier an Admin gave standing approval, it probes the key once more, including a
+// streamed tool call, and records the approval (migration 055). It never buys anything.
 @Injectable()
 export class ProcurementAutoImporter implements OnApplicationBootstrap, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
@@ -46,6 +73,10 @@ export class ProcurementAutoImporter implements OnApplicationBootstrap, OnModule
         `SELECT has_function_privilege(to_regprocedure('public.procurement_auto_import_claim()'),'EXECUTE') AS ok`);
       if (!rows[0]?.ok) return;
       for (let n = 0; n < 10 && !this.stopped && await this.once(); n++);
+      const { rows: [approval] } = await this.db.pool.query(
+        `SELECT has_function_privilege(to_regprocedure('public.procurement_auto_approve_claim()'),'EXECUTE') AS ok`);
+      if (!approval?.ok) return;
+      for (let n = 0; n < 3 && !this.stopped && await this.approveOnce(); n++);
     } catch { /* The next cycle retries. A lost lease expires after two minutes. */ }
   }
 
@@ -66,10 +97,40 @@ export class ProcurementAutoImporter implements OnApplicationBootstrap, OnModule
     return true;
   }
 
-  private async probe(claim: Claim) {
-    const key = this.credentials.decrypt({ id: claim.sourceId, key_version: claim.keyVersion,
+  // Probes at most one imported key covered by standing approval. Returns false when none is due.
+  async approveOnce(): Promise<boolean> {
+    const { rows: [row] } = await this.db.pool.query('SELECT public.procurement_auto_approve_claim() AS result');
+    const claim = row?.result as Claim | null;
+    if (!claim) return false;
+    let tested: string | null = null, failure: string | null = null;
+    try {
+      tested = (await this.probe(claim)).testedModel;
+      if (!await this.probeToolCall(claim, tested)) failure = 'TOOL_CALL_FAILED';
+    } catch (error) {
+      failure = error instanceof SourceImportError ? error.code.toUpperCase() : 'PROBE_FAILED';
+    }
+    await this.db.pool.query('SELECT public.procurement_auto_approve_finish($1,$2,$3,$4,$5) AS result',
+      [claim.jobId, claim.itemId, claim.token, tested, failure]);
+    return true;
+  }
+
+  private async probeToolCall(claim: Claim, model: string): Promise<boolean> {
+    try {
+      const response = await this.policy.probeSourceToolCall(this.policy.validationBase(claim.baseUrl, false),
+        this.decrypt(claim), AbortSignal.timeout(45000), false, model);
+      if (response.status !== 200) { await response.body?.cancel().catch(() => {}); return false; }
+      return await callsTool(response);
+    } catch { return false; }
+  }
+
+  private decrypt(claim: Claim) {
+    return this.credentials.decrypt({ id: claim.sourceId, key_version: claim.keyVersion,
       nonce: Buffer.from(claim.nonce, 'hex'), auth_tag: Buffer.from(claim.authTag, 'hex'),
       credential: Buffer.from(claim.credential, 'hex') });
+  }
+
+  private async probe(claim: Claim) {
+    const key = this.decrypt(claim);
     let endpoint: string;
     try { endpoint = this.policy.validationBase(claim.baseUrl, false); }
     catch { throw new SourceImportError('source_endpoint_rejected'); }

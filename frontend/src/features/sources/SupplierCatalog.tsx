@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Alert, App, Button, Drawer, Form, Input, InputNumber, Modal, Select, Space, Table, Tabs, Tag } from "antd";
+import { Alert, App, Button, Checkbox, Drawer, Form, Input, InputNumber, Modal, Select, Space, Table, Tabs, Tag } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { api, ApiError, errorText } from "../../api/client";
@@ -131,6 +131,53 @@ function CatalogSyncButton({ sync, supplier }: { sync: CatalogSync; supplier: Su
   </Button>;
 }
 
+interface AutoApprovals { suppliers: { supplierId: string; enabled: boolean; since: string }[] }
+
+// One standing confirmation per supplier: after it, bought keys that pass the live checks become sellable on their own.
+function AutoApprovalCell({ supplier }: { supplier: Supplier }) {
+  const { message } = App.useApp();
+  const client = useQueryClient();
+  const key = [...catalogKey, "auto-approvals", api.sessionRevision()];
+  const query = useQuery({ queryKey: key,
+    queryFn: ({ signal }) => api.request<AutoApprovals>("/admin/procurement/auto-approvals", { signal }) });
+  const [open, setOpen] = useState(false);
+  const [resaleAllowed, setResaleAllowed] = useState(false);
+  const [independentKeys, setIndependentKeys] = useState(false);
+  const save = useMutation({
+    mutationFn: (enabled: boolean) => api.request(`/admin/procurement/suppliers/${encodeURIComponent(supplier.id)}/auto-approval`,
+      { method: "POST", body: enabled ? { enabled, resaleAllowed, independentKeys } : { enabled } }),
+    onSuccess: (_, enabled) => {
+      setOpen(false);
+      void client.invalidateQueries({ queryKey: key });
+      void message.success(enabled ? "Đã bật tự duyệt key." : "Đã tắt tự duyệt key.");
+    },
+    onError: error => { void message.error(errorText(error)); },
+  });
+  if (supplier.purchaseMode !== "API") return "—";
+  if (query.isError) return <span>Không tải được</span>;
+  if (query.data === undefined) return "…";
+  const rule = query.data.suppliers.find(row => row.supplierId === supplier.id);
+  if (rule?.enabled) return <Space wrap>
+    <Tag color="green">Đang bật từ {when(rule.since)}</Tag>
+    <Button size="small" loading={save.isPending} onClick={() => save.mutate(false)}>Tắt tự duyệt</Button>
+  </Space>;
+  return <>
+    <Button size="small" onClick={() => { setResaleAllowed(false); setIndependentKeys(false); setOpen(true); }}>Bật tự duyệt</Button>
+    <Modal open={open} title={`Tự duyệt key mua từ ${supplier.name}`} okText="Bật tự duyệt" cancelText="Hủy"
+      okButtonProps={{ disabled: !(resaleAllowed && independentKeys) }} confirmLoading={save.isPending}
+      onOk={() => save.mutate(true)} onCancel={() => setOpen(false)}>
+      <p>Từ lúc bật, key mua tự động từ nhà cung cấp này sẽ được gọi thử (trả lời và gọi công cụ kiểu Codex).
+        Qua hết thì key được duyệt đứng tên bạn và có thể bán cho khách ngay. Không qua thì chờ bạn duyệt tay.</p>
+      <p>Hai điều máy không tự kiểm tra được, bạn xác nhận một lần:</p>
+      <Space orientation="vertical">
+        <Checkbox checked={resaleAllowed} onChange={e => setResaleAllowed(e.target.checked)}>Nhà cung cấp này cho phép bán lại key</Checkbox>
+        <Checkbox checked={independentKeys} onChange={e => setIndependentKeys(e.target.checked)}>Mỗi key có hạn mức riêng, không dùng chung với key khác</Checkbox>
+      </Space>
+      <p style={{ marginTop: 12 }}>Key đã mua trước lúc bật không bị ảnh hưởng. Bạn tắt được bất cứ lúc nào.</p>
+    </Modal>
+  </>;
+}
+
 function Suppliers({ data, sync }: { data: CatalogView; sync: CatalogSync }) {
   const [action, setAction] = useState<SupplierAction | null>(null);
   return <>
@@ -148,6 +195,7 @@ function Suppliers({ data, sync }: { data: CatalogView; sync: CatalogSync }) {
           : data.connectors.includes(s.connector) ? s.connector : <Tag color="orange">{s.connector}: chưa cấu hình</Tag> },
         { title: "Mặt hàng", render: (_, s) => `${s.items.filter(i => i.available).length} đang bán / ${s.items.length}` },
         { title: "Đồng bộ gần nhất", render: (_, s) => s.purchaseMode === "API" ? (s.lastSyncAt ? when(s.lastSyncAt) : "Chưa đồng bộ") : "—" },
+        { title: "Tự duyệt key", render: (_, s) => <AutoApprovalCell supplier={s} /> },
         { title: "Thao tác", render: (_, s) => <Space wrap>
           <Button size="small" onClick={() => setAction({ kind: "edit", supplier: s })}>Sửa</Button>
           {s.purchaseMode === "API" ? <>

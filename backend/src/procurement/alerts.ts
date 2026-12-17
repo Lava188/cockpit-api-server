@@ -272,7 +272,15 @@ export function renderAlert(alert: { id: string; kind: string; reason: string; p
     }
     default: {
       if (alert.reason === 'AUTO_IMPORT_READY') {
-        return [`📦 Key mua về đã vào kho: ${job}`, 'Key gọi thử được, đang chờ bạn duyệt để bán. Mở Kho nguồn.', tag].join('\n');
+        return [`📦 Key mua về đã vào kho: ${job}`, 'Key gọi thử được.',
+          'Shop nguồn đã bật tự duyệt thì bạn sẽ nhận thêm tin kết quả. Chưa bật thì mở Kho nguồn để duyệt.', tag].join('\n');
+      }
+      if (alert.reason === 'AUTO_APPROVE_READY') {
+        return [`✅ Key mua về đã tự duyệt: ${job}`, 'Key trả lời được và gọi công cụ được. Đã sẵn sàng để bán.', tag].join('\n');
+      }
+      if (alert.reason === 'AUTO_APPROVE_FAILED') {
+        return [`⚠️ Key mua về chưa tự duyệt được: ${job}`, 'Key đang ở trong kho nhưng chưa bán được.',
+          'Mở Kho nguồn để kiểm tra và duyệt tay.', tag].join('\n');
       }
       if (alert.reason === 'AUTO_IMPORT_FAILED') {
         return [`⚠️ Key mua về chưa vào kho được: ${job}`, 'Đã thử nhưng key không qua kiểm tra hoặc trùng key đã có. Key vẫn được lưu mã hoá theo đơn.',

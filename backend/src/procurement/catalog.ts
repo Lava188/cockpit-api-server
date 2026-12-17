@@ -113,6 +113,26 @@ export class ProcurementCatalog {
     try { return this.connectors().configured; } catch { return []; }
   }
 
+  // Standing approval of bought keys, per supplier (migration 055).
+  async autoApprovals() {
+    const { rows } = await this.db.pool.query('SELECT public.procurement_auto_approve_view() AS result').catch(businessError);
+    return { suppliers: rows[0].result };
+  }
+
+  async setAutoApproval(actor: string, id: string, input: unknown) {
+    const supplier = v.uuid(id);
+    const body = v.object(input, ['enabled', 'resaleAllowed', 'independentKeys']);
+    const fields = { enabled: v.boolean(body.enabled),
+      resaleAllowed: body.resaleAllowed === undefined ? false : v.boolean(body.resaleAllowed),
+      independentKeys: body.independentKeys === undefined ? false : v.boolean(body.independentKeys) };
+    if (fields.enabled && !(fields.resaleAllowed && fields.independentKeys)) return v.invalid();
+    return this.mutate(actor, 'procurement.auto_approval.set', 'procurement_supplier', async c => {
+      const result = (await c.query('SELECT public.procurement_auto_approve_set($1,$2,$3,$4,$5) AS result',
+        [actor, supplier, fields.enabled, fields.resaleAllowed, fields.independentKeys])).rows[0].result;
+      return { id: supplier, result, metadata: fields };
+    });
+  }
+
   async createSupplier(actor: string, input: unknown) {
     const body = v.object(input, ['code', 'name', 'websiteUrl', 'purchaseMode', 'connector', 'environment']);
     const mode = v.enumeration(body.purchaseMode, ['API', 'MANUAL']);
@@ -304,6 +324,10 @@ export class ProcurementCatalogController {
   }
   @Post('suppliers/:id/catalog-items') saveItem(@Req() r: AdminRequest, @Param('id') id: string, @Body() b: unknown) {
     return this.catalog.saveCatalogItem(r.admin.id, id, b);
+  }
+  @Get('auto-approvals') autoApprovals() { return this.catalog.autoApprovals(); }
+  @Post('suppliers/:id/auto-approval') setAutoApproval(@Req() r: AdminRequest, @Param('id') id: string, @Body() b: unknown) {
+    return this.catalog.setAutoApproval(r.admin.id, id, b);
   }
   @Post('suppliers/:id/sync') sync(@Req() r: AdminRequest, @Param('id') id: string) { return this.catalog.syncCatalog(r.admin.id, id); }
   @Post('offers') createOffer(@Req() r: AdminRequest, @Body() b: unknown) { return this.catalog.createOffer(r.admin.id, b); }

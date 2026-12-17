@@ -31,9 +31,11 @@ const view = (): CatalogView => ({
   manualPurchases: [],
 });
 
+let autoApprovals: { supplierId: string; enabled: boolean; since: string }[] = [];
 function mount(handler: (path: string, body: unknown) => unknown, catalog = view()) {
   const request = vi.spyOn(api, "request").mockImplementation(async (path, options) => {
     if (path.startsWith("/admin/procurement/catalog")) return catalog;
+    if (path === "/admin/procurement/auto-approvals") return { suppliers: autoApprovals };
     return handler(path, options?.body);
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -60,7 +62,7 @@ function coinView() {
   return data;
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); autoApprovals = []; });
 
 it("formats VND and parses typed amounts exactly", () => {
   expect(formatMoney("450000", 0, "VND")).toBe("450.000 VND");
@@ -279,4 +281,27 @@ it("keeps the supplier heading a direct child eligible for the shared surface in
   mount(() => ({}));
   const heading = screen.getByRole("heading", { name: "Nhà cung cấp và danh mục" });
   expect(heading.matches(".surface.commerce-section:not(.source-panel) > h2:first-child")).toBe(true);
+});
+
+it("turns on automatic key approval only after both confirmations, and only for API suppliers", async () => {
+  const path = `/admin/procurement/suppliers/${uuid(2)}/auto-approval`;
+  const request = mount(() => ({}));
+  expect(await screen.findAllByRole("button", { name: "Bật tự duyệt" })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Bật tự duyệt" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  const ok = dialog.getByRole("button", { name: "Bật tự duyệt" });
+  expect(ok.closest("button")?.disabled).toBe(true);
+  fireEvent.click(dialog.getByLabelText("Nhà cung cấp này cho phép bán lại key"));
+  expect(ok.closest("button")?.disabled).toBe(true);
+  fireEvent.click(dialog.getByLabelText("Mỗi key có hạn mức riêng, không dùng chung với key khác"));
+  fireEvent.click(ok);
+  await waitFor(() => expect(calls(request, path)).toEqual([{ enabled: true, resaleAllowed: true, independentKeys: true }]));
+});
+
+it("turns automatic key approval off in one click", async () => {
+  autoApprovals = [{ supplierId: uuid(2), enabled: true, since: "2026-12-18T03:00:00Z" }];
+  const path = `/admin/procurement/suppliers/${uuid(2)}/auto-approval`;
+  const request = mount(() => ({}));
+  fireEvent.click(await screen.findByRole("button", { name: "Tắt tự duyệt" }));
+  await waitFor(() => expect(calls(request, path)).toEqual([{ enabled: false }]));
 });

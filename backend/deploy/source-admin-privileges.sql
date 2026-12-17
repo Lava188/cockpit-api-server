@@ -1105,4 +1105,17 @@ DO $$ BEGIN
   END IF;
 END $$;
 
+DO $$ BEGIN
+  IF to_regclass('public.procurement_auto_approvals') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.procurement_auto_approve_rules, public.procurement_auto_approvals FROM PUBLIC, source_admin;
+    REVOKE ALL ON FUNCTION public.procurement_auto_approve_set(uuid,uuid,boolean,boolean,boolean),
+      public.procurement_auto_approve_view(), public.procurement_auto_approve_rule(uuid,text),
+      public.procurement_auto_approve_claim(),
+      public.procurement_auto_approve_finish(uuid,text,uuid,text,text) FROM PUBLIC, source_admin;
+    GRANT EXECUTE ON FUNCTION public.procurement_auto_approve_set(uuid,uuid,boolean,boolean,boolean),
+      public.procurement_auto_approve_view(), public.procurement_auto_approve_claim(),
+      public.procurement_auto_approve_finish(uuid,text,uuid,text,text) TO source_admin;
+  END IF;
+END $$;
+
 COMMIT;

@@ -153,6 +153,13 @@ export class UpstreamPolicy {
       model, input:'Reply with OK.', max_output_tokens:sourceProbeOutputTokens, stream:false, store:false,
     }, undefined, undefined, undefined, undefined, 2000, !this.approvedMockLoopback().includes(normalized));
   }
+  probeSourceToolCall(base: string, credential: string, signal: AbortSignal, allowMock: boolean, model: string): Promise<Response> {
+    const normalized = this.validationBase(base, allowMock);
+    return this.send(normalized, credential, signal, 'responses', {
+      model, input:'Call the ping tool once.', max_output_tokens:256, stream:true, store:false,
+      tools:[{type:'function',name:'ping',description:'Health check.',parameters:{type:'object',properties:{},additionalProperties:false}}],
+    }, undefined, undefined, undefined, undefined, 2000, !this.approvedMockLoopback().includes(normalized));
+  }
   private async send(base: string, credential: string, signal: AbortSignal, route: 'models' | 'responses',
     body?: object, executionDeadline?: number, observe?: (metadata: UpstreamResponseMetadata) => void,
     openaiScope?: Readonly<{project: string; organization: string}>, onFlushed?: () => void, connectTimeoutMs?: number,

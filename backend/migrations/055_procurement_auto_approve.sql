@@ -34,7 +34,7 @@ DECLARE
   latest public.procurement_auto_approve_rules;
 BEGIN
   PERFORM pg_advisory_xact_lock(725190155);
-  IF NOT EXISTS (SELECT 1 FROM public.admin_users WHERE id=actor AND active)
+  IF NOT EXISTS (SELECT 1 FROM public.admin_users WHERE id=actor AND active AND role='ADMIN')
     THEN RAISE EXCEPTION 'Admin unavailable' USING ERRCODE='42501'; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.procurement_suppliers WHERE id=supplier_key)
     THEN RAISE EXCEPTION 'Supplier unavailable' USING ERRCODE='P0002'; END IF;
@@ -55,8 +55,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 
 -- The enabled rule that covers this delivered key right now, or NULL. A key is covered only while it is exactly as the
--- importer left it: same credential, unexpired, no evidence and no review from anyone, and bought after the rule was
--- switched on.
+-- importer left it: same credential, unexpired, no evidence and no review from anyone on any of the Source's profiles,
+-- and ordered as well as delivered after the rule was switched on.
 CREATE FUNCTION public.procurement_auto_approve_rule(job_key uuid, item_key text) RETURNS uuid
 LANGUAGE sql VOLATILE SET search_path=pg_catalog,pg_temp AS $$
   SELECT rule.id
@@ -67,14 +67,18 @@ LANGUAGE sql VOLATILE SET search_path=pg_catalog,pg_temp AS $$
   JOIN public.procurement_jobs j ON j.id=x.job_id AND j.resolution_outcome IS NULL AND NOT j.overrun
   JOIN public.procurement_offers f ON f.id=j.offer_id
   JOIN LATERAL (SELECT r.* FROM public.procurement_auto_approve_rules r
-    WHERE r.supplier_id=f.supplier_id ORDER BY r.seq DESC LIMIT 1) rule ON rule.enabled AND x.recorded_at>=rule.created_at
-  JOIN public.admin_users u ON u.id=rule.set_by AND u.active
+    WHERE r.supplier_id=f.supplier_id ORDER BY r.seq DESC LIMIT 1) rule
+    ON rule.enabled AND j.created_at>=rule.created_at AND x.recorded_at>=rule.created_at
+  JOIN public.admin_users u ON u.id=rule.set_by AND u.active AND u.role='ADMIN'
   JOIN public.sources s ON s.id=x.source_id AND s.status='ACTIVE' AND s.fingerprint=x.fingerprint AND s.base_url=f.base_url
   JOIN public.source_readiness rd ON rd.source_id=s.id
   WHERE (x.job_id,x.supplier_item_id)=(job_key,item_key) AND x.valid_until>clock_timestamp()
     AND NOT EXISTS (SELECT 1 FROM public.procurement_delivery_conflicts c WHERE c.job_id=x.job_id)
-    AND NOT EXISTS (SELECT 1 FROM public.source_profile_reviews v WHERE v.profile_id=rd.current_profile_id)
-    AND NOT EXISTS (SELECT 1 FROM public.source_profile_evidence e WHERE e.profile_id=rd.current_profile_id);
+    AND (SELECT count(*) FROM public.source_capability_profiles cp WHERE cp.source_id=s.id)=1
+    AND NOT EXISTS (SELECT 1 FROM public.source_profile_reviews v JOIN public.source_capability_profiles cp ON cp.id=v.profile_id
+      WHERE cp.source_id=s.id)
+    AND NOT EXISTS (SELECT 1 FROM public.source_profile_evidence e JOIN public.source_capability_profiles cp ON cp.id=e.profile_id
+      WHERE cp.source_id=s.id);
 $$;
 
 -- Leases one covered key for three minutes, or returns NULL. The token fences out a slower, older attempt.
@@ -126,8 +130,15 @@ DECLARE
   why text := failure;
   permanent boolean := false;
 BEGIN
+  IF failure IS NOT NULL AND failure !~ '^[A-Z][A-Z0-9_]{1,79}$'
+    THEN RAISE EXCEPTION 'Invalid failure code' USING ERRCODE='22023'; END IF;
   PERFORM public.commerce_lock();
   PERFORM pg_advisory_xact_lock(725190133);
+  -- The switch takes the same lock, so it lands entirely before or entirely after this approval.
+  PERFORM pg_advisory_xact_lock(725190155);
+  PERFORM 1 FROM public.admin_users u JOIN public.procurement_auto_approve_rules r ON r.set_by=u.id
+    JOIN public.procurement_auto_approvals x ON x.rule_id=r.id
+    WHERE (x.job_id,x.supplier_item_id)=(job_key,item_key) FOR SHARE OF u;
   SELECT * INTO a FROM public.procurement_auto_approvals
     WHERE (job_id,supplier_item_id)=(job_key,item_key) AND claim_token=token AND outcome IS NULL FOR UPDATE;
   IF NOT FOUND THEN RETURN 'STALE'; END IF;

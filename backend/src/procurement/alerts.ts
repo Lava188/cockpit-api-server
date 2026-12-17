@@ -276,7 +276,7 @@ export function renderAlert(alert: { id: string; kind: string; reason: string; p
           'Shop nguồn đã bật tự duyệt thì bạn sẽ nhận thêm tin kết quả. Chưa bật thì mở Kho nguồn để duyệt.', tag].join('\n');
       }
       if (alert.reason === 'AUTO_APPROVE_READY') {
-        return [`✅ Key mua về đã tự duyệt: ${job}`, 'Key trả lời được và gọi công cụ được. Đã sẵn sàng để bán.', tag].join('\n');
+        return [`✅ Key mua về đã tự duyệt: ${job}`, 'Key trả lời được và gọi công cụ được. Đã duyệt; shop sẽ bán nếu key còn đủ hạn cho gói.', tag].join('\n');
       }
       if (alert.reason === 'AUTO_APPROVE_FAILED') {
         return [`⚠️ Key mua về chưa tự duyệt được: ${job}`, 'Key đang ở trong kho nhưng chưa bán được.',

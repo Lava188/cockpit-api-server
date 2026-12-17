@@ -29,11 +29,19 @@ async function callsTool(response: Response): Promise<boolean> {
   let called = false, completed = false;
   for (const line of text.split(/\r?\n/)) {
     if (!line.startsWith('data:')) continue;
-    let event: { type?: unknown; item?: { type?: unknown; name?: unknown } } | null;
+    let event: { type?: unknown; item?: { type?: unknown; name?: unknown; arguments?: unknown }; response?: { status?: unknown } } | null;
     try { event = JSON.parse(line.slice(5)); } catch { continue; }
-    if (event?.type === 'response.output_item.done' && event.item?.type === 'function_call' && event.item.name === 'ping') called = true;
-    if (event?.type === 'response.completed') completed = true;
-    if (event?.type === 'response.failed' || event?.type === 'error') return false;
+    if (event?.type === 'response.output_item.done' && event.item?.type === 'function_call' && event.item.name === 'ping') {
+      try {
+        const args: unknown = JSON.parse(String(event.item.arguments));
+        called = typeof event.item.arguments === 'string' && !!args && typeof args === 'object' && !Array.isArray(args);
+      } catch { return false; }
+    }
+    if (event?.type === 'response.completed') {
+      if (completed || event.response?.status !== 'completed') return false;
+      completed = true;
+    }
+    if (event?.type === 'response.failed' || event?.type === 'response.incomplete' || event?.type === 'error') return false;
   }
   return called && completed;
 }

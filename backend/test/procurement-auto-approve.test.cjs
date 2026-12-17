@@ -169,6 +169,65 @@ test('automatic approval of purchased LIVE keys', { timeout: 240000 }, async t =
     assert.equal(await attempt(job), undefined);
   });
 
+  await t.test('a new profile declared after a rejection does not reopen automatic approval', async () => {
+    const job = await buy();
+    const source = (await item(job)).source_id;
+    during = async () => {
+      const old = await value(owner, 'SELECT current_profile_id AS result FROM source_readiness WHERE source_id=$1', [source]);
+      await admin.query("SELECT source_review_profile($1,$2,'REJECTED','INSUFFICIENT_EVIDENCE',$3)", [source, old, actor]);
+      await owner.query(`SELECT source_submit_profile($1,f.product_id,f.plan_version_ids,f.capabilities,f.usage_allowance_ref,
+          f.reset_policy_ref,d.valid_until,f.mapped_model_ids,f.mapped_upstream_ids,$3)
+        FROM procurement_deliveries d JOIN procurement_jobs j ON j.id=d.job_id JOIN procurement_offers f ON f.id=j.offer_id
+        WHERE d.job_id=$2`, [source, job, actor]);
+    };
+    assert.equal(await importer.approveOnce(), true);
+    during = async () => {};
+    assert.deepEqual(await counts(job), { evidence: 0, reviews: 0 });
+    assert.equal((await item(job)).reason, 'AWAITING_REVIEW');
+    await due();
+    assert.equal(await importer.approveOnce(), false);
+  });
+
+  await t.test('a purchase ordered before the switch is not covered even if it is delivered after', async () => {
+    const job = await buy();
+    await owner.query("UPDATE procurement_jobs SET created_at=(SELECT min(created_at)-interval '1 second' FROM procurement_auto_approve_rules) WHERE id=$1", [job]);
+    assert.equal(await importer.approveOnce(), false);
+  });
+
+  await t.test('a rule set by someone who is no longer an ADMIN stops applying', async () => {
+    const job = await buy();
+    during = () => owner.query("UPDATE admin_users SET role='VIEWER' WHERE id=$1", [actor]);
+    assert.equal(await importer.approveOnce(), true);
+    during = async () => {};
+    assert.deepEqual(await counts(job), { evidence: 0, reviews: 0 });
+    await assert.rejects(set(false), { code: '42501' });
+    await owner.query("UPDATE admin_users SET role='ADMIN' WHERE id=$1", [actor]);
+    await due();
+    assert.equal(await importer.approveOnce(), true);
+    assert.equal((await attempt(job)).outcome, 'APPROVED');
+  });
+
+  await t.test('a tool call without arguments, or a stream that ends incomplete, is not a pass', async () => {
+    const done = { type: 'response.completed', response: { status: 'completed' } };
+    const call = { type: 'response.output_item.done', item: { type: 'function_call', name: 'ping', arguments: '{}' } };
+    const bad = [
+      [{ type: 'response.output_item.done', item: { type: 'function_call', name: 'ping' } }, done],
+      [call, { type: 'response.completed', response: { status: 'incomplete' } }],
+      [call, { type: 'response.incomplete', response: { status: 'incomplete' } }],
+    ];
+    const job = await buy();
+    for (const events of bad) {
+      tool = () => sse(events);
+      await due();
+      assert.equal(await importer.approveOnce(), true);
+      assert.equal((await attempt(job)).reason, 'TOOL_CALL_FAILED');
+    }
+    tool = toolCall;
+    await due();
+    assert.equal(await importer.approveOnce(), true);
+    assert.equal((await attempt(job)).outcome, 'APPROVED');
+  });
+
   await t.test('startup validation accepts the grants; tables and the worker role stay locked out', async () => {
     const { validateAdminPrivileges, validateProcurementWorkerPrivileges } = await import('../dist/admin/privileges.js');
     await validateAdminPrivileges(admin);

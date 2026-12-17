@@ -104,6 +104,9 @@ const reasonLabels: Record<string, string> = {
   AUTO_BUY_KEY_FAILED_CHECK: "Tự mua: key mua về không qua kiểm tra",
   AUTO_BUY_KEY_NOT_APPROVED: "Tự mua: key mua về không qua bước tự duyệt",
   AUTO_BUY_KEY_NOT_SELLABLE: "Tự mua: key mua về không đủ điều kiện bán",
+  AUTO_BUY_RULE_OFF: "Tự mua: đã bị tắt trước khi kịp mua",
+  AUTO_BUY_DAILY_LIMIT: "Tự mua: đã hết lượt trong ngày",
+  AUTO_BUY_TOO_MANY_OPEN: "Tự mua: quá nhiều đơn cùng lúc",
 };
 const reasonText = (reason?: string | null) => reason ? reasonLabels[reason] ?? label(reason) : undefined;
 const statusText = (status: string) => statusLabels[status.toLowerCase()] ?? label(status);

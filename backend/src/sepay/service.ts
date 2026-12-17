@@ -73,7 +73,8 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
     this.pricesAvailable = grants.prices;
     const { rows: [autoBuy] } = await this.db.pool.query<{ ok: boolean }>(
       `SELECT COALESCE(has_function_privilege(to_regprocedure('public.sepay_autobuy(text,jsonb)'), 'EXECUTE'), false) AS ok`);
-    if (this.sourceRequests && autoBuy?.ok) this.autoBuy = new SePayAutoBuy(this.db, this.policy);
+    // Not tied to the source-request switch: orders already paid for must still finish or reach the Admin.
+    if (grants.requests && autoBuy?.ok) this.autoBuy = new SePayAutoBuy(this.db, this.policy);
   }
 
   onApplicationBootstrap() {
@@ -280,7 +281,7 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
   private async payFirst(channel: Channel, identity: { owner: string; botId?: string }, order: Order | null) {
     if (!this.autoBuy || order?.status !== 'awaiting_source') return order;
     const buyer = { channel, reference: order.reference, owner: identity.owner, botId: identity.botId };
-    const view = this.intake(channel)
+    const view = this.sourceRequests && this.intake(channel)
       ? await this.autoBuy.offer(buyer, {
         account: this.setting('SEPAY_BANK_ACCOUNT'), bankCode: this.setting('SEPAY_BANK_CODE'), bankName: this.setting('SEPAY_BANK_NAME'),
         accountName: this.setting('SEPAY_ACCOUNT_NAME'), subAccount: this.config.get<string>('SEPAY_SUB_ACCOUNT') ?? '',

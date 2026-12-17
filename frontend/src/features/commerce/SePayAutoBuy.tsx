@@ -41,6 +41,9 @@ const reasons: Record<string, string> = {
   KEY_FAILED_CHECK: "Key mua về không qua kiểm tra",
   KEY_NOT_APPROVED: "Key mua về không qua bước tự duyệt",
   KEY_NOT_SELLABLE: "Key mua về không đủ điều kiện bán cho gói này",
+  RULE_OFF: "Tự mua đã bị tắt trước khi kịp mua",
+  DAILY_LIMIT: "Đã hết lượt tự mua trong ngày",
+  TOO_MANY_OPEN: "Đang có quá nhiều đơn tự mua cùng lúc",
 };
 
 function RuleEditor({ plan, close }: { plan: Plan; close: () => void }) {

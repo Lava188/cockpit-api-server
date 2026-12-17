@@ -45,13 +45,56 @@ CREATE TABLE public.sepay_autobuy_orders (
 CREATE INDEX sepay_autobuy_work ON public.sepay_autobuy_orders(next_check_at)
   WHERE state IN ('paid','quoting','buying');
 
--- A key bought for a waiting buyer is theirs: ordinary checkout must not take it in the moment between its approval
--- and its attachment to the paid order.
+-- A key bought for a waiting buyer is theirs, from its import until it has been delivered or the Admin has decided
+-- to refund. Ordinary checkout does not offer it, and no other order (retry, grant, checkout) may reserve it.
+CREATE FUNCTION public.sepay_autobuy_holder(source_key uuid) RETURNS text
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT b.reference FROM public.procurement_job_sources l JOIN public.sepay_autobuy_orders b ON b.job_id=l.job_id
+  WHERE l.source_id=source_key AND (b.state='buying' OR (b.state='done' AND EXISTS (
+    SELECT 1 FROM public.sepay_orders s WHERE s.reference=b.reference AND s.status IN ('paid','review'))))
+  LIMIT 1;
+$$;
+
 CREATE FUNCTION public.sepay_autobuy_holds(source_key uuid) RETURNS boolean
 LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
-  SELECT EXISTS (SELECT 1 FROM public.procurement_job_sources l JOIN public.sepay_autobuy_orders b ON b.job_id=l.job_id
-    WHERE l.source_id=source_key AND b.state='buying');
+  SELECT public.sepay_autobuy_holder(source_key) IS NOT NULL;
 $$;
+
+CREATE FUNCTION public.sepay_autobuy_guard_reservation() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE holder text:=public.sepay_autobuy_holder(NEW.source_id);
+BEGIN
+  IF holder IS NOT NULL AND NEW.operation_key NOT LIKE 'sepay:'||holder||':%' THEN
+    RAISE EXCEPTION 'Source is held for a paid auto-buy order' USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER sepay_autobuy_guard_reservation BEFORE INSERT ON public.commerce_orders
+  FOR EACH ROW EXECUTE FUNCTION public.sepay_autobuy_guard_reservation();
+
+-- 1: the worker asks this before it prepares and again before it sends a purchase. A purchase made for a buyer may
+-- only go out while that buyer is still waiting for it.
+CREATE OR REPLACE FUNCTION public.procurement_job_binding_block(j public.procurement_jobs) RETURNS text
+LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS $$
+DECLARE b public.procurement_account_bindings;
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.sepay_autobuy_orders o WHERE o.job_id=j.id AND NOT (o.state='buying'
+      AND clock_timestamp()<o.paid_at+interval '25 minutes'
+      AND EXISTS (SELECT 1 FROM public.sepay_transfer_dispositions d WHERE (d.account,d.transaction_id)=(o.account,o.transaction_id)
+        AND d.status='review' AND d.reference IS NULL AND d.conflict_digest IS NULL))) THEN
+    RETURN 'AUTO_BUY_WITHDRAWN';
+  END IF;
+  IF j.connector_binding_id IS NULL THEN RETURN NULL; END IF;
+  SELECT * INTO STRICT b FROM public.procurement_account_bindings WHERE id=j.connector_binding_id;
+  IF b.revoked_at IS NOT NULL THEN RETURN 'CONNECTOR_BINDING_REVOKED'; END IF;
+  IF b.scope<>'CREATE' THEN RETURN 'CONNECTOR_BINDING_READ_ONLY'; END IF;
+  IF NOT public.procurement_connector_approved(j.connector_revision_id,b.environment,'CREATE') THEN RETURN 'CONNECTOR_NOT_APPROVED'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.procurement_connector_revisions r WHERE r.id=j.connector_revision_id
+      AND public.procurement_denomination_matches(j.wallet_id,r)) THEN
+    RETURN 'CONNECTOR_DENOMINATION_MISMATCH';
+  END IF;
+  RETURN NULL;
+END $$;
 
 CREATE OR REPLACE FUNCTION public.sepay_source(version_key uuid, approved text[], checked timestamptz, deadline timestamptz,
   reserved public.commerce_orders DEFAULT NULL, source_key uuid DEFAULT NULL)
@@ -105,10 +148,14 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
       WHEN b.state='failed' THEN 'review'
       ELSE 'preparing' END))
   FROM public.sepay_source_requests w
-  LEFT JOIN LATERAL (SELECT x.status FROM public.sepay_transfers t
-    JOIN public.sepay_transfer_dispositions x USING(account,transaction_id)
+  -- The matched payment speaks for the order; a refund is only final once no other transfer for it is open.
+  LEFT JOIN LATERAL (SELECT CASE WHEN x.status='refunded' AND EXISTS (SELECT 1 FROM public.sepay_transfers ot
+        JOIN public.sepay_transfer_dispositions ox USING(account,transaction_id)
+        WHERE ot.account=b.account AND ot.code=b.reference AND ox.reference IS NULL AND ox.status<>'refunded')
+      THEN 'review' ELSE x.status END AS status
+    FROM public.sepay_transfers t JOIN public.sepay_transfer_dispositions x USING(account,transaction_id)
     WHERE t.account=b.account AND t.code=b.reference AND x.reference IS NULL
-    ORDER BY (t.transaction_id=b.transaction_id) DESC NULLS LAST,t.received_at LIMIT 1) d ON true
+    ORDER BY (t.transaction_id=b.transaction_id) DESC NULLS LAST,(x.status='refunded'),t.received_at LIMIT 1) d ON true
   WHERE w.reference=b.reference;
 $$;
 
@@ -120,8 +167,8 @@ DECLARE j public.procurement_jobs;
 BEGIN
   IF b.job_id IS NOT NULL THEN
     SELECT * INTO j FROM public.procurement_jobs WHERE id=b.job_id FOR UPDATE;
-    IF j.state IN ('REQUESTED','BUDGET_HELD') AND j.dispatch_prepared_at IS NULL
-      AND NOT coalesce(j.lease_owner IS NOT NULL AND j.lease_expires_at>clock_timestamp(),false) THEN
+    -- A worker's lease does not protect it: its next step re-reads the job under this row lock.
+    IF j.state IN ('REQUESTED','BUDGET_HELD') AND j.dispatch_prepared_at IS NULL THEN
       PERFORM public.procurement_finish_unsent(j,'CANCELLED','AUTO_BUY_GAVE_UP');
     END IF;
   END IF;
@@ -195,6 +242,10 @@ BEGIN
       JOIN public.procurement_accounts a ON a.supplier_id=s.id AND a.id=(request->>'accountId')::uuid
       WHERE o.id=(request->>'offerId')::uuid AND o.currency='VND' AND plan_key=ANY(o.plan_version_ids);
     IF NOT FOUND THEN RAISE EXCEPTION 'Offer does not serve this plan' USING ERRCODE='23514'; END IF;
+    IF (request->>'enabled')::boolean AND EXISTS (SELECT 1 FROM public.plan_versions pv
+        WHERE pv.id=ANY(offer.plan_version_ids) AND pv.model_access_policy<>'INHERIT_SOURCE') THEN
+      RETURN '{"status":"conflict","reason":"PLAN_NEEDS_MODEL_MAPPING"}';
+    END IF;
     IF (request->>'enabled')::boolean AND NOT coalesce((SELECT ar.enabled FROM public.procurement_auto_approve_rules ar
         WHERE ar.supplier_id=offer.supplier_id ORDER BY ar.seq DESC LIMIT 1),false) THEN
       RETURN '{"status":"conflict","reason":"AUTO_APPROVAL_OFF"}';
@@ -216,6 +267,7 @@ BEGIN
 
   -- Opens a pay-first checkout for a request that found no stock, if the plan's rule and limits allow one now.
   IF action='offer' THEN
+    PERFORM public.commerce_lock();
     PERFORM pg_advisory_xact_lock(725190157);
     SELECT * INTO w FROM public.sepay_source_requests WHERE reference=request->>'reference' AND order_reference IS NULL
       AND (channel,owner,bot_id) IS NOT DISTINCT FROM (request->>'channel',request->>'owner',(request->>'botId')::bigint);
@@ -231,6 +283,8 @@ BEGIN
     IF NOT coalesce((SELECT pp.enabled FROM public.sepay_plan_prices pp
         WHERE pp.plan_version_id=w.plan_version_id ORDER BY pp.seq DESC LIMIT 1),true) THEN RETURN NULL; END IF;
     SELECT * INTO STRICT offer FROM public.procurement_offers WHERE id=rule.offer_id;
+    IF EXISTS (SELECT 1 FROM public.plan_versions pv
+        WHERE pv.id=ANY(offer.plan_version_ids) AND pv.model_access_policy<>'INHERIT_SOURCE') THEN RETURN NULL; END IF;
     IF NOT coalesce((SELECT ar.enabled FROM public.procurement_auto_approve_rules ar
         WHERE ar.supplier_id=offer.supplier_id ORDER BY ar.seq DESC LIMIT 1),false) THEN RETURN NULL; END IF;
     IF (SELECT stop_new_purchases OR emergency_connection_stop FROM public.procurement_controls WHERE singleton) THEN RETURN NULL; END IF;
@@ -335,9 +389,23 @@ BEGIN
           why:='QUOTE_FAILED';
         ELSIF q.total_minor>rule.max_cost_minor THEN
           why:='PRICE_ABOVE_LIMIT';
+        -- A late bank notification can pay a QR whose place was already given away, so the limits are counted again.
+        ELSIF NOT (SELECT r.enabled FROM public.sepay_autobuy_rules r WHERE r.plan_version_id=w.plan_version_id ORDER BY r.seq DESC LIMIT 1) THEN
+          why:='RULE_OFF';
+        ELSIF (SELECT count(*) FROM public.sepay_autobuy_orders o JOIN public.sepay_autobuy_rules r ON r.id=o.rule_id
+            JOIN public.procurement_jobs pj ON pj.id=o.job_id
+            WHERE r.plan_version_id=w.plan_version_id
+              AND (pj.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date=(checked AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+              AND (pj.dispatch_prepared_at IS NOT NULL OR pj.state IN ('REQUESTED','BUDGET_HELD')))
+            >=(SELECT r.daily_limit FROM public.sepay_autobuy_rules r WHERE r.plan_version_id=w.plan_version_id ORDER BY r.seq DESC LIMIT 1) THEN
+          why:='DAILY_LIMIT';
+        ELSIF (SELECT count(*) FROM public.sepay_autobuy_orders o JOIN public.sepay_autobuy_rules r ON r.id=o.rule_id
+            WHERE r.plan_version_id=w.plan_version_id AND o.state='buying')
+            >=(SELECT r.max_open FROM public.sepay_autobuy_rules r WHERE r.plan_version_id=w.plan_version_id ORDER BY r.seq DESC LIMIT 1) THEN
+          why:='TOO_MANY_OPEN';
         ELSE
           BEGIN
-            result:=public.procurement_create_batch(rule.set_by,q.id,1,rule.max_cost_minor,'VND',checked+interval '1 hour');
+            result:=public.procurement_create_batch(rule.set_by,q.id,1,rule.max_cost_minor,'VND',b.paid_at+interval '25 minutes');
           EXCEPTION WHEN sqlstate '42501' OR sqlstate '55000' OR sqlstate '23514' OR sqlstate '22023' OR sqlstate 'P0002' THEN
             result:=jsonb_build_object('state','UNAVAILABLE','reason','PURCHASE_REFUSED');
           END;
@@ -446,7 +514,9 @@ BEGIN
       SELECT item,(item->>'createdAt')::timestamptz AS created_at FROM jsonb_array_elements(result) item
       UNION ALL
       SELECT jsonb_build_object('reference',w.reference,'planName',w.plan_name,
-        'status',CASE WHEN w.expires_at<=statement_timestamp() THEN 'source_request_expired' ELSE 'awaiting_source' END),
+        'status',coalesce((SELECT public.sepay_autobuy_view(ab)->>'status' FROM public.sepay_autobuy_orders ab
+            WHERE ab.reference=w.reference AND ab.state<>'done'),
+          CASE WHEN w.expires_at<=statement_timestamp() THEN 'source_request_expired' ELSE 'awaiting_source' END)),
         w.created_at
       FROM public.sepay_source_requests w WHERE channel_key='telegram' AND w.channel='telegram'
         AND w.bot_id=bot AND w.owner=owner_key AND w.order_reference IS NULL
@@ -492,7 +562,8 @@ BEGIN
     AND NOT EXISTS (SELECT 1 FROM public.sepay_autobuy_orders ab WHERE ab.reference=waiting.reference)
     AND (waiting.plan_version_id,waiting.amount_vnd)=(version_key,amount) THEN
     result:=public.sepay_checkout('create',request||jsonb_build_object('reference',waiting.reference));
-    IF result->>'status'='pending' THEN
+    -- Telegram reuses a buyer's open order for the plan; one opened at another price is not this request's order.
+    IF result->>'status'='pending' AND (result->>'amountVnd')::bigint=waiting.amount_vnd THEN
       UPDATE public.sepay_source_requests SET order_reference=result->>'reference' WHERE reference=waiting.reference;
       RETURN result;
     END IF;
@@ -504,7 +575,7 @@ BEGIN
 END $$;
 
 REVOKE ALL ON TABLE public.sepay_autobuy_rules, public.sepay_autobuy_orders FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.sepay_autobuy_holds(uuid), public.sepay_autobuy_view(public.sepay_autobuy_orders),
+REVOKE ALL ON FUNCTION public.sepay_autobuy_holder(uuid), public.sepay_autobuy_guard_reservation(), public.sepay_autobuy_holds(uuid), public.sepay_autobuy_view(public.sepay_autobuy_orders),
   public.sepay_autobuy_fail(public.sepay_autobuy_orders,text), public.sepay_autobuy(text,jsonb) FROM PUBLIC;
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='source_admin') THEN

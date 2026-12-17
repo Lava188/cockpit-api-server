@@ -16,7 +16,7 @@ export type TelegramBuyer = { botId: string; userId: string; chatId: string };
 type Order = {
   reference: string; channel: Channel; status: string; planName: string; amountVnd: string | number; expiresAt: string;
   gatewayUrl: string; keyEnvelope?: string; bankName?: string; bankCode?: string; account?: string;
-  accountName?: string; owner?: string; reason?: string; subscriptionExpiresAt?: string;
+  accountName?: string; subAccount?: string; owner?: string; reason?: string; subscriptionExpiresAt?: string;
   refundedVnd?: string; refundReferences?: string[]; notice?: 'cancelled' | 'refunded'; receivedVnd?: string;
   refundCycle?: number; refundPaidVnd?: string;
 };
@@ -143,7 +143,10 @@ export class SePayCheckoutService implements OnApplicationBootstrap, OnModuleIni
         expiresAt: order.expiresAt, support };
     }
     const bankCode = order.bankCode ?? this.setting('SEPAY_BANK_CODE');
-    const account = order.account ?? this.setting('SEPAY_BANK_ACCOUNT');
+    // Webhooks report the main account, but a bank such as BIDV only reports credits paid into the virtual account.
+    const account = order.account
+      ? order.subAccount || order.account
+      : this.config.get<string>('SEPAY_SUB_ACCOUNT') || this.setting('SEPAY_BANK_ACCOUNT');
     const accountName = order.accountName ?? this.setting('SEPAY_ACCOUNT_NAME');
     const bankName = order.bankName ?? this.setting('SEPAY_BANK_NAME');
     const qr = new URL('https://vietqr.app/img');

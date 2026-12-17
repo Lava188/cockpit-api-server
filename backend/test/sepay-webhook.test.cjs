@@ -88,3 +88,19 @@ test('SePay settlement isolates the receiving bank and account from unrelated cr
   assert.equal(calls[0].args.code, sample.code);
   assert.equal(calls[0].args.amountVnd, '65000');
 });
+
+test('SePay sends the buyer to the virtual account when the order is bound to one', async () => {
+  const { SePayCheckoutService } = await import('../dist/sepay/service.js');
+  const service = new SePayCheckoutService(null, { get: () => undefined }, null, null);
+  const order = {
+    reference: 'SE00000000000000000001', channel: 'web', status: 'pending', planName: 'Fixture', amountVnd: 10000,
+    expiresAt: '2026-12-17T12:00:00Z', gatewayUrl: 'https://gateway.example.test/v1', bankCode: 'BIDV',
+    bankName: 'BIDV', account: '5200000000', accountName: 'FIXTURE',
+  };
+  const direct = service.expose(order);
+  assert.equal(direct.accountNumber, '5200000000');
+  assert.equal(new URL(direct.qrUrl).searchParams.get('acc'), '5200000000');
+  const virtual = service.expose({ ...order, subAccount: '96247FIXTURE' });
+  assert.equal(virtual.accountNumber, '96247FIXTURE');
+  assert.equal(new URL(virtual.qrUrl).searchParams.get('acc'), '96247FIXTURE');
+});

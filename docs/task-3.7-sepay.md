@@ -12,7 +12,7 @@ Shop TNS mở đơn bằng VND trên web hoặc trong chat riêng. Backend giữ
 | `SEPAY_BANK_CODE`, `SEPAY_BANK_NAME` | Mã ngân hàng dùng để sinh VietQR và tên hiển thị. |
 | `SEPAY_WEBHOOK_GATEWAY` | Tên trường `gateway` của tiền vào do SePay cung cấp, thí dụ `Vietcombank`. |
 | `SEPAY_BANK_ACCOUNT`, `SEPAY_ACCOUNT_NAME` | Số tài khoản tiền vào được webhook báo và tên chủ tài khoản hiển thị. Đối chiếu thông tin nhận tiền trong mã QR với chính kết nối đã chọn. |
-| `SEPAY_SUB_ACCOUNT` | Giá trị `subAccount` nếu giới hạn nhận theo VA đã được kiểm tra. |
+| `SEPAY_SUB_ACCOUNT` | Giá trị `subAccount` nếu giới hạn nhận theo VA đã được kiểm tra. Khi đặt, QR và số tài khoản hiện cho khách là VA này (BIDV chỉ báo tiền vào VA), còn `SEPAY_BANK_ACCOUNT` vẫn là số chính mà webhook báo ở `accountNumber`. |
 | `SEPAY_WEBHOOK_SECRET` | Khóa HMAC-SHA256 trong SePay, chỉ lưu phía máy chủ. |
 | `SEPAY_CHECKOUT_SECRET` | Khóa độc lập 32 byte mã hóa hex. Sao lưu riêng cùng bí mật vận hành để khôi phục quyền xem đơn và giao key sau khi restart. |
 | `ADMIN_DATABASE_URL`, `CUSTOMER_GATEWAY_BASE_URL` | Pool quản trị hạn chế và Gateway của khách. |

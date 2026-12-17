@@ -38,6 +38,8 @@ export async function observeModels(policy: UpstreamPolicy, baseUrl: string, cre
         (parsed.object !== undefined && parsed.object !== 'list')) return invalid('schema');
     const models = new Set<string>();
     for (const row of parsed.data) {
+      // Some relays list a catch-all "*" row. It is not a model a request can name.
+      if (row?.id === '*') continue;
       if (typeof row?.id !== 'string' || (row.object !== undefined && row.object !== 'model') ||
           !modelId.test(row.id) || row.id.includes(credential)) return invalid('schema');
       models.add(row.id);

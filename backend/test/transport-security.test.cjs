@@ -140,6 +140,7 @@ test('Source model observations bound the fixed GET route, response and time bud
     'compressed-length':compressedOversized,
     optional:Buffer.from(JSON.stringify({data:[{id:'Vendor/Native-v1'},{id:'Vendor/Native-v1'}],models:[{id:'ignored'}]})),
     empty:Buffer.from('{"object":"list","data":[]}'),
+    wildcard:Buffer.from('{"data":[{"id":"*","type":"model"},{"id":"gpt-6.1-sol","type":"model"}]}'),
     schema:Buffer.from('{"models":[{"id":"ignored"}]}'),
     json:Buffer.from('{"upstream":"synthetic private text"'),
   };
@@ -195,6 +196,7 @@ test('Source model observations bound the fixed GET route, response and time bud
   for (const mode of ['sample','boundary','gzip','deflate','br']) assert.deepEqual(await observe(mode,true,true),{outcome:'SUCCESS',models:ids});
   assert.deepEqual(await observe('optional'),{outcome:'SUCCESS',models:['Vendor/Native-v1']});
   assert.deepEqual(await observe('empty'),{outcome:'SUCCESS',models:[]});
+  assert.deepEqual(await observe('wildcard'),{outcome:'SUCCESS',models:['gpt-6.1-sol']});
   for (const mode of ['length','chunked','compressed-chunked','compressed-length'])
     assert.equal(sourceDiscoveryError(await observe(mode)),'source_models_too_large',mode);
   for (const mode of ['length','chunked','compressed-chunked']) assert.equal(await cancelled.get(mode),false,mode);

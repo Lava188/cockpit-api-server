@@ -161,6 +161,20 @@ test('SePay HTTP uses signed raw bytes and protects customer and admin routes', 
   assert.deepEqual(queue.rows.map(row => row.reference), [waiting.reference]);
   assert.equal(Object.hasOwn(queue.rows[0], 'owner'), false);
 
+  const pricesPath = '/admin/sepay/plan-prices';
+  await request(pricesPath, 401);
+  const { plans: prices } = await request(pricesPath, 200, { token: session.token });
+  assert.equal(prices.find(plan => plan.planVersionId === planId).priceVnd, amount);
+  await request(`${pricesPath}/${planId}`, 200, { method: 'POST', token: session.token,
+    body: JSON.stringify({ priceVnd: amount + 1000, enabled: true }) });
+  assert.equal((await request('/shop/api/catalog', 200)).plans[0].amountVnd, String(amount + 1000));
+  assert.equal((await request(statusPath, 200, { token: webToken })).amountVnd, String(amount));
+  await request(`${pricesPath}/${planId}`, 200, { method: 'POST', token: session.token,
+    body: JSON.stringify({ priceVnd: amount + 1000, enabled: false }) });
+  assert.deepEqual(await request('/shop/api/catalog', 200), { plans: [] });
+  assert.deepEqual(await request('/shop/api/orders', 201, { method: 'POST', body: checkoutPayload }), order);
+  await request('/shop/api/orders', 404, { method: 'POST', body: JSON.stringify({ planId, requestId: randomUUID() }) });
+
   const transactionDate = new Date(Date.now() + 7 * 3600_000 - 1000).toISOString().slice(0, 19).replace('T', ' ');
   const payload = { id: 7042, gateway: 'Vietcombank', accountNumber: bankAccount, code: unmatchedReference,
     transferType: 'in', transferAmount: amount, transactionDate, referenceCode: 'Fixture-7042',
